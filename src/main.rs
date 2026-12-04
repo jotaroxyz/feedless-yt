@@ -938,19 +938,33 @@ struct Callback {
 }
 
 fn parse_callback(request: &str) -> Result<Callback> {
-    let path = request
-        .split_whitespace()
-        .nth(1)
+    let mut parts = request.split_whitespace();
+    if parts.next() != Some("GET") {
+        return Err(anyhow!("OAuth callback method was not GET"));
+    }
+    let path = parts
+        .next()
         .ok_or_else(|| anyhow!("OAuth callback request was malformed"))?;
     let url = Url::parse(&format!("http://localhost{path}"))?;
     if url.path() != "/oauth2callback" {
         return Err(anyhow!("unexpected OAuth callback path"));
     }
-    let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let mut params = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        if !matches!(key.as_ref(), "state" | "code" | "error") {
+            continue;
+        }
+        if params
+            .insert(key.into_owned(), value.into_owned())
+            .is_some()
+        {
+            return Err(anyhow!("OAuth callback contains duplicate parameters"));
+        }
+    }
     Ok(Callback {
-        state: params.get("state").cloned(),
-        code: params.get("code").cloned(),
-        error: params.get("error").cloned(),
+        state: params.remove("state"),
+        code: params.remove("code"),
+        error: params.remove("error"),
     })
 }
 

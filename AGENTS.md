@@ -7,14 +7,18 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 ## current status
 
 - repository initialized on `main`
-- repository bootstrap is complete. feature implementation is in the next batch
+- native UI, OAuth callback, subscription selection, feed pagination, secure credential storage, and logout are implemented
 - live google oauth requires a user-owned desktop oauth client json and youtube data api v3 enabled
-- thumbnails are represented by YouTube metadata and the current grid opens videos in the system browser
+- the grid opens videos in the system browser using YouTube watch URLs
+- no credentials or gathered account data are committed
 
 ## development
 
 - toolchain: stable rust, tested target `x86_64-pc-windows-gnu`
+- run with `cargo run`, or build with `cargo build --release --locked`
 - checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`
+- on first launch, replace the visible OAuth JSON placeholder with a Google Desktop OAuth client JSON
+- enable YouTube Data API v3 for that Google Cloud project and configure the OAuth consent screen before live testing
 - keep oauth client secrets, access tokens, and refresh tokens out of the repository
 
 ## architecture
