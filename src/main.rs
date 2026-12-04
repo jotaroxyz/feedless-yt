@@ -1131,12 +1131,16 @@ fn fetch_feed(access_token: &str, selected: &[String]) -> Result<Vec<Video>> {
         }
     }
     let mut items: Vec<Video> = videos.into_values().collect();
+    sort_videos(&mut items);
+    Ok(items)
+}
+
+fn sort_videos(items: &mut [Video]) {
     items.sort_by(|a, b| {
         b.published_at
             .cmp(&a.published_at)
             .then_with(|| a.video_id.cmp(&b.video_id))
     });
-    Ok(items)
 }
 
 fn main() -> eframe::Result {
@@ -1182,5 +1186,33 @@ mod tests {
         assert!(json.contains("channel-a"));
         assert!(!json.contains("refresh_token"));
         assert!(!json.contains("client_secret"));
+    }
+
+    #[test]
+    fn videos_are_sorted_newest_first_with_a_stable_tie_breaker() {
+        let time = |value| {
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut videos = vec![
+            Video {
+                video_id: "z".into(),
+                title: "older".into(),
+                channel_title: "channel".into(),
+                published_at: time("2024-01-01T00:00:00Z"),
+                thumbnail_url: None,
+            },
+            Video {
+                video_id: "a".into(),
+                title: "newer".into(),
+                channel_title: "channel".into(),
+                published_at: time("2024-02-01T00:00:00Z"),
+                thumbnail_url: None,
+            },
+        ];
+        sort_videos(&mut videos);
+        assert_eq!(videos[0].video_id, "a");
+        assert_eq!(videos[1].video_id, "z");
     }
 }
