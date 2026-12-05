@@ -21,14 +21,6 @@ use std::{
 use url::Url;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
-const PLACEHOLDER_CLIENT: &str = r#"{
-  "installed": {
-    "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
-    "client_secret": "YOUR_CLIENT_SECRET",
-    "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth",
-    "token_uri": "https://oauth2.googleapis.com/token"
-  }
-}"#;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct OAuthClient {
@@ -83,7 +75,6 @@ enum Event {
 #[derive(Default)]
 struct FeedlessApp {
     client: Option<OAuthClient>,
-    client_json: String,
     session: Option<Session>,
     display_name: String,
     subscriptions: Vec<Subscription>,
@@ -104,7 +95,6 @@ struct FeedlessApp {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Screen {
     #[default]
-    Setup,
     Login,
     Feed,
 }
@@ -113,8 +103,7 @@ impl FeedlessApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_theme(&cc.egui_ctx);
         let mut app = Self {
-            client_json: PLACEHOLDER_CLIENT.to_owned(),
-            screen: Screen::Setup,
+            screen: Screen::Login,
             ..Default::default()
         };
         let path = state_path();
@@ -122,22 +111,24 @@ impl FeedlessApp {
         if let Ok(state) = load_state(&path) {
             app.selected_channels = state.selected_channels.into_iter().collect();
         }
-        match load_credentials() {
-            Ok(Some(credentials)) => {
-                app.client_json = client_json(&credentials.client);
-                app.client = Some(credentials.client.clone());
-                if !credentials.refresh_token.is_empty() {
-                    app.busy = true;
-                    app.screen = Screen::Login;
-                    let (tx, rx) = mpsc::channel();
-                    app.event_rx = Some(rx);
-                    spawn_refresh(credentials, tx);
-                } else {
-                    app.screen = Screen::Login;
+        let client_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("google_secret.json");
+        match load_client(&client_path) {
+            Ok(client) => {
+                app.client = Some(client.clone());
+                match load_credentials() {
+                    Ok(Some(credentials)) if !credentials.refresh_token.is_empty() => {
+                        app.busy = true;
+                        let (tx, rx) = mpsc::channel();
+                        app.event_rx = Some(rx);
+                        spawn_refresh(client, credentials.refresh_token, tx);
+                    }
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(error) => {
+                        app.error = Some(format!("Could not read saved sign-in: {error}"))
+                    }
                 }
             }
-            Ok(None) => {}
-            Err(error) => app.error = Some(format!("Could not read saved sign-in: {error}")),
+            Err(error) => app.error = Some(error.to_string()),
         }
         app
     }
@@ -202,13 +193,11 @@ impl FeedlessApp {
                 },
                 Event::LoggedOut(result) => {
                     self.session = None;
-                    self.client = None;
                     self.subscriptions.clear();
                     self.selected_channels.clear();
                     self.videos.clear();
                     self.display_name.clear();
-                    self.client_json = PLACEHOLDER_CLIENT.to_owned();
-                    self.screen = Screen::Setup;
+                    self.screen = Screen::Login;
                     self.settings_open = false;
                     self.profile_open = false;
                     self.cleanup_pending = result.is_err();
@@ -226,32 +215,9 @@ impl FeedlessApp {
         }
     }
 
-    fn save_client(&mut self) {
-        match parse_client(&self.client_json) {
-            Ok(client) => {
-                if let Err(error) = save_credentials(&Credentials {
-                    client: client.clone(),
-                    refresh_token: self
-                        .session
-                        .as_ref()
-                        .map(|session| session.refresh_token.clone())
-                        .unwrap_or_default(),
-                }) {
-                    self.error = Some(format!("Could not save OAuth client: {error}"));
-                    return;
-                }
-                self.client = Some(client);
-                self.screen = Screen::Login;
-                self.error = None;
-                self.notice = Some("OAuth client saved. You can now sign in.".into());
-            }
-            Err(error) => self.error = Some(error.to_string()),
-        }
-    }
-
     fn login(&mut self) {
         let Some(client) = self.client.clone() else {
-            self.error = Some("Save the Google Desktop OAuth client first.".into());
+            self.error = Some("OAuth client configuration is unavailable.".into());
             return;
         };
         if self.busy {
@@ -349,7 +315,6 @@ impl eframe::App for FeedlessApp {
                 alert(ui, &notice, false);
             }
             match self.screen {
-                Screen::Setup => self.setup_view(ui),
                 Screen::Login => self.login_view(ui),
                 Screen::Feed => self.feed_view(ui, ctx),
             }
@@ -361,37 +326,6 @@ impl eframe::App for FeedlessApp {
 }
 
 impl FeedlessApp {
-    fn setup_view(&mut self, ui: &mut egui::Ui) {
-        centered(ui, |ui| {
-            brand(ui);
-            ui.add_space(20.0);
-            ui.label(
-                RichText::new("Connect your YouTube account")
-                    .size(26.0)
-                    .strong(),
-            );
-            ui.add_space(6.0);
-            ui.label("Paste the Google Desktop OAuth client JSON here. This placeholder can stay until real-time testing.");
-            ui.add_space(12.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.client_json)
-                    .desired_width(620.0)
-                    .desired_rows(10)
-                    .font(egui::TextStyle::Monospace),
-            );
-            ui.add_space(12.0);
-            if self.cleanup_pending && secondary_button(ui, "Retry clearing saved data") {
-                self.cleanup_pending = false;
-                self.start_logout(None);
-            }
-            if primary_button(ui, "Save OAuth client") {
-                self.save_client();
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new("The app requests YouTube read-only access and stores its session only for this app.").small().weak());
-        });
-    }
-
     fn login_view(&mut self, ui: &mut egui::Ui) {
         top_bar(ui, "Feedless", None);
         centered(ui, |ui| {
@@ -408,12 +342,18 @@ impl FeedlessApp {
             if self.busy {
                 ui.spinner();
                 ui.label("Waiting for Google sign-in…");
-            } else if primary_button(ui, "Log in with Google") {
+            } else if ui
+                .add_enabled_ui(self.client.is_some(), |ui| {
+                    primary_button(ui, "Log in with Google")
+                })
+                .inner
+            {
                 self.login();
             }
             ui.add_space(10.0);
-            if secondary_button(ui, "Change OAuth client") {
-                self.screen = Screen::Setup;
+            if self.cleanup_pending && secondary_button(ui, "Retry clearing saved data") {
+                self.cleanup_pending = false;
+                self.start_logout(None);
             }
         });
     }
@@ -669,7 +609,7 @@ fn parse_client(input: &str) -> Result<OAuthClient> {
         .ok_or_else(|| anyhow!("JSON must contain an installed or web client"))?;
     if value.client_id.contains("YOUR_CLIENT") || value.client_secret.contains("YOUR_CLIENT") {
         return Err(anyhow!(
-            "Replace the placeholder client id and secret before saving"
+            "Replace the placeholder client id and secret in the OAuth client JSON"
         ));
     }
     if value.client_id.trim().is_empty() || value.client_secret.trim().is_empty() {
@@ -681,16 +621,11 @@ fn parse_client(input: &str) -> Result<OAuthClient> {
     })
 }
 
-fn client_json(client: &OAuthClient) -> String {
-    serde_json::json!({
-        "installed": {
-            "client_id": client.client_id,
-            "client_secret": client.client_secret,
-            "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token"
-        }
-    })
-    .to_string()
+fn load_client(path: &Path) -> Result<OAuthClient> {
+    let input = fs::read_to_string(path)
+        .with_context(|| format!("Could not read OAuth client at {}", path.display()))?;
+    parse_client(&input)
+        .with_context(|| format!("Could not parse OAuth client at {}", path.display()))
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -762,17 +697,10 @@ fn spawn_login(client: OAuthClient, selected_channels: Vec<String>, tx: Sender<E
     });
 }
 
-fn spawn_refresh(credentials: Credentials, tx: Sender<Event>) {
+fn spawn_refresh(client: OAuthClient, refresh_token: String, tx: Sender<Event>) {
     thread::spawn(move || {
-        let result =
-            refresh_access_token(&credentials.client, &credentials.refresh_token).map(|_| {
-                (
-                    Session {
-                        refresh_token: credentials.refresh_token,
-                    },
-                    "YouTube".to_owned(),
-                )
-            });
+        let result = refresh_access_token(&client, &refresh_token)
+            .map(|_| (Session { refresh_token }, "YouTube".to_owned()));
         let _ = tx.send(Event::LoggedIn(result.map_err(|error| error.to_string())));
     });
 }
@@ -1216,8 +1144,96 @@ mod tests {
 
     #[test]
     fn placeholder_client_is_rejected() {
-        let error = parse_client(PLACEHOLDER_CLIENT).expect_err("placeholder must not be accepted");
+        let placeholder = r#"{
+          "installed": {
+            "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+            "client_secret": "YOUR_CLIENT_SECRET"
+          }
+        }"#;
+        let error = parse_client(placeholder).expect_err("placeholder must not be accepted");
         assert!(error.to_string().contains("Replace the placeholder"));
+    }
+
+    fn synthetic_path(name: &str) -> PathBuf {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "feedless-yt-{name}-{}-{timestamp}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn client_loader_reads_a_valid_synthetic_file() {
+        let path = synthetic_path("valid");
+        fs::write(
+            &path,
+            r#"{
+                "installed": {
+                    "client_id": "test.apps.googleusercontent.com",
+                    "client_secret": "test-secret"
+                }
+            }"#,
+        )
+        .expect("write synthetic client");
+
+        let client = load_client(&path).expect("valid client loads");
+        assert_eq!(client.client_id, "test.apps.googleusercontent.com");
+        assert_eq!(client.client_secret, "test-secret");
+        fs::remove_file(path).expect("remove synthetic client");
+    }
+
+    #[test]
+    fn client_loader_reports_a_missing_path() {
+        let path = synthetic_path("missing");
+        let error = load_client(&path).expect_err("missing client must fail");
+        let message = error.to_string();
+        assert!(message.contains(path.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn client_loader_reports_invalid_json_without_content() {
+        let path = synthetic_path("invalid");
+        let secret = "synthetic-secret-that-must-not-leak";
+        fs::write(
+            &path,
+            format!(r#"{{"installed":{{"client_secret":"{secret}"}}"#),
+        )
+        .expect("write synthetic client");
+
+        let error = load_client(&path).expect_err("invalid client must fail");
+        let message = error.to_string();
+        assert!(message.contains(path.to_string_lossy().as_ref()));
+        assert!(!message.contains(secret));
+        fs::remove_file(path).expect("remove synthetic client");
+    }
+
+    #[test]
+    fn logout_returns_to_login_and_retains_client() {
+        let (tx, rx) = mpsc::channel();
+        let client = OAuthClient {
+            client_id: "test.apps.googleusercontent.com".into(),
+            client_secret: "test-secret".into(),
+        };
+        let mut app = FeedlessApp {
+            client: Some(client.clone()),
+            screen: Screen::Feed,
+            event_rx: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Event::LoggedOut(Ok(())))
+            .expect("send logout event");
+
+        app.poll_events(&egui::Context::default());
+
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(
+            app.client.map(|value| value.client_id),
+            Some(client.client_id)
+        );
+        assert!(!app.cleanup_pending);
     }
 
     #[test]
