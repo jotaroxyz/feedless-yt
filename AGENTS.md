@@ -9,7 +9,8 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 - repository initialized on `main`
 - native UI, OAuth callback, subscription selection, feed pagination, secure credential storage, and logout are implemented
 - live google oauth requires a user-owned desktop oauth client json and youtube data api v3 enabled
-- the grid opens videos in the system browser using YouTube watch URLs
+- the grid plays videos in an in-app Windows WebView2 child window; other platforms open YouTube in the system browser
+- the bottom-left profile photo/initials opens Settings and Log out; F5 refreshes only the feed, including while the player has focus
 - no credentials or gathered account data are committed
 
 ## development
@@ -19,6 +20,8 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 - checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`
 - place a user-owned Google Desktop OAuth client JSON at the package-root `google_secret.json`
 - enable YouTube Data API v3 for that Google Cloud project and configure the OAuth consent screen before live testing
+- Windows playback requires the Microsoft Edge WebView2 Runtime; Google OAuth always uses the external browser
+- Windows GNU distributions also need `WebView2Loader.dll` beside the executable; copy the matching architecture from the `webview2-com-sys` build output
 - keep oauth client secrets, access tokens, and refresh tokens out of the repository
 
 ## architecture
@@ -28,4 +31,6 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 - google refresh credentials belong in the Windows credential store
 - app preferences contain only selected channel ids and are written atomically
 - the feed uses YouTube Data API v3 subscriptions, channel upload playlists, and playlist items
-- video cards use metadata placeholders and open the selected video in the system browser
+- profile photos and visible video thumbnails download/decode on a bounded background worker with timeouts; failures use initials/placeholders and images stay in memory
+- equal-size video cards use 16:9 images, two-line titles, and one-line channel names
+- Windows playback uses Wry 0.58.2 with logical child bounds above the profile bar; opening the profile popup hides the player, and Settings/logout tear it down

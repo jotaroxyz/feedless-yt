@@ -20,7 +20,29 @@ use std::{
 };
 use url::Url;
 
+mod images;
+#[cfg(target_os = "windows")]
+mod player;
+
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
+const BACKGROUND: Color32 = Color32::from_rgb(17, 17, 17);
+const VIOLET: Color32 = Color32::from_rgb(180, 78, 255);
+const CARD_GAP: f32 = 18.0;
+
+#[derive(Clone, Debug)]
+struct Profile {
+    name: String,
+    photo_url: Option<String>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "YouTube".into(),
+            photo_url: None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct OAuthClient {
@@ -67,6 +89,10 @@ struct Video {
 #[derive(Debug)]
 enum Event {
     LoggedIn(Result<(Session, String), String>),
+    Profile {
+        refresh_token: String,
+        result: Result<Profile, String>,
+    },
     Subscriptions(Result<Vec<Subscription>, String>),
     Feed(Result<(Vec<Video>, Vec<String>), String>),
     LoggedOut(Result<(), String>),
@@ -76,11 +102,17 @@ enum Event {
 struct FeedlessApp {
     client: Option<OAuthClient>,
     session: Option<Session>,
-    display_name: String,
+    profile: Profile,
+    images: images::ImageCache,
+    playing: Option<Video>,
+    player_bounds: Option<egui::Rect>,
+    #[cfg(target_os = "windows")]
+    player: Option<player::Player>,
     subscriptions: Vec<Subscription>,
     selected_channels: HashSet<String>,
     videos: Vec<Video>,
     event_rx: Option<Receiver<Event>>,
+    profile_rx: Option<Receiver<Event>>,
     screen: Screen,
     error: Option<String>,
     notice: Option<String>,
@@ -134,69 +166,96 @@ impl FeedlessApp {
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.event_rx else { return };
         let mut events = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            events.push(event);
+        for rx in [&self.event_rx, &self.profile_rx].into_iter().flatten() {
+            while let Ok(event) = rx.try_recv() {
+                events.push(event);
+            }
         }
         let had_events = !events.is_empty();
         for event in events {
-            self.busy = false;
             match event {
-                Event::LoggedIn(result) => match result {
-                    Ok((session, name)) => {
-                        self.display_name = name;
-                        self.session = Some(session);
-                        self.screen = Screen::Feed;
-                        self.notice = Some("Connected to YouTube. Loading subscriptions…".into());
-                        self.error = None;
-                        self.load_subscriptions(ctx);
-                    }
-                    Err(message) => self.error = Some(message),
-                },
-                Event::Subscriptions(result) => match result {
-                    Ok(items) => {
-                        self.subscriptions = items;
-                        self.selected_channels.retain(|id| {
-                            self.subscriptions.iter().any(|item| &item.channel_id == id)
-                        });
-                        self.notice = Some(format!(
-                            "{} subscribed channel{} available",
-                            self.subscriptions.len(),
-                            if self.subscriptions.len() == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        ));
-                        self.error = None;
-                        if !self.selected_channels.is_empty() {
-                            self.load_feed(ctx);
-                        }
-                    }
-                    Err(message) => self.error = Some(message),
-                },
-                Event::Feed(result) => match result {
-                    Ok((items, selected)) => {
-                        let current: HashSet<String> =
-                            self.selected_channels.iter().cloned().collect();
-                        let requested: HashSet<String> = selected.into_iter().collect();
-                        if current == requested {
-                            self.videos = items;
-                            self.notice = Some(format!("{} videos loaded", self.videos.len()));
+                Event::LoggedIn(result) => {
+                    self.busy = false;
+                    match result {
+                        Ok((session, access_token)) => {
+                            let (tx, rx) = mpsc::channel();
+                            self.profile_rx = Some(rx);
+                            spawn_profile(
+                                session.refresh_token.clone(),
+                                access_token,
+                                tx,
+                                ctx.clone(),
+                            );
+                            self.profile = Profile::default();
+                            self.session = Some(session);
+                            self.screen = Screen::Feed;
+                            self.notice =
+                                Some("Connected to YouTube. Loading subscriptions…".into());
                             self.error = None;
-                        } else {
-                            self.load_feed(ctx);
+                            self.load_subscriptions(ctx);
                         }
+                        Err(message) => self.error = Some(message),
                     }
-                    Err(message) => self.error = Some(message),
-                },
+                }
+                Event::Profile {
+                    refresh_token,
+                    result: Ok(profile),
+                } if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.refresh_token == refresh_token) =>
+                {
+                    self.profile = profile;
+                    self.retain_images();
+                }
+                Event::Profile { .. } => {}
+                Event::Subscriptions(result) => {
+                    self.busy = false;
+                    match result {
+                        Ok(items) => {
+                            self.subscriptions = items;
+                            self.selected_channels.retain(|id| {
+                                self.subscriptions.iter().any(|item| &item.channel_id == id)
+                            });
+                            self.notice = None;
+                            self.error = None;
+                            if !self.selected_channels.is_empty() {
+                                self.load_feed(ctx);
+                            }
+                        }
+                        Err(message) => self.error = Some(message),
+                    }
+                }
+                Event::Feed(result) => {
+                    self.busy = false;
+                    match result {
+                        Ok((items, selected)) => {
+                            let current: HashSet<String> =
+                                self.selected_channels.iter().cloned().collect();
+                            let requested: HashSet<String> = selected.into_iter().collect();
+                            if current == requested {
+                                self.videos = items;
+                                self.retain_images();
+                                self.notice = None;
+                                self.error = None;
+                            } else {
+                                self.load_feed(ctx);
+                            }
+                        }
+                        Err(message) => self.error = Some(message),
+                    }
+                }
                 Event::LoggedOut(result) => {
+                    self.busy = false;
                     self.session = None;
+                    self.profile_rx = None;
                     self.subscriptions.clear();
                     self.selected_channels.clear();
                     self.videos.clear();
-                    self.display_name.clear();
+                    self.profile = Profile::default();
+                    self.images = images::ImageCache::default();
+                    self.close_player();
                     self.screen = Screen::Login;
                     self.settings_open = false;
                     self.profile_open = false;
@@ -259,6 +318,7 @@ impl FeedlessApp {
         let selected: Vec<String> = self.selected_channels.iter().cloned().collect();
         if selected.is_empty() {
             self.videos.clear();
+            self.retain_images();
             self.notice = Some("Choose channels in Settings to build your feed.".into());
             return;
         }
@@ -295,6 +355,13 @@ impl FeedlessApp {
     }
 
     fn start_logout(&mut self, refresh: Option<String>) {
+        self.close_player();
+        self.profile_open = false;
+        self.profile_rx = None;
+        self.session = None;
+        self.profile = Profile::default();
+        self.videos.clear();
+        self.images = images::ImageCache::default();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.busy = true;
@@ -302,11 +369,91 @@ impl FeedlessApp {
         self.notice = Some("Signing out and clearing local data…".into());
         spawn_logout(refresh, self.state_path.clone().unwrap_or_default(), tx);
     }
+
+    fn retain_images(&mut self) {
+        self.images.retain(
+            self.videos
+                .iter()
+                .filter_map(|video| video.thumbnail_url.clone())
+                .chain(self.profile.photo_url.clone()),
+        );
+    }
+
+    fn close_player(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.player = None;
+        }
+        self.playing = None;
+        self.player_bounds = None;
+    }
+
+    fn open_settings(&mut self) {
+        self.close_player();
+        self.profile_open = false;
+        self.settings_open = true;
+    }
+
+    fn open_video(&mut self, video: &Video) {
+        if let Err(error) = validate_video_id(&video.video_id) {
+            self.error = Some(error.to_string());
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.close_player();
+            self.playing = Some(video.clone());
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Err(error) = webbrowser::open(&format!(
+            "https://www.youtube.com/watch?v={}",
+            video.video_id
+        )) {
+            self.error = Some(format!("Could not open video: {error}"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sync_player(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let (Some(video), Some(bounds)) = (&self.playing, self.player_bounds) else {
+            self.player = None;
+            return;
+        };
+        let result = if let Some(player) = &mut self.player {
+            player.set_bounds(bounds, ctx.zoom_factor(), !self.profile_open)
+        } else if self.profile_open {
+            return;
+        } else {
+            player::Player::new(frame, ctx, &video.video_id, bounds).map(|player| {
+                self.player = Some(player);
+            })
+        };
+        if let Err(error) = result {
+            self.close_player();
+            self.error = Some(format!("Could not open the in-app player: {error}"));
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl eframe::App for FeedlessApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.images.poll(ctx);
+        let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
+        #[cfg(target_os = "windows")]
+        let refresh = refresh
+            | self
+                .player
+                .as_ref()
+                .is_some_and(player::Player::take_refresh_request);
+        if refresh && feed_shortcuts_enabled(self.screen, self.settings_open) {
+            self.load_feed(ctx);
+        }
+        self.player_bounds = None;
+        if self.screen == Screen::Feed {
+            self.profile_bar(ctx);
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(error) = self.error.clone() {
                 alert(ui, &error, true);
@@ -319,6 +466,8 @@ impl eframe::App for FeedlessApp {
                 Screen::Feed => self.feed_view(ui, ctx),
             }
         });
+        #[cfg(target_os = "windows")]
+        self.sync_player(ctx, _frame);
         if self.busy {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -327,7 +476,7 @@ impl eframe::App for FeedlessApp {
 
 impl FeedlessApp {
     fn login_view(&mut self, ui: &mut egui::Ui) {
-        top_bar(ui, "Feedless", None);
+        top_bar(ui, "Feedless");
         centered(ui, |ui| {
             ui.add_space(80.0);
             brand(ui);
@@ -358,18 +507,92 @@ impl FeedlessApp {
         });
     }
 
+    fn profile_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("profile_bar")
+            .exact_height(64.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let texture = self
+                        .profile
+                        .photo_url
+                        .as_deref()
+                        .and_then(|url| self.images.get(ctx, url));
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            ui.is_enabled(),
+                            "Profile menu",
+                        )
+                    });
+                    if let Some(texture) = texture {
+                        egui::Image::new(&texture).rounding(21.0).paint_at(ui, rect);
+                    } else {
+                        ui.painter().circle_filled(rect.center(), 21.0, VIOLET);
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initials(&self.profile.name),
+                            egui::FontId::proportional(16.0),
+                            Color32::WHITE,
+                        );
+                    }
+                    if response.hovered() || response.has_focus() {
+                        ui.painter().circle_stroke(
+                            rect.center(),
+                            22.0,
+                            Stroke::new(2.0_f32, VIOLET),
+                        );
+                    }
+                    let popup_id = ui.make_persistent_id("profile_menu");
+                    if response.clicked() {
+                        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+                    }
+                    egui::popup::popup_above_or_below_widget(
+                        ui,
+                        popup_id,
+                        &response,
+                        egui::AboveOrBelow::Above,
+                        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(160.0);
+                            if ui.button("Settings").clicked() {
+                                self.open_settings();
+                                ui.memory_mut(|memory| memory.close_popup());
+                            }
+                            if ui
+                                .add_enabled(!self.busy, egui::Button::new("Log out"))
+                                .clicked()
+                            {
+                                self.logout();
+                                ui.memory_mut(|memory| memory.close_popup());
+                            }
+                        },
+                    );
+                    self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
+                    response.on_hover_text(&self.profile.name);
+                });
+            });
+    }
+
     fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        top_bar(ui, "Your feed", Some(self));
         if self.settings_open {
             self.settings_view(ui, ctx);
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} videos", self.videos.len())).weak());
-            if secondary_button(ui, "Refresh") && !self.busy {
-                self.load_feed(ctx);
+        if let Some(video) = self.playing.clone() {
+            ui.horizontal(|ui| {
+                if secondary_button(ui, "← Back to feed") {
+                    self.close_player();
+                }
+                ui.add(egui::Label::new(RichText::new(&video.title).strong()).truncate());
+            });
+            if self.playing.is_some() {
+                self.player_bounds = Some(fit_player_rect(ui.available_rect_before_wrap()));
+                return;
             }
-        });
+        }
         if self.selected_channels.is_empty() {
             empty_state(
                 ui,
@@ -390,26 +613,32 @@ impl FeedlessApp {
             empty_state(
                 ui,
                 "No videos found yet.",
-                "Try refreshing or select another channel.",
+                "Press F5 or select another channel.",
             );
             return;
         }
+        let mut clicked = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(12.0);
-            let available = ui.available_width();
-            let columns = ((available / 280.0).floor() as usize).clamp(1, 4);
+            let (columns, width) = grid_layout(ui.available_width());
             egui::Grid::new("video_grid")
                 .num_columns(columns)
-                .spacing(Vec2::new(16.0, 18.0))
+                .spacing(Vec2::splat(CARD_GAP))
                 .show(ui, |ui| {
-                    for (index, video) in self.videos.clone().into_iter().enumerate() {
-                        video_card(ui, &video);
+                    for (index, video) in self.videos.iter().enumerate() {
+                        if video_card(ui, video, &mut self.images, width) {
+                            clicked = Some(video.clone());
+                        }
                         if (index + 1) % columns == 0 {
                             ui.end_row();
                         }
                     }
                 });
         });
+        if let Some(video) = clicked {
+            self.open_video(&video);
+            ctx.request_repaint();
+        }
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -433,7 +662,7 @@ impl FeedlessApp {
             ui.add_space(8.0);
         }
         egui::ScrollArea::vertical()
-            .max_height(480.0)
+            .max_height((ui.available_height() - 64.0).max(0.0))
             .show(ui, |ui| {
                 for channel in self.subscriptions.clone() {
                     if !self.channel_filter.trim().is_empty()
@@ -475,17 +704,20 @@ fn apply_theme(ctx: &egui::Context) {
     style.visuals = egui::Visuals {
         dark_mode: true,
         window_rounding: egui::Rounding::same(14.0),
-        panel_fill: Color32::from_rgb(24, 23, 30),
-        window_fill: Color32::from_rgb(29, 27, 37),
-        extreme_bg_color: Color32::from_rgb(16, 15, 21),
-        faint_bg_color: Color32::from_rgb(39, 36, 48),
-        code_bg_color: Color32::from_rgb(29, 27, 37),
+        panel_fill: BACKGROUND,
+        window_fill: Color32::from_rgb(25, 25, 25),
+        extreme_bg_color: BACKGROUND,
+        faint_bg_color: Color32::from_rgb(32, 29, 36),
+        code_bg_color: BACKGROUND,
         selection: egui::style::Selection {
-            bg_fill: Color32::from_rgb(91, 65, 150),
-            stroke: Stroke::new(1.0_f32, Color32::from_rgb(218, 198, 255)),
+            bg_fill: VIOLET,
+            stroke: Stroke::new(1.0_f32, Color32::WHITE),
         },
         ..egui::Visuals::dark()
     };
+    style.visuals.hyperlink_color = VIOLET;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, VIOLET);
+    style.visuals.widgets.active.bg_fill = VIOLET;
     ctx.set_style(style);
 }
 
@@ -496,36 +728,11 @@ fn centered(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn brand(ui: &mut egui::Ui) {
-    ui.label(
-        RichText::new("FEEDLESS")
-            .size(16.0)
-            .color(Color32::from_rgb(184, 145, 255))
-            .strong(),
-    );
+    ui.label(RichText::new("FEEDLESS").size(16.0).color(VIOLET).strong());
 }
 
-fn top_bar(ui: &mut egui::Ui, title: &str, app: Option<&mut FeedlessApp>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(24.0).strong());
-        if let Some(app) = app {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if app.profile_open {
-                    if secondary_button(ui, "Close") {
-                        app.profile_open = false;
-                    }
-                    if secondary_button(ui, "Log out") {
-                        app.logout();
-                    }
-                    if secondary_button(ui, "Settings") {
-                        app.profile_open = false;
-                        app.settings_open = true;
-                    }
-                } else if secondary_button(ui, &format!("{} ▾", app.display_name)) {
-                    app.profile_open = true;
-                }
-            });
-        }
-    });
+fn top_bar(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).size(24.0).strong());
     ui.separator();
 }
 
@@ -550,7 +757,7 @@ fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
 fn primary_button(ui: &mut egui::Ui, label: &str) -> bool {
     ui.add_sized(
         [220.0, 40.0],
-        egui::Button::new(RichText::new(label).strong()).fill(Color32::from_rgb(100, 72, 165)),
+        egui::Button::new(RichText::new(label).strong()).fill(VIOLET),
     )
     .clicked()
 }
@@ -560,35 +767,137 @@ fn secondary_button(ui: &mut egui::Ui, label: &str) -> bool {
         .clicked()
 }
 
-fn video_card(ui: &mut egui::Ui, video: &Video) {
-    ui.vertical(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 146.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rect, 10.0, Color32::from_rgb(45, 38, 62));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "▶",
-            egui::FontId::proportional(34.0),
-            Color32::from_rgb(200, 170, 255),
-        );
-        if ui.link(RichText::new(&video.title).strong()).clicked() {
-            let _ = webbrowser::open(&format!(
-                "https://www.youtube.com/watch?v={}",
-                video.video_id
-            ));
-        }
-        ui.label(
-            RichText::new(&video.channel_title)
-                .small()
-                .color(Color32::from_rgb(190, 178, 213)),
-        );
-        ui.label(
-            RichText::new(video.published_at.format("%b %-d, %Y").to_string())
-                .small()
-                .weak(),
-        );
+fn initials(name: &str) -> String {
+    let value: String = name
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    if value.is_empty() {
+        "YT".into()
+    } else {
+        value
+    }
+}
+
+fn feed_shortcuts_enabled(screen: Screen, settings_open: bool) -> bool {
+    screen == Screen::Feed && !settings_open
+}
+
+fn validate_video_id(id: &str) -> Result<()> {
+    if id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        Ok(())
+    } else {
+        Err(anyhow!("Invalid YouTube video ID"))
+    }
+}
+
+fn grid_layout(available: f32) -> (usize, f32) {
+    let columns = (((available + CARD_GAP) / (260.0 + CARD_GAP)).floor() as usize).clamp(1, 4);
+    (
+        columns,
+        ((available - CARD_GAP * (columns - 1) as f32) / columns as f32).max(0.0),
+    )
+}
+
+fn fit_player_rect(available: egui::Rect) -> egui::Rect {
+    let width = available
+        .width()
+        .min(available.height() * 16.0 / 9.0)
+        .max(0.0);
+    egui::Rect::from_center_size(available.center(), Vec2::new(width, width * 9.0 / 16.0))
+}
+
+fn card_text_job(
+    text: &str,
+    width: f32,
+    rows: usize,
+    size: f32,
+    color: Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+        width,
+    );
+    job.wrap.max_rows = rows;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+fn video_card(
+    ui: &mut egui::Ui,
+    video: &Video,
+    images: &mut images::ImageCache,
+    width: f32,
+) -> bool {
+    let image_height = width * 9.0 / 16.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, image_height + 88.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &video.title)
     });
+    if ui.is_rect_visible(rect) {
+        let texture = video
+            .thumbnail_url
+            .as_deref()
+            .and_then(|url| images.get(ui.ctx(), url));
+        let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
+        ui.painter()
+            .rect_filled(image_rect, 8.0, Color32::from_rgb(35, 29, 41));
+        if let Some(texture) = texture {
+            egui::Image::new(&texture)
+                .rounding(8.0)
+                .paint_at(ui, image_rect);
+        } else {
+            ui.painter().text(
+                image_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "▶",
+                egui::FontId::proportional(34.0),
+                VIOLET,
+            );
+        }
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .rect_stroke(image_rect, 8.0, Stroke::new(2.0_f32, VIOLET));
+        }
+        for (text, offset, rows, size, color) in [
+            (video.title.as_str(), 8.0, 2, 15.0, Color32::WHITE),
+            (
+                video.channel_title.as_str(),
+                48.0,
+                1,
+                13.0,
+                Color32::from_gray(190),
+            ),
+            (
+                &video.published_at.format("%b %-d, %Y").to_string(),
+                68.0,
+                1,
+                12.0,
+                Color32::from_gray(145),
+            ),
+        ] {
+            let galley = ui
+                .painter()
+                .layout_job(card_text_job(text, width, rows, size, color));
+            ui.painter().galley(
+                rect.min + Vec2::new(0.0, image_height + offset),
+                galley,
+                color,
+            );
+        }
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn parse_client(input: &str) -> Result<OAuthClient> {
@@ -682,7 +991,7 @@ fn delete_credentials() -> Result<()> {
 
 fn spawn_login(client: OAuthClient, selected_channels: Vec<String>, tx: Sender<Event>) {
     thread::spawn(move || {
-        let result = login_flow(&client).and_then(|(session, name)| {
+        let result = login_flow(&client).and_then(|(session, access_token)| {
             save_credentials(&Credentials {
                 client,
                 refresh_token: session.refresh_token.clone(),
@@ -691,7 +1000,7 @@ fn spawn_login(client: OAuthClient, selected_channels: Vec<String>, tx: Sender<E
                 state_path().as_deref().unwrap_or_else(|| Path::new("")),
                 &LocalState { selected_channels },
             )?;
-            Ok((session, name))
+            Ok((session, access_token))
         });
         let _ = tx.send(Event::LoggedIn(result.map_err(|error| error.to_string())));
     });
@@ -700,8 +1009,24 @@ fn spawn_login(client: OAuthClient, selected_channels: Vec<String>, tx: Sender<E
 fn spawn_refresh(client: OAuthClient, refresh_token: String, tx: Sender<Event>) {
     thread::spawn(move || {
         let result = refresh_access_token(&client, &refresh_token)
-            .map(|_| (Session { refresh_token }, "YouTube".to_owned()));
+            .map(|access_token| (Session { refresh_token }, access_token));
         let _ = tx.send(Event::LoggedIn(result.map_err(|error| error.to_string())));
+    });
+}
+
+fn spawn_profile(
+    refresh_token: String,
+    access_token: String,
+    tx: Sender<Event>,
+    ctx: egui::Context,
+) {
+    thread::spawn(move || {
+        let result = fetch_profile(&access_token).map_err(|error| error.to_string());
+        let _ = tx.send(Event::Profile {
+            refresh_token,
+            result,
+        });
+        ctx.request_repaint();
     });
 }
 
@@ -861,12 +1186,11 @@ fn login_flow(client_config: &OAuthClient) -> Result<(Session, String)> {
         .send()?
         .error_for_status()?
         .json::<TokenResponse>()?;
-    let name = fetch_profile(&token.access_token).unwrap_or_else(|_| "YouTube".into());
     Ok((
         Session {
             refresh_token: token.refresh_token.unwrap_or_default(),
         },
-        name,
+        token.access_token,
     ))
 }
 
@@ -972,16 +1296,23 @@ fn auth_get(
         .json()?)
 }
 
-fn fetch_profile(access_token: &str) -> Result<String> {
+fn fetch_profile(access_token: &str) -> Result<Profile> {
     let data = auth_get(
         access_token,
         "https://www.googleapis.com/youtube/v3/channels",
         &[("part", "snippet".into()), ("mine", "true".into())],
     )?;
-    Ok(data["items"][0]["snippet"]["title"]
-        .as_str()
-        .unwrap_or("YouTube")
-        .to_owned())
+    Ok(profile_from_response(&data))
+}
+
+fn profile_from_response(data: &serde_json::Value) -> Profile {
+    let snippet = &data["items"][0]["snippet"];
+    Profile {
+        name: snippet["title"].as_str().unwrap_or("YouTube").to_owned(),
+        photo_url: snippet["thumbnails"]["default"]["url"]
+            .as_str()
+            .map(str::to_owned),
+    }
 }
 
 fn fetch_subscriptions(access_token: &str) -> Result<Vec<Subscription>> {
@@ -1141,6 +1472,291 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = FeedlessApp {
+            session: Some(Session {
+                refresh_token: "synthetic-session".into(),
+            }),
+            profile_rx: Some(rx),
+            busy: true,
+            ..Default::default()
+        };
+        tx.send(Event::Profile {
+            refresh_token: "synthetic-session".into(),
+            result: Ok(Profile {
+                name: "Viewer".into(),
+                photo_url: Some("https://example.com/photo.png".into()),
+            }),
+        })
+        .unwrap();
+        app.poll_events(&egui::Context::default());
+        assert_eq!(app.profile.name, "Viewer");
+        assert_eq!(
+            app.profile.photo_url.as_deref(),
+            Some("https://example.com/photo.png")
+        );
+        assert!(app.busy);
+        tx.send(Event::Profile {
+            refresh_token: "old-session".into(),
+            result: Ok(Profile::default()),
+        })
+        .unwrap();
+        app.poll_events(&egui::Context::default());
+        assert_eq!(app.profile.name, "Viewer");
+    }
+
+    fn synthetic_video(title: &str) -> Video {
+        Video {
+            video_id: "Abc_-012345".into(),
+            title: title.into(),
+            channel_title: "Example channel".into(),
+            published_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            thumbnail_url: None,
+        }
+    }
+
+    #[test]
+    fn initials_handle_missing_and_unicode_names() {
+        assert_eq!(initials("  "), "YT");
+        assert_eq!(initials("example"), "E");
+        assert_eq!(initials("  example channel extra "), "EC");
+        assert_eq!(initials("éclair 日本"), "É日");
+    }
+
+    #[test]
+    fn profile_uses_channel_photo_and_missing_metadata_falls_back() {
+        let profile = profile_from_response(&serde_json::json!({
+            "items": [{ "snippet": {
+                "title": "Example Channel",
+                "thumbnails": {"default": {"url": "https://example.com/avatar.png"}}
+            }}]
+        }));
+        assert_eq!(profile.name, "Example Channel");
+        assert_eq!(
+            profile.photo_url.as_deref(),
+            Some("https://example.com/avatar.png")
+        );
+        let fallback = profile_from_response(&serde_json::json!({"items": []}));
+        assert_eq!(fallback.name, "YouTube");
+        assert!(fallback.photo_url.is_none());
+    }
+
+    #[test]
+    fn video_ids_reject_url_and_script_injection() {
+        assert!(validate_video_id("Abc_-012345").is_ok());
+        for id in [
+            "",
+            "short",
+            "Abc_-0123456",
+            "abc?x=12345",
+            "abcdefghij/",
+            "abcdefghij'",
+            "abcdefghij\n",
+            "ébcdefghij",
+        ] {
+            assert!(validate_video_id(id).is_err(), "accepted {id:?}");
+        }
+        let mut app = FeedlessApp::default();
+        let mut video = synthetic_video("example");
+        video.video_id = "bad?url".into();
+        app.open_video(&video);
+        assert!(app.playing.is_none());
+        assert!(app.error.unwrap().contains("Invalid YouTube video ID"));
+    }
+
+    #[test]
+    fn f5_is_enabled_only_on_the_feed() {
+        assert!(feed_shortcuts_enabled(Screen::Feed, false));
+        assert!(!feed_shortcuts_enabled(Screen::Feed, true));
+        assert!(!feed_shortcuts_enabled(Screen::Login, false));
+        assert!(!feed_shortcuts_enabled(Screen::Login, true));
+    }
+
+    #[test]
+    fn load_feed_busy_guard_preserves_existing_work() {
+        let mut app = FeedlessApp {
+            session: Some(Session {
+                refresh_token: String::new(),
+            }),
+            selected_channels: HashSet::from(["example-channel".into()]),
+            busy: true,
+            notice: Some("existing work".into()),
+            ..Default::default()
+        };
+        app.load_feed(&egui::Context::default());
+        assert!(app.busy);
+        assert_eq!(app.notice.as_deref(), Some("existing work"));
+        assert!(app.error.is_none());
+        assert!(app.event_rx.is_none());
+    }
+
+    #[test]
+    fn grid_columns_fill_available_width_with_equal_cards() {
+        for available in [240.0, 760.0, 1100.0, 1600.0] {
+            let (columns, width) = grid_layout(available);
+            assert!((1..=4).contains(&columns));
+            assert!(
+                (columns as f32 * width + CARD_GAP * (columns - 1) as f32 - available).abs()
+                    < 0.001
+            );
+        }
+    }
+
+    #[test]
+    fn long_titles_and_channels_are_elided_in_fixed_rows() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let text = "a very long title or channel ".repeat(30);
+            for rows in [1, 2] {
+                let galley = ctx.fonts(|fonts| {
+                    fonts.layout_job(card_text_job(&text, 260.0, rows, 15.0, Color32::WHITE))
+                });
+                assert_eq!(galley.rows.len(), rows);
+                assert!(galley.elided);
+                assert!(galley.rect.width() <= 260.01);
+            }
+        });
+    }
+
+    #[test]
+    fn player_is_sixteen_by_nine_and_stays_above_the_profile_bar() {
+        for size in [
+            Vec2::new(760.0, 560.0),
+            Vec2::new(1100.0, 760.0),
+            Vec2::new(1600.0, 600.0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = FeedlessApp {
+                screen: Screen::Feed,
+                playing: Some(synthetic_video("example")),
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.profile_bar(ctx);
+                let profile_top = ctx.available_rect().bottom();
+                assert!(profile_top < size.y);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.feed_view(ui, ctx);
+                });
+                let bounds = app.player_bounds.unwrap();
+                assert!(bounds.bottom() <= profile_top);
+                assert!((bounds.width() / bounds.height() - 16.0 / 9.0).abs() < 0.001);
+                assert!(bounds.left() >= 0.0 && bounds.right() <= size.x);
+            });
+        }
+    }
+
+    #[test]
+    fn card_sizes_do_not_depend_on_title_or_channel_length() {
+        let ctx = egui::Context::default();
+        let mut images = images::ImageCache::default();
+        let short = synthetic_video("short");
+        let mut long = synthetic_video(&"a long title ".repeat(100));
+        long.channel_title = "a long channel ".repeat(100);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let a = ui
+                    .scope(|ui| video_card(ui, &short, &mut images, 260.0))
+                    .response
+                    .rect;
+                let b = ui
+                    .scope(|ui| video_card(ui, &long, &mut images, 260.0))
+                    .response
+                    .rect;
+                assert_eq!(a.size(), b.size());
+                assert_eq!(a.width(), 260.0);
+                assert_eq!(a.height(), 260.0 * 9.0 / 16.0 + 88.0);
+            });
+        });
+    }
+
+    #[test]
+    fn bottom_left_profile_opens_its_popup_while_a_video_is_selected() {
+        let ctx = egui::Context::default();
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            playing: Some(synthetic_video("example")),
+            ..Default::default()
+        };
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1100.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input(), |ctx| app.profile_bar(ctx));
+        let center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.radius == 21.0 && circle.fill == VIOLET => {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .expect("profile initials button");
+        assert!(center.x < 64.0 && center.y > 696.0);
+        for pressed in [true, false] {
+            let mut input = input();
+            input.events = vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = ctx.run(input, |ctx| app.profile_bar(ctx));
+        }
+        assert!(app.profile_open);
+        let output = ctx.run(input(), |ctx| app.profile_bar(ctx));
+        for label in ["Settings", "Log out"] {
+            assert!(
+                output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.job.text == label
+                )),
+                "missing {label}"
+            );
+        }
+        assert!(app.playing.is_some());
+    }
+
+    #[test]
+    fn settings_and_logout_clear_player_state() {
+        let mut app = FeedlessApp {
+            playing: Some(synthetic_video("example")),
+            player_bounds: Some(egui::Rect::EVERYTHING),
+            ..Default::default()
+        };
+        app.open_settings();
+        assert!(app.settings_open);
+        assert!(app.playing.is_none());
+        assert!(app.player_bounds.is_none());
+        let (tx, rx) = mpsc::channel();
+        app.playing = Some(synthetic_video("example"));
+        app.profile = Profile {
+            name: "Example Channel".into(),
+            photo_url: Some("https://example.com/avatar.png".into()),
+        };
+        app.event_rx = Some(rx);
+        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        app.poll_events(&egui::Context::default());
+        assert!(app.playing.is_none());
+        assert!(!app.settings_open);
+        assert!(app.profile.photo_url.is_none());
+        assert_eq!(app.profile.name, "YouTube");
+    }
 
     #[test]
     fn placeholder_client_is_rejected() {
