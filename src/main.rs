@@ -33,6 +33,7 @@ const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 const BACKGROUND: Color32 = Color32::from_rgb(17, 17, 17);
 const VIOLET: Color32 = Color32::from_rgb(180, 78, 255);
 const CARD_GAP: f32 = 18.0;
+const HEADER_HEIGHT: f32 = 64.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Profile {
@@ -646,9 +647,7 @@ impl eframe::App for FeedlessApp {
             self.load_feed(ctx);
         }
         self.player_bounds = None;
-        if self.screen == Screen::Feed {
-            self.profile_bar(ctx);
-        }
+        self.header(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(error) = self.error.clone() {
                 alert(ui, &error, true);
@@ -671,7 +670,6 @@ impl eframe::App for FeedlessApp {
 
 impl FeedlessApp {
     fn login_view(&mut self, ui: &mut egui::Ui) {
-        top_bar(ui, "Feedless");
         centered(ui, |ui| {
             ui.add_space(80.0);
             brand(ui);
@@ -702,73 +700,117 @@ impl FeedlessApp {
         });
     }
 
-    fn profile_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("profile_bar")
-            .exact_height(64.0)
+    fn header(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("header")
+            .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let texture = self
-                        .profile
-                        .photo_url
-                        .as_deref()
-                        .and_then(|url| self.images.get(ctx, url));
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::click());
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            "Profile menu",
-                        )
+                    ui.label(RichText::new("Feedless").size(24.0).strong());
+                    if self.screen != Screen::Feed {
+                        self.profile_open = false;
+                        return;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.profile_menu(ui, ctx);
                     });
-                    if let Some(texture) = texture {
-                        egui::Image::new(&texture).rounding(21.0).paint_at(ui, rect);
-                    } else {
-                        ui.painter().circle_filled(rect.center(), 21.0, VIOLET);
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            initials(&self.profile.name),
-                            egui::FontId::proportional(16.0),
-                            Color32::WHITE,
-                        );
-                    }
-                    if response.hovered() || response.has_focus() {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            22.0,
-                            Stroke::new(2.0_f32, VIOLET),
-                        );
-                    }
-                    let popup_id = ui.make_persistent_id("profile_menu");
-                    if response.clicked() {
-                        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
-                    }
-                    egui::popup::popup_above_or_below_widget(
-                        ui,
-                        popup_id,
-                        &response,
-                        egui::AboveOrBelow::Above,
-                        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-                        |ui| {
-                            ui.set_min_width(160.0);
-                            if ui.button("Settings").clicked() {
-                                self.open_settings();
-                                ui.memory_mut(|memory| memory.close_popup());
-                            }
-                            if ui
-                                .add_enabled(!self.busy, egui::Button::new("Log out"))
-                                .clicked()
-                            {
-                                self.logout();
-                                ui.memory_mut(|memory| memory.close_popup());
-                            }
-                        },
-                    );
-                    self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
-                    response.on_hover_text(&self.profile.name);
                 });
             });
+    }
+
+    fn profile_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let name = ui.fonts(|fonts| {
+            fonts.layout_job(card_text_job(
+                &self.profile.name,
+                (ui.available_width() - 70.0).max(0.0),
+                1,
+                16.0,
+                ui.visuals().text_color(),
+            ))
+        });
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(name.size().x + 70.0, 50.0), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Profile menu: {}", self.profile.name),
+            )
+        });
+        let highlighted = response.hovered() || response.has_focus();
+        ui.painter().rect(
+            rect,
+            12.0,
+            Color32::from_gray(if highlighted { 42 } else { 30 }),
+            if highlighted {
+                Stroke::new(1.0_f32, VIOLET)
+            } else {
+                Stroke::NONE
+            },
+        );
+        ui.painter().galley(
+            egui::pos2(rect.left() + 12.0, rect.center().y - name.size().y / 2.0),
+            name,
+            ui.visuals().text_color(),
+        );
+        let avatar = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 25.0, rect.center().y),
+            Vec2::splat(42.0),
+        );
+        let texture = self
+            .profile
+            .photo_url
+            .as_deref()
+            .and_then(|url| self.images.get(ctx, url));
+        if let Some(texture) = texture {
+            egui::Image::new(&texture)
+                .rounding(21.0)
+                .paint_at(ui, avatar);
+        } else {
+            ui.painter().circle_filled(avatar.center(), 21.0, VIOLET);
+            ui.painter().text(
+                avatar.center(),
+                egui::Align2::CENTER_CENTER,
+                initials(&self.profile.name),
+                egui::FontId::proportional(16.0),
+                Color32::WHITE,
+            );
+        }
+        let popup_id = ui.make_persistent_id("profile_menu");
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+        }
+        egui::popup::popup_below_widget(
+            ui,
+            popup_id,
+            &response,
+            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(160.0);
+                let widgets = &mut ui.style_mut().visuals.widgets;
+                widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                widgets.inactive.bg_stroke = Stroke::NONE;
+                for visuals in [&mut widgets.hovered, &mut widgets.active] {
+                    visuals.weak_bg_fill = Color32::from_gray(40);
+                    visuals.bg_fill = Color32::from_gray(40);
+                    visuals.bg_stroke = Stroke::new(1.0_f32, VIOLET);
+                }
+                if ui.button("Settings").clicked() {
+                    self.open_settings();
+                    ui.memory_mut(|memory| memory.close_popup());
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Log out").frame(!self.busy))
+                    .clicked()
+                {
+                    self.logout();
+                    ui.memory_mut(|memory| memory.close_popup());
+                }
+            },
+        );
+        self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
+        response.on_hover_text(&self.profile.name);
     }
 
     fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -970,11 +1012,6 @@ fn centered(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 
 fn brand(ui: &mut egui::Ui) {
     ui.label(RichText::new("FEEDLESS").size(16.0).color(VIOLET).strong());
-}
-
-fn top_bar(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title).size(24.0).strong());
-    ui.separator();
 }
 
 fn alert(ui: &mut egui::Ui, message: &str, error: bool) {
@@ -1939,7 +1976,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([760.0, 560.0])
+            .with_min_inner_size([760.0, 560.0 + HEADER_HEIGHT])
             .with_title("Feedless"),
         ..Default::default()
     };
@@ -2051,7 +2088,7 @@ mod tests {
             },
             |ctx| {
                 FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
-                app.profile_bar(ctx);
+                app.header(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if let Some(offset) = offset {
                         let id = ui.make_persistent_id(egui::Id::new("scroll_area"));
@@ -3132,9 +3169,9 @@ mod tests {
     }
 
     #[test]
-    fn player_is_sixteen_by_nine_and_stays_above_the_profile_bar() {
+    fn player_is_sixteen_by_nine_and_stays_below_the_header() {
         for size in [
-            Vec2::new(760.0, 560.0),
+            Vec2::new(760.0, 560.0 + HEADER_HEIGHT),
             Vec2::new(1100.0, 760.0),
             Vec2::new(1600.0, 600.0),
         ] {
@@ -3149,14 +3186,16 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                app.profile_bar(ctx);
-                let profile_top = ctx.available_rect().bottom();
-                assert!(profile_top < size.y);
+                app.header(ctx);
+                let content = ctx.available_rect();
+                assert_near(content.top(), HEADER_HEIGHT);
+                assert_near(content.bottom(), size.y);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     app.feed_view(ui, ctx);
                 });
                 let bounds = app.player_bounds.unwrap();
-                assert!(bounds.bottom() <= profile_top);
+                assert!(bounds.top() >= content.top());
+                assert!(bounds.bottom() <= content.bottom());
                 assert!((bounds.width() / bounds.height() - 16.0 / 9.0).abs() < 0.001);
                 assert!(bounds.left() >= 0.0 && bounds.right() <= size.x);
             });
@@ -3286,56 +3325,255 @@ mod tests {
     }
 
     #[test]
-    fn bottom_left_profile_opens_its_popup_while_a_video_is_selected() {
+    fn shared_header_keeps_brand_name_and_avatar_in_bounds() {
+        for screen in [Screen::Login, Screen::Feed] {
+            for settings_open in [false, true] {
+                for width in [300.0, 760.0, 1100.0] {
+                    let ctx = egui::Context::default();
+                    apply_theme(&ctx);
+                    let mut app = FeedlessApp {
+                        screen,
+                        settings_open,
+                        profile: Profile {
+                            name: "a very long username ".repeat(30),
+                            photo_url: None,
+                        },
+                        ..Default::default()
+                    };
+                    let output = ctx.run(header_input(width, vec![]), |ctx| {
+                        app.header(ctx);
+                        assert_near(ctx.available_rect().top(), HEADER_HEIGHT);
+                        assert_near(ctx.available_rect().bottom(), 760.0);
+                    });
+                    let brand = header_text(&output, "Feedless");
+                    assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
+                    let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(circle),
+                        _ => None,
+                    });
+                    if screen == Screen::Login {
+                        assert!(avatar.is_none());
+                        continue;
+                    }
+                    let avatar = avatar.unwrap();
+                    assert!(avatar.center.x + avatar.radius <= width);
+                    assert!(avatar.center.y - avatar.radius >= 0.0);
+                    assert!(avatar.center.y + avatar.radius <= HEADER_HEIGHT);
+                    let name = header_text(&output, &app.profile.name);
+                    assert!(name.galley.elided);
+                    assert_eq!(name.galley.rows.len(), 1);
+                    assert!(brand.pos.x + brand.galley.size().x < name.pos.x);
+                    assert!(name.pos.x + name.galley.size().x < avatar.center.x - avatar.radius);
+                }
+            }
+        }
+    }
+
+    fn header_input(width: f32, events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(width, 760.0),
+            )),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn header_text<'a>(output: &'a egui::FullOutput, label: &str) -> &'a egui::epaint::TextShape {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {label}"))
+    }
+
+    #[test]
+    fn name_and_avatar_open_a_constrained_popup_below_the_header_during_playback() {
+        for click_avatar in [false, true] {
+            for width in [300.0, 760.0, 1100.0] {
+                let ctx = egui::Context::default();
+                apply_theme(&ctx);
+                ctx.style_mut(|style| style.animation_time = 0.0);
+                let mut app = FeedlessApp {
+                    screen: Screen::Feed,
+                    playing: Some(synthetic_video("example")),
+                    ..Default::default()
+                };
+                let output = ctx.run(header_input(width, vec![]), |ctx| app.header(ctx));
+                let center = if click_avatar {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle) if circle.radius == 21.0 => {
+                                Some(circle.center)
+                            }
+                            _ => None,
+                        })
+                        .expect("profile initials button")
+                } else {
+                    let name = header_text(&output, &app.profile.name);
+                    name.pos + name.galley.size() / 2.0
+                };
+                assert!(center.x > width / 2.0 && center.y < HEADER_HEIGHT);
+                for pressed in [true, false] {
+                    let _ = ctx.run(
+                        header_input(
+                            width,
+                            vec![
+                                egui::Event::PointerMoved(center),
+                                egui::Event::PointerButton {
+                                    pos: center,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        ),
+                        |ctx| app.header(ctx),
+                    );
+                }
+                assert!(app.profile_open);
+                let output = ctx.run(header_input(width, vec![]), |ctx| app.header(ctx));
+                for label in ["Settings", "Log out"] {
+                    let text = header_text(&output, label);
+                    assert!(text.pos.y >= HEADER_HEIGHT - 8.0);
+                    assert!(text.pos.x >= 0.0);
+                    assert!(text.pos.x + text.galley.size().x <= width);
+                }
+                let popup = output
+                    .shapes
+                    .iter()
+                    .flat_map(|shape| match &shape.shape {
+                        egui::Shape::Vec(shapes) => shapes.as_slice(),
+                        shape => std::slice::from_ref(shape),
+                    })
+                    .find_map(|shape| match shape {
+                        egui::Shape::Rect(rect) if rect.fill == ctx.style().visuals.window_fill => {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("popup frame");
+                assert!(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 760.0))
+                        .contains_rect(popup)
+                );
+                assert!(popup.top() >= center.y + 25.0);
+                assert!(app.playing.is_some());
+                let settings = header_text(&output, "Settings");
+                let settings_center = settings.pos + settings.galley.size() / 2.0;
+                let item_rect = |output: &egui::FullOutput, point| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(rect)
+                                if rect.rect.contains(point)
+                                    && rect.rect.top() >= HEADER_HEIGHT - 8.0 =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("menu item rectangle")
+                };
+                assert_eq!(
+                    item_rect(&output, settings_center).fill,
+                    Color32::TRANSPARENT
+                );
+                let hovered = ctx.run(
+                    header_input(width, vec![egui::Event::PointerMoved(settings_center)]),
+                    |ctx| app.header(ctx),
+                );
+                let settings_rect = item_rect(&hovered, settings_center);
+                assert_eq!(settings_rect.fill, Color32::from_gray(40));
+                assert_eq!(settings_rect.stroke, Stroke::new(1.0_f32, VIOLET));
+                let logout = header_text(&output, "Log out");
+                let logout_center = logout.pos + logout.galley.size() / 2.0;
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::LineSegment { points, .. }
+                        if points[0].y > settings_center.y && points[0].y < logout_center.y
+                )));
+                app.busy = true;
+                for pressed in [true, false] {
+                    let disabled = ctx.run(
+                        header_input(
+                            width,
+                            vec![
+                                egui::Event::PointerMoved(logout_center),
+                                egui::Event::PointerButton {
+                                    pos: logout_center,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        ),
+                        |ctx| app.header(ctx),
+                    );
+                    assert_eq!(
+                        item_rect(&disabled, logout_center).fill,
+                        Color32::TRANSPARENT
+                    );
+                }
+                assert!(app.profile_open);
+                assert!(app.playing.is_some());
+                assert!(app.event_rx.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn profile_menu_supports_keyboard_focus_and_settings_activation() {
         let ctx = egui::Context::default();
+        apply_theme(&ctx);
         let mut app = FeedlessApp {
             screen: Screen::Feed,
             playing: Some(synthetic_video("example")),
             ..Default::default()
         };
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                Vec2::new(1100.0, 760.0),
-            )),
-            ..Default::default()
-        };
-        let output = ctx.run(input(), |ctx| app.profile_bar(ctx));
-        let center = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Circle(circle) if circle.radius == 21.0 && circle.fill == VIOLET => {
-                    Some(circle.center)
-                }
-                _ => None,
-            })
-            .expect("profile initials button");
-        assert!(center.x < 64.0 && center.y > 696.0);
-        for pressed in [true, false] {
-            let mut input = input();
-            input.events = vec![
-                egui::Event::PointerMoved(center),
-                egui::Event::PointerButton {
-                    pos: center,
-                    button: egui::PointerButton::Primary,
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
                     pressed,
+                    repeat: false,
                     modifiers: egui::Modifiers::NONE,
-                },
-            ];
-            let _ = ctx.run(input, |ctx| app.profile_bar(ctx));
-        }
+                })
+                .to_vec()
+        };
+        let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+            app.header(ctx)
+        });
+        let bubble = ctx
+            .memory(|memory| memory.focused())
+            .expect("profile focus");
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Enter)), |ctx| {
+            app.header(ctx)
+        });
         assert!(app.profile_open);
-        let output = ctx.run(input(), |ctx| app.profile_bar(ctx));
-        for label in ["Settings", "Log out"] {
-            assert!(
-                output.shapes.iter().any(|shape| matches!(
-                    &shape.shape, egui::Shape::Text(text) if text.galley.job.text == label
-                )),
-                "missing {label}"
-            );
-        }
-        assert!(app.playing.is_some());
+        let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+            app.header(ctx)
+        });
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(bubble));
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+            app.header(ctx)
+        });
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Enter)), |ctx| {
+            app.header(ctx)
+        });
+        assert!(app.settings_open);
+        assert!(!app.profile_open);
+        assert!(app.playing.is_none());
     }
 
     #[test]
