@@ -20,6 +20,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+quick-xml = "0.41"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wry = { version = "=0.58.2", default-features = false, features = ["os-webview"] }
