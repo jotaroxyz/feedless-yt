@@ -813,14 +813,36 @@ impl FeedlessApp {
             return;
         }
         let mut clicked = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let (columns, width) = grid_layout(ui.available_width());
+        let rows = self.videos.len().div_ceil(columns);
+        let card_height = video_card_height(width);
+        let pitch = card_height + CARD_GAP;
+        let height = 12.0 + rows as f32 * pitch - CARD_GAP;
+        // floating scrollbars leave the available width unchanged; clamp before show_rows lays out.
+        let scroll_id = ui.make_persistent_id(egui::Id::new("scroll_area"));
+        if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_id) {
+            state.offset.y = state
+                .offset
+                .y
+                .clamp(0.0, (height - ui.available_height()).max(0.0));
+            state.store(ctx, scroll_id);
+        }
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = CARD_GAP;
+        let _scroll = egui::ScrollArea::vertical().show_rows(ui, card_height, rows, |ui, range| {
+            // retain the scroll-away inset and full extent without constructing the remaining rows.
+            ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
             ui.add_space(12.0);
-            let (columns, width) = grid_layout(ui.available_width());
+            #[cfg(test)]
+            tests::record_rows(ui, range.clone(), columns, width);
             egui::Grid::new("video_grid")
                 .num_columns(columns)
+                .start_row(range.start)
                 .spacing(Vec2::splat(CARD_GAP))
                 .show(ui, |ui| {
-                    for (index, video) in self.videos.iter().enumerate() {
+                    let end = (range.end * columns).min(self.videos.len());
+                    for (index, video) in self.videos[range.start * columns..end].iter().enumerate()
+                    {
                         let creator_photo = creator_photo_url(video, &self.subscriptions);
                         if video_card(ui, video, creator_photo, &mut self.images, width) {
                             clicked = Some(video.clone());
@@ -831,6 +853,9 @@ impl FeedlessApp {
                     }
                 });
         });
+        ui.spacing_mut().item_spacing.y = spacing;
+        #[cfg(test)]
+        tests::record_scroll(&_scroll);
         if let Some(video) = clicked {
             self.open_video(&video);
             ctx.request_repaint();
@@ -1021,6 +1046,10 @@ fn grid_layout(available: f32) -> (usize, f32) {
     )
 }
 
+fn video_card_height(width: f32) -> f32 {
+    width * 9.0 / 16.0 + 88.0
+}
+
 fn fit_player_rect(available: egui::Rect) -> egui::Rect {
     let width = available
         .width()
@@ -1111,11 +1140,17 @@ fn video_card(
     width: f32,
 ) -> bool {
     let image_height = width * 9.0 / 16.0;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, image_height + 88.0), egui::Sense::click());
+    let (_, rect) = ui.allocate_space(Vec2::new(width, video_card_height(width)));
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("video", &video.video_id)),
+        egui::Sense::click(),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &video.title)
     });
+    #[cfg(test)]
+    tests::record_card(video, &response, ui.clip_rect());
     if ui.is_rect_visible(rect) {
         let texture = video
             .thumbnail_url
@@ -1918,6 +1953,368 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CardRecord {
+        video_id: String,
+        id: egui::Id,
+        rect: egui::Rect,
+        visible: bool,
+        clicked: bool,
+    }
+
+    #[derive(Default)]
+    struct FeedFrame {
+        cards: Vec<CardRecord>,
+        rows: std::ops::Range<usize>,
+        columns: usize,
+        width: f32,
+        grid_id: Option<egui::Id>,
+        scroll: Option<(egui::Id, f32, Vec2, egui::Rect)>,
+    }
+
+    thread_local! {
+        static FEED_FRAME: std::cell::RefCell<Option<FeedFrame>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn record_card(video: &Video, response: &egui::Response, clip: egui::Rect) {
+        FEED_FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame.cards.push(CardRecord {
+                    video_id: video.video_id.clone(),
+                    id: response.id,
+                    rect: response.rect,
+                    visible: clip.intersects(response.rect),
+                    clicked: response.clicked(),
+                });
+            }
+        });
+    }
+
+    pub(super) fn record_rows(
+        ui: &egui::Ui,
+        rows: std::ops::Range<usize>,
+        columns: usize,
+        width: f32,
+    ) {
+        FEED_FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame.rows = rows;
+                frame.columns = columns;
+                frame.width = width;
+                frame.grid_id = Some(ui.make_persistent_id("video_grid"));
+            }
+        });
+    }
+
+    pub(super) fn record_scroll(scroll: &egui::scroll_area::ScrollAreaOutput<()>) {
+        FEED_FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame.scroll = Some((
+                    scroll.id,
+                    scroll.state.offset.y,
+                    scroll.content_size,
+                    scroll.inner_rect,
+                ));
+            }
+        });
+    }
+
+    fn scrolling_app(count: usize) -> FeedlessApp {
+        FeedlessApp {
+            screen: Screen::Feed,
+            selected_channels: HashSet::from(["channel-a".into()]),
+            videos: (0..count)
+                .map(|index| {
+                    let mut video = synthetic_video(&format!("video {index}"));
+                    // deliberately invalid IDs keep click tests away from every playback backend.
+                    video.video_id = format!("test-{index}");
+                    video
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn feed_frame(
+        ctx: &egui::Context,
+        app: &mut FeedlessApp,
+        size: Vec2,
+        offset: Option<f32>,
+        events: Vec<egui::Event>,
+    ) -> FeedFrame {
+        let mut constructions = 0;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+                app.profile_bar(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(offset) = offset {
+                        let id = ui.make_persistent_id(egui::Id::new("scroll_area"));
+                        let mut state = egui::scroll_area::State::load(ctx, id).unwrap_or_default();
+                        state.offset.y = offset;
+                        state.store(ctx, id);
+                    }
+                    let spacing = ui.spacing().item_spacing;
+                    app.feed_view(ui, ctx);
+                    assert_eq!(ui.spacing().item_spacing, spacing);
+                });
+                FEED_FRAME.with_borrow(|frame| {
+                    constructions += frame.as_ref().unwrap().cards.len();
+                });
+            },
+        );
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        // include discarded sizing passes in the construction budget.
+        let visible_rows = (size.y / (video_card_height(frame.width) + CARD_GAP)).ceil() as usize;
+        assert!(constructions <= (visible_rows + 2) * frame.columns * 2);
+        frame
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.1, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn virtual_feed_geometry_and_actual_card_constructions() {
+        for count in [2, 3, 100, 1000, 101] {
+            for (columns, screen_width) in [(1, 300.0), (2, 600.0), (3, 900.0), (4, 1200.0)] {
+                let size = Vec2::new(screen_width, 760.0);
+                let ctx = egui::Context::default();
+                apply_theme(&ctx);
+                let mut app = scrolling_app(count);
+                let top = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+                let (_, _, extent, viewport) = top.scroll.unwrap();
+                assert_eq!(top.columns, columns);
+                let pitch = video_card_height(top.width) + CARD_GAP;
+                let max_offset = (extent.y - viewport.height()).max(0.0);
+                // include row transitions: the inset must not hide an intersecting previous card.
+                assert!(CARD_GAP - 12.0 > ctx.style().visuals.clip_rect_margin);
+                for offset in [
+                    0.0,
+                    pitch - 0.5,
+                    pitch,
+                    pitch + 0.5,
+                    max_offset / 2.0,
+                    max_offset,
+                ] {
+                    let offset = offset.min(max_offset);
+                    let frame = feed_frame(&ctx, &mut app, size, Some(offset), vec![]);
+                    let (scroll_id, actual_offset, extent, viewport) = frame.scroll.unwrap();
+                    assert_eq!(scroll_id, top.scroll.unwrap().0);
+                    assert_eq!(frame.grid_id, top.grid_id);
+                    assert_near(actual_offset, offset);
+                    let used_columns = columns.min(count);
+                    assert_near(
+                        extent.x,
+                        used_columns as f32 * frame.width + CARD_GAP * (used_columns - 1) as f32,
+                    );
+                    assert_near(
+                        viewport.width(),
+                        columns as f32 * frame.width + CARD_GAP * (columns - 1) as f32,
+                    );
+                    assert_near(
+                        extent.y,
+                        12.0 + count.div_ceil(columns) as f32 * pitch - CARD_GAP,
+                    );
+                    let first = (offset / pitch).floor() as usize;
+                    let last = ((offset + viewport.height()) / pitch).ceil() as usize + 1;
+                    let rows = count.div_ceil(columns);
+                    let first = if last > rows {
+                        rows.saturating_sub(last - first)
+                    } else {
+                        first
+                    };
+                    let last = last.min(rows);
+                    assert_eq!(frame.rows, first..last);
+                    assert_eq!(
+                        frame.cards.len(),
+                        (last * columns).min(count) - first * columns
+                    );
+                    assert!(
+                        frame.cards.len() < 24,
+                        "constructed {} of {count}",
+                        frame.cards.len()
+                    );
+                    let clip = viewport.expand(ctx.style().visuals.clip_rect_margin);
+                    for index in 0..count {
+                        let rect = egui::Rect::from_min_size(
+                            viewport.min
+                                + Vec2::new(
+                                    (index % columns) as f32 * (frame.width + CARD_GAP),
+                                    12.0 + (index / columns) as f32 * pitch - offset,
+                                ),
+                            Vec2::new(frame.width, video_card_height(frame.width)),
+                        );
+                        let constructed = (first * columns..last * columns).contains(&index);
+                        assert!(
+                            !clip.intersects(rect) || constructed,
+                            "visible card {index} skipped"
+                        );
+                        if constructed {
+                            let card = &frame.cards[index - first * columns];
+                            assert_eq!(card.video_id, format!("test-{index}"));
+                            assert_near(card.rect.min.distance(rect.min), 0.0);
+                            assert_near(card.rect.max.distance(rect.max), 0.0);
+                        }
+                    }
+                    if offset == max_offset {
+                        assert_eq!(
+                            frame.cards.last().unwrap().video_id,
+                            format!("test-{}", count - 1)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_feed_clamps_after_resize_and_shrink_without_a_blank_frame() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(1000);
+        let narrow = Vec2::new(300.0, 760.0);
+        let top = feed_frame(&ctx, &mut app, narrow, Some(0.0), vec![]);
+        let (_, _, extent, viewport) = top.scroll.unwrap();
+        let bottom = extent.y - viewport.height();
+        feed_frame(&ctx, &mut app, narrow, Some(bottom), vec![]);
+        for (size, count) in [
+            (Vec2::new(1200.0, 760.0), 1000),
+            (Vec2::new(1200.0, 760.0), 7),
+            (narrow, 1),
+        ] {
+            app.videos.truncate(count);
+            let frame = feed_frame(&ctx, &mut app, size, None, vec![]);
+            let (_, offset, extent, viewport) = frame.scroll.unwrap();
+            assert_near(offset, (extent.y - viewport.height()).max(0.0));
+            assert!(frame.cards.iter().any(|card| card.visible));
+            let pitch = video_card_height(frame.width) + CARD_GAP;
+            for (index, card) in frame.cards.iter().enumerate() {
+                assert_near(
+                    card.rect.top(),
+                    viewport.top()
+                        + 12.0
+                        + (frame.rows.start + index / frame.columns) as f32 * pitch
+                        - offset,
+                );
+            }
+            assert_eq!(
+                frame.cards.last().unwrap().video_id,
+                format!("test-{}", count - 1)
+            );
+            let next = feed_frame(&ctx, &mut app, size, None, vec![]);
+            assert_near(next.scroll.unwrap().1, offset);
+        }
+    }
+
+    #[test]
+    fn virtual_feed_preserves_video_ids_and_scrolled_click_target() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(1000);
+        let size = Vec2::new(900.0, 760.0);
+        feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let middle = feed_frame(&ctx, &mut app, size, Some(3000.0), vec![]);
+        let target = middle
+            .cards
+            .iter()
+            .find(|card| card.visible && card.rect.top() > middle.scroll.unwrap().3.top())
+            .unwrap();
+        let moved = feed_frame(&ctx, &mut app, size, Some(3270.0), vec![]);
+        assert_near(moved.scroll.unwrap().1, 3270.0);
+        assert_ne!(middle.rows.start, moved.rows.start);
+        let same = moved
+            .cards
+            .iter()
+            .find(|card| card.video_id == target.video_id)
+            .unwrap();
+        assert_eq!(same.id, target.id);
+        assert_eq!(middle.grid_id, moved.grid_id);
+        let pos = same.rect.center();
+        let mut clicked = None;
+        for pressed in [true, false] {
+            let frame = feed_frame(
+                &ctx,
+                &mut app,
+                size,
+                None,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if !pressed {
+                clicked = frame.cards.into_iter().find(|card| card.clicked);
+            }
+        }
+        let clicked = clicked.expect("scrolled card received the click");
+        assert_eq!(clicked.video_id, target.video_id);
+        assert_eq!(clicked.id, target.id);
+        assert!(app
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Invalid YouTube video ID"));
+        assert!(app.playing.is_none());
+        assert_eq!(app.videos.len(), 1000);
+
+        app.videos.rotate_left(3);
+        let reordered = feed_frame(&ctx, &mut app, size, Some(3000.0), vec![]);
+        let resized = feed_frame(
+            &ctx,
+            &mut app,
+            Vec2::new(1200.0, 760.0),
+            Some(2300.0),
+            vec![],
+        );
+        for frame in [&reordered, &resized] {
+            let same = frame
+                .cards
+                .iter()
+                .find(|card| card.video_id == target.video_id)
+                .unwrap();
+            assert_eq!(same.id, target.id);
+            assert_eq!(frame.grid_id, middle.grid_id);
+        }
+    }
+
+    #[test]
+    fn virtual_feed_responds_to_wheel_input_over_the_cards() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(1000);
+        let size = Vec2::new(900.0, 760.0);
+        let top = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let pos = top.scroll.unwrap().3.center();
+        let scrolled = feed_frame(
+            &ctx,
+            &mut app,
+            size,
+            None,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -300.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(scrolled.scroll.unwrap().1 > 0.0);
+        let next = feed_frame(&ctx, &mut app, size, None, vec![]);
+        assert!(next.cards.iter().any(|card| card.visible));
+        assert!(next.cards[0].rect.top() < top.cards[0].rect.top());
+    }
 
     #[test]
     fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
