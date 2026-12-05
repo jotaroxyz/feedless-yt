@@ -707,7 +707,11 @@ impl FeedlessApp {
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Feedless").size(24.0).strong());
+                    ui.label(
+                        RichText::new("Feedless")
+                            .size(24.0)
+                            .family(egui::FontFamily::Name("Signika".into())),
+                    );
                     if self.screen != Screen::Feed {
                         self.profile_open = false;
                         return;
@@ -748,7 +752,7 @@ impl FeedlessApp {
                 Color32::WHITE,
             );
         }
-        if response.hovered() || response.has_focus() {
+        if response.has_focus() {
             ui.painter()
                 .circle_stroke(avatar.center(), 23.0, Stroke::new(1.0_f32, VIOLET));
         }
@@ -762,6 +766,7 @@ impl FeedlessApp {
             &response,
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let widgets = &mut ui.style_mut().visuals.widgets;
                 widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_fill = Color32::TRANSPARENT;
@@ -963,6 +968,27 @@ impl FeedlessApp {
 }
 
 fn apply_theme(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "IBM Plex Sans".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")),
+    );
+    fonts.font_data.insert(
+        "Signika".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/Signika-Semibold.ttf")),
+    );
+    let proportional = fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap();
+    proportional.insert(0, "IBM Plex Sans".into());
+    let mut header = proportional.clone();
+    header.insert(0, "Signika".into());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("Signika".into()), header);
+    ctx.set_fonts(fonts);
+
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 10.0);
     style.visuals = egui::Visuals {
@@ -1065,7 +1091,7 @@ fn grid_layout(available: f32) -> (usize, f32) {
 }
 
 fn video_card_height(width: f32) -> f32 {
-    width * 9.0 / 16.0 + 88.0
+    width * 9.0 / 16.0 + 72.0
 }
 
 fn fit_player_rect(available: egui::Rect) -> egui::Rect {
@@ -1106,15 +1132,24 @@ fn format_duration(seconds: u64) -> String {
 }
 
 fn format_view_count(count: u64) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
+    if count < 1_000 {
+        return format!("{count} views");
     }
-    format!("{grouped} views")
+    let units = [(1_000_u64, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
+    for (index, (divisor, suffix)) in units.iter().enumerate() {
+        let tenths = (u128::from(count) * 10 + u128::from(*divisor) / 2) / u128::from(*divisor);
+        if tenths >= 10_000 && index + 1 < units.len() {
+            continue;
+        }
+        let whole = tenths / 10;
+        let decimal = tenths % 10;
+        return if decimal == 0 {
+            format!("{whole}{suffix} views")
+        } else {
+            format!("{whole}.{decimal}{suffix} views")
+        };
+    }
+    unreachable!()
 }
 
 fn creator_photo_url<'a>(video: &Video, subscriptions: &'a [Subscription]) -> Option<&'a str> {
@@ -1274,27 +1309,51 @@ fn video_card(
                 Color32::WHITE,
             );
         }
-        let details = video_details(video, Utc::now());
         let text_width = (width - 48.0).max(0.0);
-        for (text, offset, rows, size, color) in [
-            (video.title.as_str(), 8.0, 2, 15.0, Color32::WHITE),
-            (
-                video.channel_title.as_str(),
-                48.0,
+        let title = ui.painter().layout_job(card_text_job(
+            &video.title,
+            text_width,
+            2,
+            15.0,
+            Color32::WHITE,
+        ));
+        let title_pos = rect.min + Vec2::new(48.0, image_height + 8.0);
+        let metadata_pos = title_pos + Vec2::new(0.0, title.size().y + 3.0);
+        ui.painter().galley(title_pos, title, Color32::WHITE);
+
+        let color = Color32::from_gray(170);
+        let details = video_details(video, Utc::now());
+        let suffix = ui.painter().layout_no_wrap(
+            format!(" · {details}"),
+            egui::FontId::proportional(12.0),
+            color,
+        );
+        let channel_width = text_width - suffix.size().x;
+        let ellipsis_width = ui
+            .painter()
+            .layout_no_wrap("…".into(), egui::FontId::proportional(12.0), color)
+            .size()
+            .x;
+        let painter =
+            ui.painter()
+                .with_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(
+                    metadata_pos,
+                    egui::pos2(rect.right(), rect.bottom()),
+                )));
+        if !video.channel_title.is_empty() && channel_width >= ellipsis_width {
+            let channel = painter.layout_job(card_text_job(
+                &video.channel_title,
+                channel_width,
                 1,
-                13.0,
-                Color32::from_gray(190),
-            ),
-            (details.as_str(), 68.0, 1, 12.0, Color32::from_gray(145)),
-        ] {
-            let galley = ui
-                .painter()
-                .layout_job(card_text_job(text, text_width, rows, size, color));
-            ui.painter().galley(
-                rect.min + Vec2::new(48.0, image_height + offset),
-                galley,
+                12.0,
                 color,
-            );
+            ));
+            let suffix_pos = metadata_pos + Vec2::new(channel.size().x, 0.0);
+            painter.galley(metadata_pos, channel, color);
+            painter.galley(suffix_pos, suffix, color);
+        } else {
+            let details = painter.layout_job(card_text_job(&details, text_width, 1, 12.0, color));
+            painter.galley(metadata_pos, details, color);
         }
     }
     response
@@ -2454,7 +2513,25 @@ mod tests {
         assert_eq!(parse_iso_duration("not-a-duration"), None);
         assert_eq!(format_duration(3_723), "1:02:03");
         assert_eq!(format_duration(123), "2:03");
-        assert_eq!(format_view_count(1_234_567), "1,234,567 views");
+        for (count, expected) in [
+            (0, "0 views"),
+            (999, "999 views"),
+            (1_000, "1K views"),
+            (1_049, "1K views"),
+            (1_050, "1.1K views"),
+            (1_234, "1.2K views"),
+            (999_949, "999.9K views"),
+            (999_950, "1M views"),
+            (1_000_000, "1M views"),
+            (1_234_567, "1.2M views"),
+            (999_949_999, "999.9M views"),
+            (999_950_000, "1B views"),
+            (1_000_000_000, "1B views"),
+            (1_250_000_000, "1.3B views"),
+            (u64::MAX, "18446744073.7B views"),
+        ] {
+            assert_eq!(format_view_count(count), expected, "{count}");
+        }
     }
 
     #[test]
@@ -2492,7 +2569,7 @@ mod tests {
         video.duration = Some(123);
         assert_eq!(video_details(&video, now), "1 day ago");
         video.view_count = Some(1_234);
-        assert_eq!(video_details(&video, now), "1,234 views · 1 day ago");
+        assert_eq!(video_details(&video, now), "1.2K views · 1 day ago");
         video.view_count = Some(0);
         assert_eq!(video_details(&video, now), "0 views · 1 day ago");
     }
@@ -3181,8 +3258,48 @@ mod tests {
     }
 
     #[test]
+    fn bundled_fonts_are_installed_with_builtin_fallbacks() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = FeedlessApp::default();
+        let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let definitions = ctx.fonts(|fonts| {
+            assert!(fonts.has_glyphs(&egui::FontId::proportional(15.0), "Settings · … ▶ →"));
+            fonts.lock().fonts.definitions().clone()
+        });
+        let defaults = egui::FontDefinitions::default();
+        let proportional = &definitions.families[&egui::FontFamily::Proportional];
+        assert_eq!(proportional[0], "IBM Plex Sans");
+        assert_eq!(
+            &proportional[1..],
+            defaults.families[&egui::FontFamily::Proportional]
+        );
+        let header = &definitions.families[&egui::FontFamily::Name("Signika".into())];
+        assert_eq!(header[0], "Signika");
+        assert_eq!(&header[1..], proportional);
+        assert_eq!(
+            definitions.families[&egui::FontFamily::Monospace],
+            defaults.families[&egui::FontFamily::Monospace]
+        );
+        assert_eq!(
+            definitions.font_data["IBM Plex Sans"].font.as_ref(),
+            include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")
+        );
+        assert_eq!(
+            definitions.font_data["Signika"].font.as_ref(),
+            include_bytes!("../assets/fonts/Signika-Semibold.ttf")
+        );
+        let brand = header_text(&output, "Feedless");
+        assert_eq!(
+            brand.galley.job.sections[0].format.font_id,
+            egui::FontId::new(24.0, egui::FontFamily::Name("Signika".into()))
+        );
+    }
+
+    #[test]
     fn long_titles_and_channels_are_elided_in_fixed_rows() {
         let ctx = egui::Context::default();
+        apply_theme(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let text = "a very long title or channel ".repeat(30);
             for rows in [1, 2] {
@@ -3204,6 +3321,7 @@ mod tests {
             Vec2::new(1600.0, 600.0),
         ] {
             let ctx = egui::Context::default();
+            apply_theme(&ctx);
             let mut app = FeedlessApp {
                 screen: Screen::Feed,
                 playing: Some(synthetic_video("example")),
@@ -3233,6 +3351,7 @@ mod tests {
     #[test]
     fn card_sizes_do_not_depend_on_title_or_channel_length() {
         let ctx = egui::Context::default();
+        apply_theme(&ctx);
         let mut images = images::ImageCache::default();
         let short = synthetic_video("short");
         let mut long = synthetic_video(&"a long title ".repeat(100));
@@ -3249,107 +3368,185 @@ mod tests {
                     .rect;
                 assert_eq!(a.size(), b.size());
                 assert_eq!(a.width(), 260.0);
-                assert_eq!(a.height(), 260.0 * 9.0 / 16.0 + 88.0);
+                assert_eq!(a.height(), 260.0 * 9.0 / 16.0 + 72.0);
             });
         });
     }
 
     #[test]
     fn card_shapes_place_creator_details_below_thumbnail_and_duration_inside_it() {
-        let ctx = egui::Context::default();
-        let mut images = images::ImageCache::default();
-        let mut video = synthetic_video(&"a long title ".repeat(30));
-        video.published_at = Utc::now() - chrono::Duration::days(2);
-        video.duration = Some(123);
-        video.view_count = Some(1_234);
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                video_card(ui, &video, None, &mut images, 260.0);
+        for (label, rows) in [("short".to_owned(), 1), ("a long title ".repeat(30), 2)] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut images = images::ImageCache::default();
+            let mut video = synthetic_video(&label);
+            video.published_at = Utc::now() - chrono::Duration::days(2);
+            video.duration = Some(123);
+            video.view_count = Some(1_234);
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    video_card(ui, &video, None, &mut images, 260.0);
+                });
             });
-        });
-        let thumbnail = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(35, 29, 41) => {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .expect("thumbnail");
-        assert_eq!(thumbnail.size(), Vec2::new(260.0, 260.0 * 9.0 / 16.0));
-        let avatar = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Circle(circle) if circle.radius == 18.0 => Some(circle),
-                _ => None,
-            })
-            .expect("creator initials circle");
-        assert_eq!(avatar.center.x - avatar.radius, thumbnail.left());
-        assert_eq!(avatar.center.y - avatar.radius, thumbnail.bottom() + 8.0);
-        let text = |label: &str| {
-            output
+            let thumbnail = output
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(35, 29, 41) => {
+                        Some(rect.rect)
+                    }
                     _ => None,
                 })
-                .unwrap_or_else(|| panic!("missing text {label}"))
-        };
-        let title = text(&video.title);
-        let creator = text(&video.channel_title);
-        let metadata = text("1,234 views · 2 days ago");
-        assert_eq!(title.pos.x, thumbnail.left() + 48.0);
-        assert_eq!(title.pos.y, thumbnail.bottom() + 8.0);
-        assert_eq!(title.galley.rows.len(), 2);
-        assert!(title.galley.elided);
-        assert_eq!(creator.pos.x, title.pos.x);
-        assert_eq!(metadata.pos.x, title.pos.x);
-        assert!(title.pos.y + title.galley.size().y <= creator.pos.y);
-        assert!(creator.pos.y + creator.galley.size().y <= metadata.pos.y);
-        assert!(metadata.pos.y + metadata.galley.size().y <= thumbnail.bottom() + 88.0);
-        let initials = text("EC");
-        assert!(initials.pos.x < title.pos.x);
-        let badge = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220) => {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .expect("duration badge");
-        assert!(thumbnail.contains_rect(badge));
-        assert_eq!(badge.right(), thumbnail.right() - 6.0);
-        assert_eq!(badge.bottom(), thumbnail.bottom() - 6.0);
-        let duration = text("2:03");
-        assert!(badge.contains_rect(egui::Rect::from_min_size(
-            duration.pos,
-            duration.galley.size()
-        )));
-        assert_eq!(
-            output
+                .expect("thumbnail");
+            assert_eq!(thumbnail.size(), Vec2::new(260.0, 260.0 * 9.0 / 16.0));
+            let avatar = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Circle(circle) if circle.radius == 18.0 => Some(circle),
+                    _ => None,
+                })
+                .expect("creator initials circle");
+            assert_eq!(avatar.center.x - avatar.radius, thumbnail.left());
+            assert_eq!(avatar.center.y - avatar.radius, thumbnail.bottom() + 8.0);
+            let text = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing text {label}"))
+            };
+            let title = text(&video.title);
+            let creator = text(&video.channel_title);
+            let metadata = text(" · 1.2K views · 2 days ago");
+            assert_eq!(title.pos.x, thumbnail.left() + 48.0);
+            assert_eq!(title.pos.y, thumbnail.bottom() + 8.0);
+            assert_eq!(title.galley.rows.len(), rows);
+            assert_eq!(title.galley.elided, rows == 2);
+            assert_eq!(creator.pos.x, title.pos.x);
+            assert_near(metadata.pos.x, creator.pos.x + creator.galley.size().x);
+            assert_near(creator.pos.y - title.pos.y - title.galley.size().y, 3.0);
+            assert_eq!(creator.pos.y, metadata.pos.y);
+            assert_eq!(creator.galley.rows.len(), 1);
+            assert_eq!(metadata.galley.rows.len(), 1);
+            assert!(creator.galley.elided);
+            assert!(!metadata.galley.elided);
+            assert!(metadata.pos.x + metadata.galley.size().x <= thumbnail.right() + 0.01);
+            assert!(metadata.pos.y + metadata.galley.size().y <= thumbnail.bottom() + 72.0);
+            let initials = text("EC");
+            assert!(initials.pos.x < title.pos.x);
+            let badge = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("duration badge");
+            assert!(thumbnail.contains_rect(badge));
+            assert_eq!(badge.right(), thumbnail.right() - 6.0);
+            assert_eq!(badge.bottom(), thumbnail.bottom() - 6.0);
+            let duration = text("2:03");
+            assert!(badge.contains_rect(egui::Rect::from_min_size(
+                duration.pos,
+                duration.galley.size()
+            )));
+            let duration_labels = output
                 .shapes
                 .iter()
                 .filter(|shape| matches!(
                     &shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("2:03")
                 ))
-                .count(),
-            1
-        );
+                .count();
+            assert_eq!(duration_labels, 1);
 
-        video.duration = None;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                video_card(ui, &video, None, &mut images, 260.0);
+            video.duration = None;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    video_card(ui, &video, None, &mut images, 260.0);
+                });
             });
-        });
-        assert!(!output.shapes.iter().any(|shape| matches!(
-            &shape.shape, egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220)
-        )));
+            assert!(!output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220)
+            )));
+        }
+    }
+
+    #[test]
+    fn card_metadata_stays_bounded_with_long_channels_missing_views_and_narrow_widths() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut images = images::ImageCache::default();
+        for width in [60.0, 100.0, 180.0, 260.0, 400.0, 700.0] {
+            for channel in [String::new(), "X".into(), "a long channel ".repeat(30)] {
+                for views in [None, Some(1_234), Some(u64::MAX)] {
+                    let mut video = synthetic_video("short");
+                    video.channel_title = channel.clone();
+                    video.view_count = views;
+                    video.published_at = Utc::now() - chrono::Duration::days(2);
+                    let output = ctx.run(egui::RawInput::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            video_card(ui, &video, None, &mut images, width);
+                        });
+                    });
+                    let title = header_text(&output, &video.title);
+                    let metadata: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text)
+                                if text.fallback_color == Color32::from_gray(170) =>
+                            {
+                                Some((shape.clip_rect, text))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(!metadata.is_empty());
+                    for (clip, text) in &metadata {
+                        assert_eq!(text.galley.rows.len(), 1);
+                        assert_near(text.pos.y - title.pos.y - title.galley.size().y, 3.0);
+                        assert!(clip.right() <= title.pos.x + width - 48.0 + 0.01);
+                        assert!(text.pos.y + text.galley.size().y <= title.pos.y - 8.0 + 72.0);
+                        // a glyph can be wider than a tiny card; its paint must still be clipped.
+                        let painted = egui::Rect::from_min_size(text.pos, text.galley.size())
+                            .intersect(*clip);
+                        assert!(painted.right() <= title.pos.x + width - 48.0 + 0.01);
+                    }
+                    if metadata.len() == 2 {
+                        let channel = metadata[0].1;
+                        let suffix = metadata[1].1;
+                        assert_eq!(channel.galley.job.text, video.channel_title);
+                        assert_eq!(
+                            suffix.galley.job.text,
+                            format!(" · {}", video_details(&video, Utc::now()))
+                        );
+                        assert!(!suffix.galley.elided);
+                        assert_near(suffix.pos.x, channel.pos.x + channel.galley.size().x);
+                        assert!(
+                            suffix.pos.x + suffix.galley.size().x
+                                <= title.pos.x + width - 48.0 + 0.01
+                        );
+                        if width == 260.0 && video.channel_title.len() > 100 && views == Some(1_234)
+                        {
+                            assert!(channel.galley.elided);
+                        }
+                    } else {
+                        assert_eq!(metadata.len(), 1);
+                        assert_eq!(
+                            metadata[0].1.galley.job.text,
+                            video_details(&video, Utc::now())
+                        );
+                        assert!(!metadata[0].1.galley.job.text.starts_with(" · "));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3581,9 +3778,15 @@ mod tests {
     #[test]
     fn avatar_opens_a_compact_constrained_popup_during_playback() {
         for with_photo in [false, true] {
-            for width in [300.0, 760.0, 1100.0] {
+            for (viewport_width, scale) in [300.0, 760.0, 1100.0]
+                .into_iter()
+                .flat_map(|width| [1.0, 1.5, 2.0].map(|scale| (width, scale)))
+            {
                 let ctx = egui::Context::default();
                 apply_theme(&ctx);
+                ctx.set_zoom_factor(scale);
+                let _ = ctx.run(header_input(viewport_width, vec![]), |_| {});
+                let width = viewport_width / scale;
                 ctx.style_mut(|style| style.animation_time = 0.0);
                 let mut app = FeedlessApp {
                     screen: Screen::Feed,
@@ -3631,6 +3834,10 @@ mod tests {
                     hovered.platform_output.cursor_icon,
                     egui::CursorIcon::PointingHand
                 );
+                assert!(!hovered.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle) if circle.radius == 23.0
+                )));
                 for pressed in [true, false] {
                     let _ = ctx.run(
                         header_input(
@@ -3652,6 +3859,8 @@ mod tests {
                 let output = ctx.run(header_input(width, vec![]), |ctx| app.header(ctx));
                 for label in ["Settings", "Log out"] {
                     let text = header_text(&output, label);
+                    assert_eq!(text.galley.rows.len(), 1);
+                    assert!(!text.galley.elided);
                     assert!(text.pos.y >= HEADER_HEIGHT - 8.0);
                     assert!(text.pos.x >= 0.0);
                     assert!(text.pos.x + text.galley.size().x <= width);
@@ -3672,7 +3881,10 @@ mod tests {
                     .expect("popup frame");
                 assert!(
                     egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 760.0))
-                        .contains_rect(popup)
+                        .expand(1.0 / ctx.pixels_per_point())
+                        .contains_rect(popup),
+                    "viewport={viewport_width}, scale={scale}, width={width}, screen={:?}, popup={popup:?}",
+                    ctx.screen_rect(),
                 );
                 assert!(popup.top() >= avatar.bottom());
                 assert!(popup.width() < 160.0, "popup too wide: {popup:?}");
@@ -3694,6 +3906,14 @@ mod tests {
                         })
                         .expect("menu item rectangle")
                 };
+                for label in ["Settings", "Log out"] {
+                    let text = header_text(&output, label);
+                    let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(item_rect(&output, bounds.center())
+                        .rect
+                        .contains_rect(bounds));
+                    assert!(popup.contains_rect(bounds));
+                }
                 assert_eq!(
                     item_rect(&output, settings_center).fill,
                     Color32::TRANSPARENT
