@@ -709,6 +709,7 @@ impl FeedlessApp {
                 ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new("Feedless")
+                            .color(Color32::WHITE)
                             .size(24.0)
                             .family(egui::FontFamily::Name("Signika".into())),
                     );
@@ -767,29 +768,25 @@ impl FeedlessApp {
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
+                ui.set_width((200.0_f32.min(ctx.screen_rect().width() - 8.0) - margin).max(0.0));
                 let widgets = &mut ui.style_mut().visuals.widgets;
                 widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_stroke = Stroke::NONE;
-                for visuals in [&mut widgets.hovered, &mut widgets.active] {
-                    visuals.weak_bg_fill = Color32::from_gray(40);
-                    visuals.bg_fill = Color32::from_gray(40);
-                    visuals.bg_stroke = Stroke::new(1.0_f32, VIOLET);
+                widgets.inactive.expansion = 0.0;
+                for (visuals, gray) in [(&mut widgets.hovered, 40), (&mut widgets.active, 55)] {
+                    visuals.weak_bg_fill = Color32::from_gray(gray);
+                    visuals.bg_fill = Color32::from_gray(gray);
+                    visuals.bg_stroke = Stroke::NONE;
+                    visuals.expansion = 0.0;
                 }
-                if ui
-                    .button("Settings")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if profile_menu_button(ui, "Settings", true).clicked() {
                     self.open_settings();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Log out").frame(!self.busy))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if profile_menu_button(ui, "Log out", !self.busy).clicked() {
                     self.logout();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
@@ -1009,6 +1006,69 @@ fn apply_theme(ctx: &egui::Context) {
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, VIOLET);
     style.visuals.widgets.active.bg_fill = VIOLET;
     ctx.set_style(style);
+}
+
+fn profile_menu_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let log_out = label == "Log out";
+        let color = if log_out {
+            Color32::from_rgb(255, 120, 120)
+        } else {
+            ui.visuals().text_color()
+        };
+        let mut text = egui::text::LayoutJob::simple_singleline(
+            label.into(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            color,
+        );
+        // reserve icon space without changing the accessible button label.
+        text.sections[0].leading_space = 24.0;
+        let mut button = egui::Button::new(text).min_size(Vec2::new(ui.available_width(), 32.0));
+        if !ui.is_enabled() {
+            button = button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+        }
+        let response = ui
+            .add(button)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let center = egui::pos2(
+            response.rect.left() + ui.spacing().button_padding.x + 8.0,
+            response.rect.center().y,
+        );
+        let painter = ui.painter();
+        let stroke = Stroke::new(1.5_f32, color);
+        if log_out {
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(0.0, -7.0),
+                    center + Vec2::new(-7.0, -7.0),
+                    center + Vec2::new(-7.0, 7.0),
+                    center + Vec2::new(0.0, 7.0),
+                ],
+                stroke,
+            ));
+            painter.line_segment(
+                [center + Vec2::new(-3.0, 0.0), center + Vec2::new(8.0, 0.0)],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(4.0, -4.0),
+                    center + Vec2::new(8.0, 0.0),
+                    center + Vec2::new(4.0, 4.0),
+                ],
+                stroke,
+            ));
+        } else {
+            painter.circle_stroke(center, 5.0, stroke);
+            painter.circle_stroke(center, 2.0, stroke);
+            for tooth in 0..8 {
+                let direction = Vec2::angled(tooth as f32 * std::f32::consts::TAU / 8.0);
+                painter.line_segment([center + direction * 5.0, center + direction * 8.0], stroke);
+            }
+        }
+        response
+    })
+    .inner
 }
 
 fn centered(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -3720,6 +3780,13 @@ mod tests {
                         assert_near(ctx.available_rect().bottom(), 760.0);
                     });
                     let brand = header_text(&output, "Feedless");
+                    let title_format = &brand.galley.job.sections[0].format;
+                    assert_eq!(title_format.color, Color32::WHITE);
+                    assert_eq!(title_format.font_id.size, 24.0);
+                    assert_eq!(
+                        title_format.font_id.family,
+                        egui::FontFamily::Name("Signika".into())
+                    );
                     assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
                     let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
                         egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(circle),
@@ -3887,7 +3954,7 @@ mod tests {
                     ctx.screen_rect(),
                 );
                 assert!(popup.top() >= avatar.bottom());
-                assert!(popup.width() < 160.0, "popup too wide: {popup:?}");
+                assert_near(popup.width(), 200.0_f32.min(width - 8.0));
                 assert!(app.playing.is_some());
                 let settings = header_text(&output, "Settings");
                 let settings_center = settings.pos + settings.galley.size() / 2.0;
@@ -3898,6 +3965,7 @@ mod tests {
                         .find_map(|shape| match &shape.shape {
                             egui::Shape::Rect(rect)
                                 if rect.rect.contains(point)
+                                    && rect.rect.height() >= 32.0
                                     && rect.rect.top() >= HEADER_HEIGHT - 8.0 =>
                             {
                                 Some(*rect)
@@ -3909,10 +3977,48 @@ mod tests {
                 for label in ["Settings", "Log out"] {
                     let text = header_text(&output, label);
                     let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
-                    assert!(item_rect(&output, bounds.center())
-                        .rect
-                        .contains_rect(bounds));
-                    assert!(popup.contains_rect(bounds));
+                    let row = item_rect(&output, bounds.center()).rect;
+                    assert!(row.contains_rect(bounds));
+                    assert!(popup.contains_rect(row));
+                    let margin = egui::Frame::popup(&ctx.style()).total_margin().sum().x;
+                    assert_near(row.width(), popup.width() - margin);
+                    assert_eq!(text.galley.job.sections[0].leading_space, 24.0);
+                    let color = text.galley.job.sections[0].format.color;
+                    if label == "Settings" {
+                        for radius in [2.0, 5.0] {
+                            assert!(output.shapes.iter().any(|shape| matches!(
+                                &shape.shape,
+                                egui::Shape::Circle(circle)
+                                    if circle.radius == radius
+                                        && row.contains(circle.center)
+                                        && circle.stroke == Stroke::new(1.5_f32, color)
+                            )));
+                        }
+                        assert_eq!(
+                            output
+                                .shapes
+                                .iter()
+                                .filter(|shape| matches!(
+                                    &shape.shape,
+                                    egui::Shape::LineSegment { points, stroke }
+                                        if row.contains(points[0]) && row.contains(points[1])
+                                            && *stroke == Stroke::new(1.5_f32, color).into()
+                                ))
+                                .count(),
+                            8
+                        );
+                    } else {
+                        assert_eq!(color, Color32::from_rgb(255, 120, 120));
+                        for points in [3, 4] {
+                            assert!(output.shapes.iter().any(|shape| matches!(
+                                &shape.shape,
+                                egui::Shape::Path(path)
+                                    if path.points.len() == points
+                                        && path.points.iter().all(|point| row.contains(*point))
+                                        && path.stroke == Stroke::new(1.5_f32, color).into()
+                            )));
+                        }
+                    }
                 }
                 assert_eq!(
                     item_rect(&output, settings_center).fill,
@@ -3928,7 +4034,40 @@ mod tests {
                 );
                 let settings_rect = item_rect(&hovered, settings_center);
                 assert_eq!(settings_rect.fill, Color32::from_gray(40));
-                assert_eq!(settings_rect.stroke, Stroke::new(1.0_f32, VIOLET));
+                assert_eq!(settings_rect.stroke, Stroke::NONE);
+                let pressed = ctx.run(
+                    header_input(
+                        width,
+                        vec![egui::Event::PointerButton {
+                            pos: settings_center,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    ),
+                    |ctx| app.header(ctx),
+                );
+                assert_eq!(
+                    item_rect(&pressed, settings_center).fill,
+                    Color32::from_gray(55)
+                );
+                assert_eq!(item_rect(&pressed, settings_center).stroke, Stroke::NONE);
+                let _ = ctx.run(
+                    header_input(
+                        width,
+                        vec![
+                            egui::Event::PointerMoved(center),
+                            egui::Event::PointerButton {
+                                pos: center,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    ),
+                    |ctx| app.header(ctx),
+                );
+                assert!(!app.settings_open);
                 let logout = header_text(&output, "Log out");
                 let logout_center = logout.pos + logout.galley.size() / 2.0;
                 assert!(output.shapes.iter().any(|shape| matches!(
@@ -3969,6 +4108,18 @@ mod tests {
                         item_rect(&disabled, logout_center).fill,
                         Color32::TRANSPARENT
                     );
+                    let text = header_text(&disabled, "Log out");
+                    let color = text.galley.rows[0].visuals.mesh.vertices[0].color;
+                    assert_ne!(color, Color32::from_rgb(255, 120, 120));
+                    assert!(color.r() > color.g() && color.r() > color.b());
+                    let row = item_rect(&disabled, logout_center).rect;
+                    assert!(disabled.shapes.iter().any(|shape| matches!(
+                        &shape.shape,
+                        egui::Shape::Path(path)
+                            if path.points.len() == 4
+                                && path.points.iter().all(|point| row.contains(*point))
+                                && path.stroke == Stroke::new(1.5_f32, color).into()
+                    )));
                 }
                 assert!(app.profile_open);
                 assert!(app.playing.is_some());
@@ -3981,6 +4132,7 @@ mod tests {
     fn profile_menu_supports_keyboard_focus_and_settings_activation() {
         let ctx = egui::Context::default();
         apply_theme(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
         let mut app = FeedlessApp {
             screen: Screen::Feed,
             playing: Some(synthetic_video("example")),
@@ -4023,15 +4175,70 @@ mod tests {
             app.header(ctx)
         });
         assert_ne!(ctx.memory(|memory| memory.focused()), Some(avatar));
-        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+        let focused = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
             app.header(ctx)
         });
+        assert!(focused.platform_output.events.iter().any(|event| matches!(
+            event,
+            egui::output::OutputEvent::FocusGained(info)
+                if info.label.as_deref() == Some("Settings")
+                    && info.typ == egui::WidgetType::Button && info.enabled
+        )));
+        let settings = header_text(&focused, "Settings");
+        let center = settings.pos + settings.galley.size() / 2.0;
+        assert!(focused.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Rect(rect)
+                if rect.rect.contains(center) && rect.fill == Color32::from_gray(55)
+                    && rect.stroke == Stroke::NONE
+        )));
         let _ = ctx.run(header_input(760.0, key(egui::Key::Enter)), |ctx| {
             app.header(ctx)
         });
         assert!(app.settings_open);
         assert!(!app.profile_open);
         assert!(app.playing.is_none());
+    }
+
+    #[test]
+    fn logout_menu_button_preserves_native_keyboard_and_accessible_label() {
+        for enabled in [true, false] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let _ = ctx.run(header_input(760.0, vec![]), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    profile_menu_button(ui, "Log out", enabled).request_focus();
+                });
+            });
+            let output = ctx.run(
+                header_input(
+                    760.0,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                ),
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response = profile_menu_button(ui, "Log out", enabled);
+                        assert_eq!(response.enabled(), enabled);
+                        assert_eq!(response.clicked(), enabled);
+                    });
+                },
+            );
+            assert_eq!(
+                output.platform_output.events.iter().any(|event| matches!(
+                    event,
+                    egui::output::OutputEvent::Clicked(info)
+                        if info.label.as_deref() == Some("Log out")
+                            && info.typ == egui::WidgetType::Button && info.enabled
+                )),
+                enabled
+            );
+        }
     }
 
     #[test]
