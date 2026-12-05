@@ -102,6 +102,8 @@ struct Subscription {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Video {
     video_id: String,
+    #[serde(default)]
+    channel_id: String,
     title: String,
     channel_title: String,
     published_at: DateTime<Utc>,
@@ -213,6 +215,7 @@ impl FeedlessApp {
         }
         let client_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("google_secret.json");
         app.restore_sign_in(load_credentials(), &client_path);
+        app.load_profile(&cc.egui_ctx);
         if !app.selected_channels.is_empty() {
             app.load_feed(&cc.egui_ctx);
         }
@@ -315,14 +318,7 @@ impl FeedlessApp {
                                 Some("Connected to YouTube. Loading subscriptions…".into());
                             self.error = None;
                             self.persist_cache();
-                            let (tx, rx) = mpsc::channel();
-                            self.profile_rx = Some(rx);
-                            spawn_profile(
-                                session.refresh_token,
-                                access_token.clone(),
-                                tx,
-                                ctx.clone(),
-                            );
+                            self.load_profile(ctx);
                             self.load_subscriptions_with_access(access_token, ctx);
                         }
                         Err(message) => self.error = Some(message),
@@ -463,6 +459,15 @@ impl FeedlessApp {
         spawn_login(client, tx);
     }
 
+    fn load_profile(&mut self, ctx: &egui::Context) {
+        let (Some(client), Some(session)) = (self.client.clone(), self.session.clone()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.profile_rx = Some(rx);
+        spawn_profile(client, session, tx, ctx.clone());
+    }
+
     fn load_subscriptions_with_access(&mut self, access_token: String, ctx: &egui::Context) {
         self.cancel_feed();
         let (tx, rx) = mpsc::channel();
@@ -562,6 +567,9 @@ impl FeedlessApp {
             self.videos
                 .iter()
                 .filter_map(|video| video.thumbnail_url.clone())
+                .chain(self.videos.iter().filter_map(|video| {
+                    creator_photo_url(video, &self.subscriptions).map(str::to_owned)
+                }))
                 .chain(self.profile.photo_url.clone()),
         );
     }
@@ -813,7 +821,8 @@ impl FeedlessApp {
                 .spacing(Vec2::splat(CARD_GAP))
                 .show(ui, |ui| {
                     for (index, video) in self.videos.iter().enumerate() {
-                        if video_card(ui, video, &mut self.images, width) {
+                        let creator_photo = creator_photo_url(video, &self.subscriptions);
+                        if video_card(ui, video, creator_photo, &mut self.images, width) {
                             clicked = Some(video.clone());
                         }
                         if (index + 1) % columns == 0 {
@@ -1061,22 +1070,43 @@ fn format_view_count(count: u64) -> String {
     format!("{grouped} views")
 }
 
-fn video_details(video: &Video) -> String {
-    let mut details = video.published_at.format("%b %-d, %Y").to_string();
-    if let Some(duration) = video.duration {
-        details.push_str(" · ");
-        details.push_str(&format_duration(duration));
+fn creator_photo_url<'a>(video: &Video, subscriptions: &'a [Subscription]) -> Option<&'a str> {
+    subscriptions
+        .iter()
+        .find(|channel| !video.channel_id.is_empty() && channel.channel_id == video.channel_id)
+        .and_then(|channel| channel.thumbnail_url.as_deref())
+}
+
+fn relative_age(published_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = (now - published_at).num_seconds().max(0);
+    for (unit, length) in [
+        ("year", 365 * 86_400),
+        ("month", 30 * 86_400),
+        ("week", 7 * 86_400),
+        ("day", 86_400),
+        ("hour", 3_600),
+        ("minute", 60),
+    ] {
+        let count = seconds / length;
+        if count > 0 {
+            return format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
+        }
     }
-    if let Some(views) = video.view_count {
-        details.push_str(" · ");
-        details.push_str(&format_view_count(views));
+    "Just now".into()
+}
+
+fn video_details(video: &Video, now: DateTime<Utc>) -> String {
+    let age = relative_age(video.published_at, now);
+    match video.view_count {
+        Some(views) => format!("{} · {age}", format_view_count(views)),
+        None => age,
     }
-    details
 }
 
 fn video_card(
     ui: &mut egui::Ui,
     video: &Video,
+    creator_photo: Option<&str>,
     images: &mut images::ImageCache,
     width: f32,
 ) -> bool {
@@ -1111,7 +1141,41 @@ fn video_card(
             ui.painter()
                 .rect_stroke(image_rect, 8.0, Stroke::new(2.0_f32, VIOLET));
         }
-        let details = video_details(video);
+        if let Some(duration) = video.duration {
+            let galley = ui.painter().layout_no_wrap(
+                format_duration(duration),
+                egui::FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+            let badge = egui::Rect::from_min_size(
+                image_rect.right_bottom() - Vec2::splat(6.0) - galley.size() - Vec2::new(8.0, 4.0),
+                galley.size() + Vec2::new(8.0, 4.0),
+            );
+            ui.painter()
+                .rect_filled(badge, 3.0, Color32::from_black_alpha(220));
+            ui.painter()
+                .galley(badge.min + Vec2::new(4.0, 2.0), galley, Color32::WHITE);
+        }
+        let avatar = egui::Rect::from_min_size(
+            rect.min + Vec2::new(0.0, image_height + 8.0),
+            Vec2::splat(36.0),
+        );
+        if let Some(texture) = creator_photo.and_then(|url| images.get(ui.ctx(), url)) {
+            egui::Image::new(&texture)
+                .rounding(18.0)
+                .paint_at(ui, avatar);
+        } else {
+            ui.painter().circle_filled(avatar.center(), 18.0, VIOLET);
+            ui.painter().text(
+                avatar.center(),
+                egui::Align2::CENTER_CENTER,
+                initials(&video.channel_title),
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+        }
+        let details = video_details(video, Utc::now());
+        let text_width = (width - 48.0).max(0.0);
         for (text, offset, rows, size, color) in [
             (video.title.as_str(), 8.0, 2, 15.0, Color32::WHITE),
             (
@@ -1125,9 +1189,9 @@ fn video_card(
         ] {
             let galley = ui
                 .painter()
-                .layout_job(card_text_job(text, width, rows, size, color));
+                .layout_job(card_text_job(text, text_width, rows, size, color));
             ui.painter().galley(
-                rect.min + Vec2::new(0.0, image_height + offset),
+                rect.min + Vec2::new(48.0, image_height + offset),
                 galley,
                 color,
             );
@@ -1241,17 +1305,20 @@ fn spawn_login(client: OAuthClient, tx: Sender<Event>) {
 }
 
 fn spawn_profile(
-    refresh_token: String,
-    access_token: String,
+    client_config: OAuthClient,
+    session: Session,
     tx: Sender<Event>,
     ctx: egui::Context,
 ) {
     thread::spawn(move || {
         let result = feed_http_client()
-            .and_then(|client| fetch_profile(&client, &access_token))
+            .and_then(|client| {
+                let access = session_access(&client, &client_config, &session)?;
+                fetch_profile(&client, &access)
+            })
             .map_err(|error| error.to_string());
         let _ = tx.send(Event::Profile {
-            refresh_token,
+            refresh_token: session.refresh_token,
             result,
         });
         ctx.request_repaint();
@@ -1888,6 +1955,7 @@ mod tests {
     fn synthetic_video(title: &str) -> Video {
         Video {
             video_id: "Abc_-012345".into(),
+            channel_id: "channel-a".into(),
             title: title.into(),
             channel_title: "Example channel".into(),
             published_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
@@ -1925,6 +1993,115 @@ mod tests {
         assert_eq!(format_duration(3_723), "1:02:03");
         assert_eq!(format_duration(123), "2:03");
         assert_eq!(format_view_count(1_234_567), "1,234,567 views");
+    }
+
+    #[test]
+    fn relative_ages_handle_boundaries_plurals_and_future_dates() {
+        let now = synthetic_video("date").published_at;
+        for (seconds, expected) in [
+            (-86_400, "Just now"),
+            (0, "Just now"),
+            (59, "Just now"),
+            (60, "1 minute ago"),
+            (120, "2 minutes ago"),
+            (3_600, "1 hour ago"),
+            (86_399, "23 hours ago"),
+            (86_400, "1 day ago"),
+            (2 * 86_400, "2 days ago"),
+            (7 * 86_400, "1 week ago"),
+            (14 * 86_400, "2 weeks ago"),
+            (30 * 86_400, "1 month ago"),
+            (60 * 86_400, "2 months ago"),
+            (365 * 86_400, "1 year ago"),
+            (730 * 86_400, "2 years ago"),
+        ] {
+            assert_eq!(
+                relative_age(now - chrono::Duration::seconds(seconds), now),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn video_details_keep_optional_views_and_duration_out_of_the_age_line() {
+        let mut video = synthetic_video("details");
+        let now = video.published_at + chrono::Duration::days(1);
+        assert_eq!(video_details(&video, now), "1 day ago");
+        video.duration = Some(123);
+        assert_eq!(video_details(&video, now), "1 day ago");
+        video.view_count = Some(1_234);
+        assert_eq!(video_details(&video, now), "1,234 views · 1 day ago");
+        video.view_count = Some(0);
+        assert_eq!(video_details(&video, now), "0 views · 1 day ago");
+    }
+
+    #[test]
+    fn creator_photos_match_channel_ids_and_legacy_cache_uses_initials() {
+        let legacy: LocalState = serde_json::from_str(
+            r#"{
+            "videos": [{
+                "video_id": "Abc_-012345", "title": "legacy",
+                "channel_title": "Example channel",
+                "published_at": "2024-01-01T00:00:00Z", "thumbnail_url": null
+            }]
+        }"#,
+        )
+        .unwrap();
+        let mut video = legacy.videos[0].clone();
+        let mut subscriptions = vec![Subscription {
+            channel_id: "different-channel".into(),
+            title: video.channel_title.clone(),
+            description: String::new(),
+            thumbnail_url: Some("https://example.com/creator.png".into()),
+        }];
+        assert!(video.channel_id.is_empty());
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
+        assert_eq!(initials(&video.channel_title), "EC");
+        video.channel_id = "channel-a".into();
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
+        subscriptions[0].channel_id = "channel-a".into();
+        assert_eq!(
+            creator_photo_url(&video, &subscriptions),
+            Some("https://example.com/creator.png")
+        );
+        subscriptions[0].thumbnail_url = None;
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
+    }
+
+    #[test]
+    fn profile_refresh_failure_preserves_cached_account_and_feed_work() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = FeedlessApp {
+            session: Some(Session::new("session".into())),
+            profile: Profile {
+                name: "Cached account".into(),
+                photo_url: Some("https://example.com/cached.png".into()),
+            },
+            profile_rx: Some(rx),
+            busy: true,
+            ..Default::default()
+        };
+        tx.send(Event::Profile {
+            refresh_token: "session".into(),
+            result: Err("offline".into()),
+        })
+        .unwrap();
+        app.poll_events(&egui::Context::default());
+        assert_eq!(app.profile.name, "Cached account");
+        assert_eq!(
+            app.profile.photo_url.as_deref(),
+            Some("https://example.com/cached.png")
+        );
+        assert!(app.busy);
+        assert!(app.error.is_none());
+
+        let mut unauthenticated = FeedlessApp {
+            busy: true,
+            ..Default::default()
+        };
+        unauthenticated.load_profile(&egui::Context::default());
+        assert!(unauthenticated.profile_rx.is_none());
+        assert!(unauthenticated.busy);
     }
 
     #[test]
@@ -1966,6 +2143,7 @@ mod tests {
         assert_eq!(loaded.subscriptions.unwrap()[0].channel_id, "channel-a");
         assert_eq!(loaded.profile.unwrap().name, "Viewer");
         assert_eq!(loaded.videos[0].video_id, "Abc_-012345");
+        assert_eq!(loaded.videos[0].channel_id, "channel-a");
         fs::remove_file(&path).unwrap();
     }
 
@@ -2547,11 +2725,11 @@ mod tests {
             let text = "a very long title or channel ".repeat(30);
             for rows in [1, 2] {
                 let galley = ctx.fonts(|fonts| {
-                    fonts.layout_job(card_text_job(&text, 260.0, rows, 15.0, Color32::WHITE))
+                    fonts.layout_job(card_text_job(&text, 212.0, rows, 15.0, Color32::WHITE))
                 });
                 assert_eq!(galley.rows.len(), rows);
                 assert!(galley.elided);
-                assert!(galley.rect.width() <= 260.01);
+                assert!(galley.rect.width() <= 212.01);
             }
         });
     }
@@ -2598,11 +2776,11 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let a = ui
-                    .scope(|ui| video_card(ui, &short, &mut images, 260.0))
+                    .scope(|ui| video_card(ui, &short, None, &mut images, 260.0))
                     .response
                     .rect;
                 let b = ui
-                    .scope(|ui| video_card(ui, &long, &mut images, 260.0))
+                    .scope(|ui| video_card(ui, &long, None, &mut images, 260.0))
                     .response
                     .rect;
                 assert_eq!(a.size(), b.size());
@@ -2610,6 +2788,104 @@ mod tests {
                 assert_eq!(a.height(), 260.0 * 9.0 / 16.0 + 88.0);
             });
         });
+    }
+
+    #[test]
+    fn card_shapes_place_creator_details_below_thumbnail_and_duration_inside_it() {
+        let ctx = egui::Context::default();
+        let mut images = images::ImageCache::default();
+        let mut video = synthetic_video(&"a long title ".repeat(30));
+        video.published_at = Utc::now() - chrono::Duration::days(2);
+        video.duration = Some(123);
+        video.view_count = Some(1_234);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                video_card(ui, &video, None, &mut images, 260.0);
+            });
+        });
+        let thumbnail = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(35, 29, 41) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("thumbnail");
+        assert_eq!(thumbnail.size(), Vec2::new(260.0, 260.0 * 9.0 / 16.0));
+        let avatar = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.radius == 18.0 => Some(circle),
+                _ => None,
+            })
+            .expect("creator initials circle");
+        assert_eq!(avatar.center.x - avatar.radius, thumbnail.left());
+        assert_eq!(avatar.center.y - avatar.radius, thumbnail.bottom() + 8.0);
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text {label}"))
+        };
+        let title = text(&video.title);
+        let creator = text(&video.channel_title);
+        let metadata = text("1,234 views · 2 days ago");
+        assert_eq!(title.pos.x, thumbnail.left() + 48.0);
+        assert_eq!(title.pos.y, thumbnail.bottom() + 8.0);
+        assert_eq!(title.galley.rows.len(), 2);
+        assert!(title.galley.elided);
+        assert_eq!(creator.pos.x, title.pos.x);
+        assert_eq!(metadata.pos.x, title.pos.x);
+        assert!(title.pos.y + title.galley.size().y <= creator.pos.y);
+        assert!(creator.pos.y + creator.galley.size().y <= metadata.pos.y);
+        assert!(metadata.pos.y + metadata.galley.size().y <= thumbnail.bottom() + 88.0);
+        let initials = text("EC");
+        assert!(initials.pos.x < title.pos.x);
+        let badge = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("duration badge");
+        assert!(thumbnail.contains_rect(badge));
+        assert_eq!(badge.right(), thumbnail.right() - 6.0);
+        assert_eq!(badge.bottom(), thumbnail.bottom() - 6.0);
+        let duration = text("2:03");
+        assert!(badge.contains_rect(egui::Rect::from_min_size(
+            duration.pos,
+            duration.galley.size()
+        )));
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("2:03")
+                ))
+                .count(),
+            1
+        );
+
+        video.duration = None;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                video_card(ui, &video, None, &mut images, 260.0);
+            });
+        });
+        assert!(!output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220)
+        )));
     }
 
     #[test]
@@ -2861,6 +3137,7 @@ mod tests {
         let mut videos = vec![
             Video {
                 video_id: "z".into(),
+                channel_id: "channel".into(),
                 title: "older".into(),
                 channel_title: "channel".into(),
                 published_at: time("2024-01-01T00:00:00Z"),
@@ -2870,6 +3147,7 @@ mod tests {
             },
             Video {
                 video_id: "a".into(),
+                channel_id: "channel".into(),
                 title: "newer".into(),
                 channel_title: "channel".into(),
                 published_at: time("2024-02-01T00:00:00Z"),

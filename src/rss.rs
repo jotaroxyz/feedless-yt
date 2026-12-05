@@ -309,6 +309,7 @@ fn into_video(entry: Entry, channel_id: &str) -> Option<Video> {
         .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
     Some(Video {
         video_id,
+        channel_id: channel_id.into(),
         title: if entry.title.trim().is_empty() {
             "Untitled video".into()
         } else {
@@ -342,6 +343,9 @@ mod tests {
         );
         let videos = parse_feed(&xml, "fallback channel").unwrap();
         assert_eq!(videos.len(), 2);
+        assert!(videos
+            .iter()
+            .all(|video| video.channel_id == "fallback channel"));
         assert_eq!(videos[0].title, "A & B");
         assert_eq!(videos[1].title, "Raw & title");
         assert_eq!(
