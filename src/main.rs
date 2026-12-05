@@ -9,6 +9,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
@@ -567,7 +568,8 @@ impl FeedlessApp {
         self.images.retain(
             self.videos
                 .iter()
-                .filter_map(|video| video.thumbnail_url.clone())
+                .filter_map(video_thumbnail_url)
+                .map(Cow::into_owned)
                 .chain(self.videos.iter().filter_map(|video| {
                     creator_photo_url(video, &self.subscriptions).map(str::to_owned)
                 }))
@@ -718,17 +720,8 @@ impl FeedlessApp {
     }
 
     fn profile_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let name = ui.fonts(|fonts| {
-            fonts.layout_job(card_text_job(
-                &self.profile.name,
-                (ui.available_width() - 70.0).max(0.0),
-                1,
-                16.0,
-                ui.visuals().text_color(),
-            ))
-        });
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(name.size().x + 70.0, 50.0), egui::Sense::click());
+        let (avatar, response) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
@@ -736,26 +729,6 @@ impl FeedlessApp {
                 format!("Profile menu: {}", self.profile.name),
             )
         });
-        let highlighted = response.hovered() || response.has_focus();
-        ui.painter().rect(
-            rect,
-            12.0,
-            Color32::from_gray(if highlighted { 42 } else { 30 }),
-            if highlighted {
-                Stroke::new(1.0_f32, VIOLET)
-            } else {
-                Stroke::NONE
-            },
-        );
-        ui.painter().galley(
-            egui::pos2(rect.left() + 12.0, rect.center().y - name.size().y / 2.0),
-            name,
-            ui.visuals().text_color(),
-        );
-        let avatar = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 25.0, rect.center().y),
-            Vec2::splat(42.0),
-        );
         let texture = self
             .profile
             .photo_url
@@ -775,6 +748,10 @@ impl FeedlessApp {
                 Color32::WHITE,
             );
         }
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .circle_stroke(avatar.center(), 23.0, Stroke::new(1.0_f32, VIOLET));
+        }
         let popup_id = ui.make_persistent_id("profile_menu");
         if response.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(popup_id));
@@ -785,7 +762,6 @@ impl FeedlessApp {
             &response,
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(160.0);
                 let widgets = &mut ui.style_mut().visuals.widgets;
                 widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_fill = Color32::TRANSPARENT;
@@ -795,13 +771,18 @@ impl FeedlessApp {
                     visuals.bg_fill = Color32::from_gray(40);
                     visuals.bg_stroke = Stroke::new(1.0_f32, VIOLET);
                 }
-                if ui.button("Settings").clicked() {
+                if ui
+                    .button("Settings")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     self.open_settings();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
                 ui.separator();
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Log out").frame(!self.busy))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.logout();
@@ -1143,6 +1124,53 @@ fn creator_photo_url<'a>(video: &Video, subscriptions: &'a [Subscription]) -> Op
         .and_then(|channel| channel.thumbnail_url.as_deref())
 }
 
+fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
+    let source = video.thumbnail_url.as_deref()?;
+    let resolve = || {
+        let mut url = Url::parse(source).ok()?;
+        let host = url.host_str()?;
+        if url.scheme() != "https"
+            || !(host == "ytimg.com" || host.ends_with(".ytimg.com") || host == "img.youtube.com")
+        {
+            return None;
+        }
+        let parts: Vec<_> = url.path_segments()?.collect();
+        let [kind @ ("vi" | "vi_webp"), id, file] = parts.as_slice() else {
+            return None;
+        };
+        validate_video_id(id).ok()?;
+        let (variant, extension) = file.rsplit_once('.')?;
+        if !matches!(extension, "jpg" | "webp")
+            || !matches!(
+                variant,
+                "default"
+                    | "hqdefault"
+                    | "sddefault"
+                    | "0"
+                    | "1"
+                    | "2"
+                    | "3"
+                    | "hq1"
+                    | "hq2"
+                    | "hq3"
+                    | "sd1"
+                    | "sd2"
+                    | "sd3"
+            )
+        {
+            return None;
+        }
+        // youtube's legacy 4:3 variants can contain padding; mqdefault is widescreen.
+        let path = format!("/{kind}/{id}/mqdefault.{extension}");
+        url.set_path(&path);
+        Some(url.into())
+    };
+    Some(match resolve() {
+        Some(url) => Cow::Owned(url),
+        None => Cow::Borrowed(source),
+    })
+}
+
 fn relative_age(published_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let seconds = (now - published_at).num_seconds().max(0);
     for (unit, length) in [
@@ -1189,17 +1217,17 @@ fn video_card(
     #[cfg(test)]
     tests::record_card(video, &response, ui.clip_rect());
     if ui.is_rect_visible(rect) {
-        let texture = video
-            .thumbnail_url
-            .as_deref()
-            .and_then(|url| images.get(ui.ctx(), url));
+        let texture = video_thumbnail_url(video).and_then(|url| images.get(ui.ctx(), &url));
         let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
         ui.painter()
             .rect_filled(image_rect, 8.0, Color32::from_rgb(35, 29, 41));
         if let Some(texture) = texture {
+            let size = texture.size_vec2();
+            let scale = (image_rect.width() / size.x).min(image_rect.height() / size.y);
+            let fitted = egui::Rect::from_center_size(image_rect.center(), size * scale);
             egui::Image::new(&texture)
                 .rounding(8.0)
-                .paint_at(ui, image_rect);
+                .paint_at(ui, fitted);
         } else {
             ui.painter().text(
                 image_rect.center(),
@@ -3325,7 +3353,156 @@ mod tests {
     }
 
     #[test]
-    fn shared_header_keeps_brand_name_and_avatar_in_bounds() {
+    fn video_thumbnail_urls_replace_only_known_padded_youtube_variants() {
+        let mut video = synthetic_video("cached thumbnail");
+        assert!(video_thumbnail_url(&video).is_none());
+        for host in ["i.ytimg.com", "i1.ytimg.com", "img.youtube.com"] {
+            for (kind, extension) in [("vi", "jpg"), ("vi_webp", "webp")] {
+                for variant in [
+                    "default",
+                    "hqdefault",
+                    "sddefault",
+                    "0",
+                    "1",
+                    "2",
+                    "3",
+                    "hq1",
+                    "hq2",
+                    "hq3",
+                    "sd1",
+                    "sd2",
+                    "sd3",
+                ] {
+                    video.thumbnail_url = Some(format!(
+                        "https://{host}/{kind}/Abc_-012345/{variant}.{extension}?v=1"
+                    ));
+                    assert_eq!(
+                        video_thumbnail_url(&video).unwrap(),
+                        format!("https://{host}/{kind}/Abc_-012345/mqdefault.{extension}?v=1")
+                    );
+                }
+            }
+        }
+        for source in [
+            "https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg",
+            "https://i.ytimg.com/vi/Abc_-012345/hq720.jpg",
+            "https://i.ytimg.com/vi/Abc_-012345/maxresdefault.jpg",
+            "https://i.ytimg.com/vi_webp/Abc_-012345/maxresdefault.webp",
+            "https://i.ytimg.com/vi/Abc_-012345/mq1.jpg",
+            "https://example.com/vi/Abc_-012345/hqdefault.jpg",
+            "https://i.ytimg.com.example.com/vi/Abc_-012345/hqdefault.jpg",
+            "https://notytimg.com/vi/Abc_-012345/hqdefault.jpg",
+            "https://i.ytimg.com/vi/invalid/hqdefault.jpg",
+            "https://i.ytimg.com/vi/Abc_-01234!/hqdefault.jpg",
+            "https://i.ytimg.com/other/Abc_-012345/hqdefault.jpg",
+            "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg/extra",
+            "https://i.ytimg.com/vi/Abc_-012345/custom.jpg",
+            "https://i.ytimg.com/vi/Abc_-012345/hqdefault.png",
+            "https://i.ytimg.com/thumb.jpg",
+            "http://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg",
+            "not a URL",
+        ] {
+            video.thumbnail_url = Some(source.into());
+            assert_eq!(video_thumbnail_url(&video).unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn cached_thumbnails_are_retained_and_painted_in_full_without_stretching() {
+        for size in [[320, 180], [480, 360], [480, 200], [180, 320]] {
+            let ctx = egui::Context::default();
+            let source = "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg";
+            let resolved = "https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg";
+            let mut video = synthetic_video("cached thumbnail");
+            video.thumbnail_url = Some(source.into());
+            video.duration = Some(123);
+            let mut app = FeedlessApp {
+                videos: vec![video.clone()],
+                profile: Profile {
+                    photo_url: Some(source.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut image = egui::ColorImage::new(size, Color32::WHITE);
+            for (index, color) in [
+                (0, Color32::RED),
+                (size[0] - 1, Color32::GREEN),
+                (size[0] * (size[1] - 1), Color32::BLUE),
+                (size[0] * size[1] - 1, Color32::YELLOW),
+            ] {
+                image.pixels[index] = color;
+            }
+            let texture = ctx.load_texture("thumbnail", image, egui::TextureOptions::LINEAR);
+            app.images.insert_texture(resolved, texture.clone());
+            let avatar = ctx.load_texture(
+                "avatar",
+                egui::ColorImage::new([42, 42], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            );
+            app.images.insert_texture(source, avatar);
+            app.retain_images();
+            assert!(app.images.get(&ctx, resolved).is_some());
+            assert!(
+                app.images.get(&ctx, source).is_some(),
+                "avatar URL was changed"
+            );
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    video_card(ui, &video, None, &mut app.images, 260.0);
+                });
+            });
+            let fitted = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill_texture_id == texture.id() => Some(rect),
+                    _ => None,
+                })
+                .expect("resolved thumbnail texture");
+            let slot = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(35, 29, 41) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                fitted.uv,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0))
+            );
+            assert_eq!(fitted.rect.center(), slot.center());
+            assert!(slot.contains_rect(fitted.rect));
+            assert_near(fitted.rect.aspect_ratio(), size[0] as f32 / size[1] as f32);
+            assert!(
+                (fitted.rect.width() - slot.width()).abs() < 0.001
+                    || (fitted.rect.height() - slot.height()).abs() < 0.001
+            );
+            if size == [320, 180] {
+                assert_eq!(fitted.rect, slot);
+            }
+            let duration = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(220) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                duration.right_bottom(),
+                slot.right_bottom() - Vec2::splat(6.0)
+            );
+        }
+    }
+
+    #[test]
+    fn shared_header_has_only_brand_and_avatar_with_equal_side_insets() {
         for screen in [Screen::Login, Screen::Feed] {
             for settings_open in [false, true] {
                 for width in [300.0, 760.0, 1100.0] {
@@ -3359,11 +3536,21 @@ mod tests {
                     assert!(avatar.center.x + avatar.radius <= width);
                     assert!(avatar.center.y - avatar.radius >= 0.0);
                     assert!(avatar.center.y + avatar.radius <= HEADER_HEIGHT);
-                    let name = header_text(&output, &app.profile.name);
-                    assert!(name.galley.elided);
-                    assert_eq!(name.galley.rows.len(), 1);
-                    assert!(brand.pos.x + brand.galley.size().x < name.pos.x);
-                    assert!(name.pos.x + name.galley.size().x < avatar.center.x - avatar.radius);
+                    assert_near(brand.pos.x, width - avatar.center.x - avatar.radius);
+                    assert_near(avatar.center.y, HEADER_HEIGHT / 2.0);
+                    assert!(brand.pos.x + brand.galley.size().x < avatar.center.x - avatar.radius);
+                    assert!(!output.shapes.iter().any(|shape| matches!(
+                        &shape.shape,
+                        egui::Shape::Text(text)
+                            if text.galley.job.text != "Feedless"
+                                && text.galley.job.text != initials(&app.profile.name)
+                    )));
+                    assert!(!output.shapes.iter().any(|shape| matches!(
+                        &shape.shape,
+                        egui::Shape::Rect(rect)
+                            if rect.fill == Color32::from_gray(30)
+                                || rect.fill == Color32::from_gray(42)
+                    )));
                 }
             }
         }
@@ -3392,8 +3579,8 @@ mod tests {
     }
 
     #[test]
-    fn name_and_avatar_open_a_constrained_popup_below_the_header_during_playback() {
-        for click_avatar in [false, true] {
+    fn avatar_opens_a_compact_constrained_popup_during_playback() {
+        for with_photo in [false, true] {
             for width in [300.0, 760.0, 1100.0] {
                 let ctx = egui::Context::default();
                 apply_theme(&ctx);
@@ -3403,23 +3590,47 @@ mod tests {
                     playing: Some(synthetic_video("example")),
                     ..Default::default()
                 };
+                if with_photo {
+                    let url = "https://example.com/avatar.png";
+                    app.profile.photo_url = Some(url.into());
+                    app.images.insert_texture(
+                        url,
+                        ctx.load_texture(
+                            "profile",
+                            egui::ColorImage::new([42, 42], Color32::WHITE),
+                            egui::TextureOptions::LINEAR,
+                        ),
+                    );
+                }
                 let output = ctx.run(header_input(width, vec![]), |ctx| app.header(ctx));
-                let center = if click_avatar {
-                    output
-                        .shapes
-                        .iter()
-                        .find_map(|shape| match &shape.shape {
-                            egui::Shape::Circle(circle) if circle.radius == 21.0 => {
-                                Some(circle.center)
-                            }
-                            _ => None,
-                        })
-                        .expect("profile initials button")
-                } else {
-                    let name = header_text(&output, &app.profile.name);
-                    name.pos + name.galley.size() / 2.0
-                };
+                let avatar = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(
+                            egui::Rect::from_center_size(circle.center, Vec2::splat(42.0)),
+                        ),
+                        egui::Shape::Rect(rect) if rect.rect.size() == Vec2::splat(42.0) => {
+                            assert_eq!(rect.rounding, egui::Rounding::same(21.0));
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("profile avatar");
+                assert_near(
+                    header_text(&output, "Feedless").pos.x,
+                    width - avatar.right(),
+                );
+                let center = avatar.center();
                 assert!(center.x > width / 2.0 && center.y < HEADER_HEIGHT);
+                let hovered = ctx.run(
+                    header_input(width, vec![egui::Event::PointerMoved(center)]),
+                    |ctx| app.header(ctx),
+                );
+                assert_eq!(
+                    hovered.platform_output.cursor_icon,
+                    egui::CursorIcon::PointingHand
+                );
                 for pressed in [true, false] {
                     let _ = ctx.run(
                         header_input(
@@ -3463,7 +3674,8 @@ mod tests {
                     egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 760.0))
                         .contains_rect(popup)
                 );
-                assert!(popup.top() >= center.y + 25.0);
+                assert!(popup.top() >= avatar.bottom());
+                assert!(popup.width() < 160.0, "popup too wide: {popup:?}");
                 assert!(app.playing.is_some());
                 let settings = header_text(&output, "Settings");
                 let settings_center = settings.pos + settings.galley.size() / 2.0;
@@ -3490,6 +3702,10 @@ mod tests {
                     header_input(width, vec![egui::Event::PointerMoved(settings_center)]),
                     |ctx| app.header(ctx),
                 );
+                assert_eq!(
+                    hovered.platform_output.cursor_icon,
+                    egui::CursorIcon::PointingHand
+                );
                 let settings_rect = item_rect(&hovered, settings_center);
                 assert_eq!(settings_rect.fill, Color32::from_gray(40));
                 assert_eq!(settings_rect.stroke, Stroke::new(1.0_f32, VIOLET));
@@ -3500,6 +3716,14 @@ mod tests {
                     egui::Shape::LineSegment { points, .. }
                         if points[0].y > settings_center.y && points[0].y < logout_center.y
                 )));
+                let hovered = ctx.run(
+                    header_input(width, vec![egui::Event::PointerMoved(logout_center)]),
+                    |ctx| app.header(ctx),
+                );
+                assert_eq!(
+                    hovered.platform_output.cursor_icon,
+                    egui::CursorIcon::PointingHand
+                );
                 app.busy = true;
                 for pressed in [true, false] {
                     let disabled = ctx.run(
@@ -3516,6 +3740,10 @@ mod tests {
                             ],
                         ),
                         |ctx| app.header(ctx),
+                    );
+                    assert_ne!(
+                        disabled.platform_output.cursor_icon,
+                        egui::CursorIcon::PointingHand
                     );
                     assert_eq!(
                         item_rect(&disabled, logout_center).fill,
@@ -3550,12 +3778,22 @@ mod tests {
                 .to_vec()
         };
         let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
-        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+        let focused = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
             app.header(ctx)
         });
-        let bubble = ctx
+        let avatar = ctx
             .memory(|memory| memory.focused())
             .expect("profile focus");
+        assert!(focused.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Circle(circle)
+                if circle.radius == 23.0 && circle.stroke == Stroke::new(1.0_f32, VIOLET)
+        )));
+        assert!(focused.platform_output.events.iter().any(|event| matches!(
+            event,
+            egui::output::OutputEvent::FocusGained(info)
+                if info.label.as_deref() == Some("Profile menu: YouTube")
+        )));
         let _ = ctx.run(header_input(760.0, key(egui::Key::Enter)), |ctx| {
             app.header(ctx)
         });
@@ -3564,7 +3802,7 @@ mod tests {
         let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
             app.header(ctx)
         });
-        assert_ne!(ctx.memory(|memory| memory.focused()), Some(bubble));
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(avatar));
         let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
             app.header(ctx)
         });

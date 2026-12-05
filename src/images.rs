@@ -49,6 +49,11 @@ struct Worker {
 }
 
 impl ImageCache {
+    #[cfg(test)]
+    pub(super) fn insert_texture(&mut self, url: &str, texture: TextureHandle) {
+        self.entries.insert(url.to_owned(), Entry::Ready(texture));
+    }
+
     /// Return a cloned texture handle, or queue a missing URL without blocking.
     /// Pending, failed, and temporarily unqueued images all return `None`.
     pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Option<TextureHandle> {

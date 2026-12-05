@@ -10,7 +10,7 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 - native UI, OAuth callback, subscription selection, RSS feed refresh, secure credential storage, and logout are implemented
 - live google oauth requires a user-owned desktop oauth client json and youtube data api v3 enabled
 - the grid plays videos in an in-app Windows WebView2 child window; other platforms open YouTube in the system browser
-- the top-right username and profile photo/initials open Settings and Log out; F5 refreshes only the feed, including while the player has focus
+- the top-right circular profile photo/initials open Settings and Log out; F5 refreshes only the feed, including while the player has focus
 - no credentials or gathered account data are committed
 
 ## development
