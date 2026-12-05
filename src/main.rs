@@ -52,7 +52,6 @@ const CREDENTIAL_USER: &str = "google-session";
 
 #[derive(Clone, Debug)]
 struct Session {
-    access_token: String,
     refresh_token: String,
 }
 
@@ -77,7 +76,7 @@ struct Video {
 enum Event {
     LoggedIn(Result<(Session, String), String>),
     Subscriptions(Result<Vec<Subscription>, String>),
-    Feed(Result<Vec<Video>, String>),
+    Feed(Result<(Vec<Video>, Vec<String>), String>),
     LoggedOut(Result<(), String>),
 }
 
@@ -99,6 +98,7 @@ struct FeedlessApp {
     channel_filter: String,
     busy: bool,
     state_path: Option<PathBuf>,
+    cleanup_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,10 +186,17 @@ impl FeedlessApp {
                     Err(message) => self.error = Some(message),
                 },
                 Event::Feed(result) => match result {
-                    Ok(items) => {
-                        self.videos = items;
-                        self.notice = Some(format!("{} videos loaded", self.videos.len()));
-                        self.error = None;
+                    Ok((items, selected)) => {
+                        let current: HashSet<String> =
+                            self.selected_channels.iter().cloned().collect();
+                        let requested: HashSet<String> = selected.into_iter().collect();
+                        if current == requested {
+                            self.videos = items;
+                            self.notice = Some(format!("{} videos loaded", self.videos.len()));
+                            self.error = None;
+                        } else {
+                            self.load_feed(ctx);
+                        }
                     }
                     Err(message) => self.error = Some(message),
                 },
@@ -204,6 +211,7 @@ impl FeedlessApp {
                     self.screen = Screen::Setup;
                     self.settings_open = false;
                     self.profile_open = false;
+                    self.cleanup_pending = result.is_err();
                     match result {
                         Ok(()) => {
                             self.notice = Some("Signed out and cleared local app data.".into())
@@ -265,10 +273,14 @@ impl FeedlessApp {
         if self.busy {
             return;
         }
+        let Some(client) = self.client.clone() else {
+            self.error = Some("OAuth client is unavailable. Please sign in again.".into());
+            return;
+        };
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.busy = true;
-        spawn_subscriptions(session.access_token, tx, ctx.clone());
+        spawn_subscriptions(client, session, tx, ctx.clone());
     }
 
     fn load_feed(&mut self, ctx: &egui::Context) {
@@ -284,10 +296,14 @@ impl FeedlessApp {
             self.notice = Some("Choose channels in Settings to build your feed.".into());
             return;
         }
+        let Some(client) = self.client.clone() else {
+            self.error = Some("OAuth client is unavailable. Please sign in again.".into());
+            return;
+        };
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.busy = true;
-        spawn_feed(session.access_token, selected, tx, ctx.clone());
+        spawn_feed(client, session, selected, tx, ctx.clone());
     }
 
     fn save_selection(&mut self) {
@@ -309,6 +325,10 @@ impl FeedlessApp {
             .session
             .as_ref()
             .map(|session| session.refresh_token.clone());
+        self.start_logout(refresh);
+    }
+
+    fn start_logout(&mut self, refresh: Option<String>) {
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.busy = true;
@@ -360,6 +380,10 @@ impl FeedlessApp {
                     .font(egui::TextStyle::Monospace),
             );
             ui.add_space(12.0);
+            if self.cleanup_pending && secondary_button(ui, "Retry clearing saved data") {
+                self.cleanup_pending = false;
+                self.start_logout(None);
+            }
             if primary_button(ui, "Save OAuth client") {
                 self.save_client();
             }
@@ -741,10 +765,9 @@ fn spawn_login(client: OAuthClient, selected_channels: Vec<String>, tx: Sender<E
 fn spawn_refresh(credentials: Credentials, tx: Sender<Event>) {
     thread::spawn(move || {
         let result =
-            refresh_access_token(&credentials.client, &credentials.refresh_token).map(|access| {
+            refresh_access_token(&credentials.client, &credentials.refresh_token).map(|_| {
                 (
                     Session {
-                        access_token: access,
                         refresh_token: credentials.refresh_token,
                     },
                     "YouTube".to_owned(),
@@ -754,9 +777,15 @@ fn spawn_refresh(credentials: Credentials, tx: Sender<Event>) {
     });
 }
 
-fn spawn_subscriptions(access_token: String, tx: Sender<Event>, ctx: egui::Context) {
+fn spawn_subscriptions(
+    client: OAuthClient,
+    session: Session,
+    tx: Sender<Event>,
+    ctx: egui::Context,
+) {
     thread::spawn(move || {
-        let result = fetch_subscriptions(&access_token);
+        let result = refresh_access_token(&client, &session.refresh_token)
+            .and_then(|access| fetch_subscriptions(&access));
         let _ = tx.send(Event::Subscriptions(
             result.map_err(|error| error.to_string()),
         ));
@@ -764,9 +793,18 @@ fn spawn_subscriptions(access_token: String, tx: Sender<Event>, ctx: egui::Conte
     });
 }
 
-fn spawn_feed(access_token: String, selected: Vec<String>, tx: Sender<Event>, ctx: egui::Context) {
+fn spawn_feed(
+    client: OAuthClient,
+    session: Session,
+    selected: Vec<String>,
+    tx: Sender<Event>,
+    ctx: egui::Context,
+) {
     thread::spawn(move || {
-        let result = fetch_feed(&access_token, &selected);
+        let requested = selected.clone();
+        let result = refresh_access_token(&client, &session.refresh_token)
+            .and_then(|access| fetch_feed(&access, &selected))
+            .map(|items| (items, requested));
         let _ = tx.send(Event::Feed(result.map_err(|error| error.to_string())));
         ctx.request_repaint();
     });
@@ -898,7 +936,6 @@ fn login_flow(client_config: &OAuthClient) -> Result<(Session, String)> {
     let name = fetch_profile(&token.access_token).unwrap_or_else(|_| "YouTube".into());
     Ok((
         Session {
-            access_token: token.access_token,
             refresh_token: token.refresh_token.unwrap_or_default(),
         },
         name,
@@ -1022,7 +1059,7 @@ fn fetch_profile(access_token: &str) -> Result<String> {
 fn fetch_subscriptions(access_token: &str) -> Result<Vec<Subscription>> {
     let mut result = Vec::new();
     let mut page: Option<String> = None;
-    for _ in 0..100 {
+    loop {
         let mut params = vec![
             ("part", "snippet,contentDetails".into()),
             ("mine", "true".into()),
@@ -1059,10 +1096,11 @@ fn fetch_subscriptions(access_token: &str) -> Result<Vec<Subscription>> {
                 }
             }
         }
-        page = data["nextPageToken"].as_str().map(str::to_owned);
-        if page.is_none() {
+        let next = data["nextPageToken"].as_str().map(str::to_owned);
+        if next.is_none() || next == page {
             break;
         }
+        page = next;
     }
     Ok(result)
 }
@@ -1093,7 +1131,7 @@ fn fetch_feed(access_token: &str, selected: &[String]) -> Result<Vec<Video>> {
     let mut videos = HashMap::new();
     for playlist_id in uploads.values() {
         let mut page: Option<String> = None;
-        for _ in 0..100 {
+        loop {
             let mut params = vec![
                 ("part", "snippet,contentDetails".into()),
                 ("playlistId", playlist_id.clone()),

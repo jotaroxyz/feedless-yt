@@ -24,7 +24,8 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 ## architecture
 
 - native `eframe`/`egui` desktop UI
-- a serial worker handles network, credential, filesystem, and thumbnail work away from the UI thread
+- background threads handle OAuth, token refresh, logout, and YouTube API calls so the UI stays responsive
 - google refresh credentials belong in the Windows credential store
 - app preferences contain only selected channel ids and are written atomically
 - the feed uses YouTube Data API v3 subscriptions, channel upload playlists, and playlist items
+- video cards use metadata placeholders and open the selected video in the system browser
