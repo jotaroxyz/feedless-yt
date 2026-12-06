@@ -1,38 +1,96 @@
-# feedless-yt
 
-## purpose
+# DOX framework
 
-native rust desktop app for a focused youtube feed. it uses google desktop oauth, lets the user choose subscribed channels, and shows selected uploads newest first.
+- DOX is highly performant AGENTS.md hierarchy installed here
+- Agent must follow DOX instructions across any edits
 
-## current status
+## Core Contract
 
-- repository initialized on `main`
-- native UI, OAuth callback, subscription selection, RSS feed refresh, secure credential storage, and logout are implemented
-- live google oauth requires a user-owned desktop oauth client json and youtube data api v3 enabled
-- the grid plays videos in an in-app Windows WebView2 child window; other platforms open YouTube in the system browser
-- the top-right circular profile photo/initials open Settings and Log out; F5 refreshes only the feed, including while the player has focus
-- no credentials or gathered account data are committed
+- AGENTS.md files are binding work contracts for their subtrees
+- Work products, source materials, instructions, records, assets, and durable docs must stay understandable from the nearest applicable AGENTS.md plus every parent AGENTS.md above it
 
-## development
+## Read Before Editing
 
-- toolchain: stable rust, tested target `x86_64-pc-windows-gnu`
-- run with `cargo run`, or build with `cargo build --release --locked`
-- checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`
-- place a user-owned google desktop oauth client json at `google_secret.json` beside the executable; debug builds fall back to the package root only when that file is missing
-- enable YouTube Data API v3 for that Google Cloud project and configure the OAuth consent screen before live testing
-- Windows playback requires the Microsoft Edge WebView2 Runtime; Google OAuth always uses the external browser
-- Windows GNU distributions also need `WebView2Loader.dll` beside the executable; copy the matching architecture from the `webview2-com-sys` build output
-- keep oauth client secrets, access tokens, and refresh tokens out of the repository
+1. Read the root AGENTS.md
+2. Identify every file or folder you expect to touch
+3. Walk from the repository root to each target path
+4. Read every AGENTS.md found along each route
+5. If a parent AGENTS.md lists a child AGENTS.md whose scope contains the path, read that child and continue from there
+6. Use the nearest AGENTS.md as the local contract and parent docs for repo-wide rules
+7. If docs conflict, the closer doc controls local work details, but no child doc may weaken DOX
 
-## architecture
+Do not rely on memory. Re-read the applicable DOX chain in the current session before editing.
 
-- native `eframe`/`egui` desktop UI
-- background threads handle OAuth, token refresh, logout, and YouTube API calls so the UI stays responsive
-- google refresh credentials belong in the Windows credential store
-- app preferences and cached subscriptions/profile/feed are written atomically without credentials
-- the RSS feed uses public YouTube Atom channel feeds for the latest 15 uploads per selected channel; OAuth is used for subscription import and optional video metadata
-- failed RSS channels are reported without discarding successful channels; an all-channel failure keeps the previous feed
-- optional metadata work is serialized across feeds and cancelled between requests when superseded
-- profile photos and visible video thumbnails download/decode on a bounded background worker with timeouts; failures use initials/placeholders and images stay in memory
-- equal-size video cards use 16:9 images, two-line titles, and one-line channel names
-- Windows playback uses Wry 0.58.2 with logical child bounds below the header; opening the profile popup hides the player, and Settings/logout tear it down
+## Update After Editing
+
+Every meaningful change requires a DOX pass before the task is done.
+
+Update the closest owning AGENTS.md when a change affects:
+
+- purpose, scope, ownership, or responsibilities
+- durable structure, contracts, workflows, or operating rules
+- required inputs, outputs, permissions, constraints, side effects, or artifacts
+- user preferences about behavior, communication, process, organization, or quality
+- AGENTS.md creation, deletion, move, rename, or index contents
+
+Update parent docs when parent-level structure, ownership, workflow, or child index changes. Update child docs when parent changes alter local rules. Remove stale or contradictory text immediately. Small edits that do not change behavior or contracts may leave docs unchanged, but the DOX pass still must happen.
+
+## Hierarchy
+
+- Root AGENTS.md is the DOX rail: project-wide instructions, global preferences, durable workflow rules, and the top-level Child DOX Index
+- Child AGENTS.md files own domain-specific instructions and their own Child DOX Index
+- Each parent explains what its direct children cover and what stays owned by the parent
+- The closer a doc is to the work, the more specific and practical it must be
+
+## Child Doc Shape
+
+- Create a child AGENTS.md when a folder becomes a durable boundary with its own purpose, rules, responsibilities, workflow, materials, or quality standards
+- Work Guidance must reflect the current standards of the project or user instructions; if there are no specific standards or instructions yet, leave it empty
+- Verification must reflect an existing check; if no verification framework exists yet, leave it empty and update it when one exists
+
+Default section order:
+- Purpose
+- Ownership
+- Local Contracts
+- Work Guidance
+- Verification
+- Child DOX Index
+
+## Style
+
+- Keep docs concise, current, and operational
+- Document stable contracts, not diary entries
+- Put broad rules in parent docs and concrete details in child docs
+- Prefer direct bullets with explicit names
+- Do not duplicate rules across many files unless each scope needs a local version
+- Delete stale notes instead of explaining history
+- Trim obvious statements, repeated rules, misplaced detail, and warnings for risks that no longer exist
+
+## Closeout
+
+1. Re-check changed paths against the DOX chain
+2. Update nearest owning docs and any affected parents or children
+3. Refresh every affected Child DOX Index
+4. Remove stale or contradictory text
+5. Run existing verification when relevant
+6. Report any docs intentionally left unchanged and why
+
+## User Preferences
+
+When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
+
+## Project Guidance
+
+- native Rust `eframe`/`egui` desktop YouTube feed for selected subscribed channels; runtime contracts belong to [src/AGENTS.md](src/AGENTS.md).
+- root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, and `.gitignore`.
+- use stable Rust; the current tested target is `x86_64-pc-windows-gnu`. start with `cargo run`.
+- repository checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`.
+- never commit credentials, OAuth configuration, or account data; use synthetic fixtures.
+- live OAuth requires a user-owned Google desktop OAuth client, enabled YouTube Data API v3, and consent configuration.
+- native Windows playback requires Edge WebView2 Runtime. GNU distributions need architecture-matched `WebView2Loader.dll` beside the executable, from the `webview2-com-sys` build output. other platforms open the browser.
+- [build.rs](build.rs) compiles `assets/icon.rc` only on Windows. automated checks do not cover live OAuth or interactive playback; verify those manually when relevant.
+
+## Child DOX Index
+
+- [src/AGENTS.md](src/AGENTS.md): runtime contracts and application coordination.
+- [assets/AGENTS.md](assets/AGENTS.md): visual assets and delegated font assets.
