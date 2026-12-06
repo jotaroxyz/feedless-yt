@@ -71,13 +71,23 @@ fn fetch_grouped(
     aggregate(results)
 }
 
-fn fetch_channel(client: &Client, channel_id: &str) -> Result<Vec<Video>> {
-    if !valid_channel_id(channel_id) {
-        return Err(anyhow!("invalid channel ID"));
-    }
+fn channel_feed_url(channel_id: &str) -> Result<Url> {
+    let suffix = channel_id
+        .strip_prefix("UC")
+        .filter(|suffix| suffix.len() == 22 && valid_channel_id(suffix))
+        .ok_or_else(|| anyhow!("invalid channel ID"))?;
     let mut url = Url::parse("https://www.youtube.com/feeds/videos.xml")?;
-    url.query_pairs_mut().append_pair("channel_id", channel_id);
-    let response = client.get(url).send()?.error_for_status()?;
+    // youtube's UULF uploads playlist contains the channel's videos without shorts or live streams.
+    url.query_pairs_mut()
+        .append_pair("playlist_id", &format!("UULF{suffix}"));
+    Ok(url)
+}
+
+fn fetch_channel(client: &Client, channel_id: &str) -> Result<Vec<Video>> {
+    let response = client
+        .get(channel_feed_url(channel_id)?)
+        .send()?
+        .error_for_status()?;
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY as u64)
@@ -347,6 +357,28 @@ mod tests {
 
     fn entry(id: &str, date: &str, title: &str) -> String {
         format!("<entry><yt:videoId>{id}</yt:videoId><title>{title}</title><published>{date}</published><author><name>Channel</name></author></entry>")
+    }
+
+    #[test]
+    fn channel_feed_requests_only_the_videos_playlist() {
+        let url = channel_feed_url("UC0123456789abcdefghijkl").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF0123456789abcdefghijkl",
+        );
+        assert!(channel_feed_url("UC_-23456789abcdefghijkl").is_ok());
+        for invalid in [
+            "",
+            "UC",
+            "channel-a",
+            "UU0123456789abcdefghijkl",
+            "UC0123456789abcdefghijk",
+            "UC0123456789abcdefghijklm",
+            "UC0123456789abcdefghijk/",
+            "UC0123456789abcdefghijé",
+        ] {
+            assert!(channel_feed_url(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

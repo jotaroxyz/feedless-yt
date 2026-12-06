@@ -471,41 +471,31 @@ impl FeedlessApp {
                 return;
             }
         }
-        if self.selected_channels.is_empty() {
-            empty_state(
-                ui,
-                "Choose channels to shape your feed.",
-                "Open Settings from your profile to get started.",
-            );
-            return;
-        }
-        if self.busy() && self.videos.is_empty() {
-            centered(ui, |ui| {
-                ui.add_space(120.0);
-                ui.spinner();
-                ui.label("Loading your selected channels…");
-            });
-            return;
-        }
-        if self.videos.is_empty() {
-            empty_state(
-                ui,
-                "No videos found yet.",
-                "Press F5 or select another channel.",
-            );
-            return;
-        }
         let mut clicked = None;
         let scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let available_width =
             (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
         let (columns, width) = grid_layout(available_width);
-        let rows = self.videos.len().div_ceil(columns);
+        let rows = if self.selected_channels.is_empty() {
+            0
+        } else {
+            self.videos.len().div_ceil(columns)
+        };
         let card_height = VIDEO_CARD_METRICS.height(ctx, width);
+        let headings = ["Watch history", "For you"].map(|title| {
+            ui.painter().layout_no_wrap(
+                title.into(),
+                egui::FontId::proportional(22.0),
+                ui.visuals().strong_text_color(),
+            )
+        });
+        let prefix = headings.iter().map(|heading| heading.size().y).sum::<f32>()
+            + card_height
+            + CARD_GAP * 3.0;
         let pitch = card_height + CARD_GAP;
-        let height = 12.0 + rows as f32 * pitch - CARD_GAP;
-        // clamp before show_rows lays out the visible rows.
+        let height = prefix + (12.0 + rows as f32 * pitch - CARD_GAP).max(0.0);
+        // clamp before laying out the visible rows.
         let scroll_id = ui.make_persistent_id(egui::Id::new("scroll_area"));
         let card_size = Vec2::new(width, card_height);
         let resized = ui.data_mut(|data| {
@@ -517,25 +507,62 @@ impl FeedlessApp {
             // grid cells use the previous pass's sizes; settle them before painting a resize.
             ctx.request_discard("feed card size changed");
         }
-        if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_id) {
-            state.offset.y = state
-                .offset
-                .y
-                .clamp(0.0, (height - ui.available_height()).max(0.0));
-            state.store(ctx, scroll_id);
+        if rows > 0 {
+            if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_id) {
+                state.offset.y = state
+                    .offset
+                    .y
+                    .clamp(0.0, (height - ui.available_height()).max(0.0));
+                state.store(ctx, scroll_id);
+            }
         }
         let spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = CARD_GAP;
-        let _scroll = with_scroll_hover(ui, egui::Id::new("scroll_area"), |ui, style| {
+        let mut layout_offset = 0.0;
+        let scroll = with_scroll_hover(ui, egui::Id::new("scroll_area"), |ui, style| {
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show_rows(ui, card_height, rows, |ui, range| {
+                .show_viewport(ui, |ui, viewport| {
+                    layout_offset = viewport.min.y;
                     ui.set_style(style.clone());
-                    // retain the scroll-away inset and full extent without constructing the remaining rows.
-                    ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
-                    ui.add_space(12.0);
+                    ui.set_min_height(height);
+                    ui.label(headings[0].clone());
+                    ui.add_space(card_height + CARD_GAP);
+                    ui.label(headings[1].clone());
+                    if self.selected_channels.is_empty() {
+                        empty_state(
+                            ui,
+                            "Choose channels to shape your feed.",
+                            "Open Settings from your profile to get started.",
+                        );
+                        return;
+                    }
+                    if self.busy() && self.videos.is_empty() {
+                        centered(ui, |ui| {
+                            ui.add_space(120.0);
+                            ui.spinner();
+                            ui.label("Loading your selected channels…");
+                        });
+                        return;
+                    }
+                    if self.videos.is_empty() {
+                        empty_state(
+                            ui,
+                            "No videos found yet.",
+                            "Press F5 or select another channel.",
+                        );
+                        return;
+                    }
+                    let mut first = ((viewport.min.y - prefix).max(0.0) / pitch).floor() as usize;
+                    let mut last = ((viewport.max.y - prefix).max(0.0) / pitch).ceil() as usize + 1;
+                    if last > rows {
+                        first = rows.saturating_sub(last - first);
+                        last = rows;
+                    }
+                    let range = first..last;
+                    ui.add_space(12.0 + first as f32 * pitch);
                     #[cfg(test)]
-                    tests::record_rows(ui, range.clone(), columns, width);
+                    tests::record_rows(ui, range.clone(), columns, width, prefix);
                     egui::Grid::new("video_grid")
                         .num_columns(columns)
                         .start_row(range.start)
@@ -556,10 +583,17 @@ impl FeedlessApp {
                         });
                 })
         });
+        if rows == 0
+            && (layout_offset < 0.0
+                || layout_offset > (scroll.content_size.y - scroll.inner_rect.height()).max(0.0))
+        {
+            // egui clamps after painting; use its corrected offset before display.
+            ctx.request_discard("empty feed scroll offset out of bounds");
+        }
         ui.spacing_mut().scroll = scroll_style;
         ui.spacing_mut().item_spacing.y = spacing;
         #[cfg(test)]
-        tests::record_scroll(ctx, &_scroll);
+        tests::record_scroll(ctx, &scroll);
         if let Some(video) = clicked {
             self.open_video(&video);
             ctx.request_repaint();
@@ -1361,6 +1395,7 @@ mod tests {
         rows: std::ops::Range<usize>,
         columns: usize,
         width: f32,
+        prefix: f32,
         available: Option<egui::Rect>,
         inner_width: f32,
         scrollbar: Option<egui::Rect>,
@@ -1462,12 +1497,14 @@ mod tests {
         rows: std::ops::Range<usize>,
         columns: usize,
         width: f32,
+        prefix: f32,
     ) {
         FEED_FRAME.with_borrow_mut(|frame| {
             if let Some(frame) = frame {
                 frame.rows = rows;
                 frame.columns = columns;
                 frame.width = width;
+                frame.prefix = prefix;
                 frame.inner_width = ui.available_width();
                 frame.grid_id = Some(ui.make_persistent_id("video_grid"));
             }
@@ -2045,6 +2082,61 @@ mod tests {
     }
 
     #[test]
+    fn feed_sections_reserve_an_empty_card_row_above_for_you() {
+        for size in [Vec2::new(760.0, 624.0), Vec2::new(300.0, 760.0)] {
+            for (count, selected, loading) in [
+                (3, true, false),
+                (0, true, false),
+                (0, true, true),
+                (0, false, false),
+            ] {
+                let ctx = egui::Context::default();
+                apply_theme(&ctx);
+                let mut app = scrolling_app(count);
+                if !selected {
+                    app.selected_channels.clear();
+                }
+                if loading {
+                    app.active_job = Some(ActiveJob::Feed);
+                }
+                feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+                FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+                let output = settings_frame(&ctx, &mut app, size, vec![]);
+                let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+                let (_, _, _, viewport) = frame.scroll.unwrap();
+                let history = header_text(&output, "Watch history");
+                let feed = header_text(&output, "For you");
+                let (_, width) = grid_layout(viewport.width());
+                assert_near(history.pos.x, viewport.left());
+                assert_near(feed.pos.x, viewport.left());
+                assert_eq!(history.galley.job.sections[0].format.font_id.size, 22.0);
+                assert_eq!(feed.galley.job.sections[0].format.font_id.size, 22.0);
+                assert_near(
+                    feed.pos.y - history.pos.y - history.galley.size().y,
+                    VIDEO_CARD_METRICS.height(&ctx, width) + CARD_GAP * 2.0,
+                );
+                assert!(frame.cards.iter().all(|card| {
+                    card.rect.top() >= feed.pos.y + feed.galley.size().y + CARD_GAP
+                }));
+                if count > 0 {
+                    let short = Vec2::new(380.0, 312.0);
+                    let bottom = feed_frame(&ctx, &mut app, short, Some(f32::MAX), vec![]);
+                    assert!(bottom.cards.iter().any(|card| card.visible));
+                } else {
+                    let message = if !selected {
+                        "Choose channels to shape your feed."
+                    } else if loading {
+                        "Loading your selected channels…"
+                    } else {
+                        "No videos found yet."
+                    };
+                    assert!(has_text(&output, message));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn virtual_feed_geometry_and_actual_card_constructions() {
         for count in [1, 2, 3, 100, 1000, 101] {
             for (columns, screen_width) in [
@@ -2069,9 +2161,11 @@ mod tests {
                 assert!(CARD_GAP - 12.0 > ctx.style().visuals.clip_rect_margin);
                 for offset in [
                     0.0,
-                    pitch - 0.5,
-                    pitch,
-                    pitch + 0.5,
+                    top.prefix - 0.5,
+                    top.prefix,
+                    top.prefix + pitch - 0.5,
+                    top.prefix + pitch,
+                    top.prefix + pitch + 0.5,
                     max_offset / 2.0,
                     max_offset,
                 ] {
@@ -2112,10 +2206,12 @@ mod tests {
                     );
                     assert_near(
                         extent.y,
-                        12.0 + count.div_ceil(columns) as f32 * pitch - CARD_GAP,
+                        frame.prefix + 12.0 + count.div_ceil(columns) as f32 * pitch - CARD_GAP,
                     );
-                    let first = (offset / pitch).floor() as usize;
-                    let last = ((offset + viewport.height()) / pitch).ceil() as usize + 1;
+                    let first = ((offset - frame.prefix).max(0.0) / pitch).floor() as usize;
+                    let last = ((offset + viewport.height() - frame.prefix).max(0.0) / pitch).ceil()
+                        as usize
+                        + 1;
                     let rows = count.div_ceil(columns);
                     let first = if last > rows {
                         rows.saturating_sub(last - first)
@@ -2139,7 +2235,7 @@ mod tests {
                             viewport.min
                                 + Vec2::new(
                                     (index % columns) as f32 * (frame.width + CARD_GAP),
-                                    12.0 + (index / columns) as f32 * pitch - offset,
+                                    frame.prefix + 12.0 + (index / columns) as f32 * pitch - offset,
                                 ),
                             Vec2::new(frame.width, VIDEO_CARD_METRICS.height(&ctx, frame.width)),
                         );
@@ -2265,6 +2361,7 @@ mod tests {
                 assert_near(
                     card.rect.top(),
                     viewport.top()
+                        + frame.prefix
                         + 12.0
                         + (frame.rows.start + index / frame.columns) as f32 * pitch
                         - offset,
@@ -2280,6 +2377,28 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_scrolled_feed_reveals_the_empty_state_and_keeps_it_scrollable() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(1000);
+        let size = Vec2::new(760.0, 624.0);
+        feed_frame(&ctx, &mut app, size, Some(f32::MAX), vec![]);
+        app.videos.clear();
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Watch history"));
+        assert!(has_text(&output, "No videos found yet."));
+
+        let short = Vec2::new(380.0, 312.0);
+        let frame = feed_frame(&ctx, &mut app, short, Some(0.0), vec![]);
+        let (_, _, extent, viewport) = frame.scroll.unwrap();
+        let offset = (extent.y - viewport.height()).max(0.0);
+        assert!(offset > 0.0);
+        feed_frame(&ctx, &mut app, short, Some(offset), vec![]);
+        let output = settings_frame(&ctx, &mut app, short, vec![]);
+        assert!(has_text(&output, "No videos found yet."));
+    }
+
+    #[test]
     fn virtual_feed_preserves_video_ids_and_scrolled_click_target() {
         let ctx = egui::Context::default();
         apply_theme(&ctx);
@@ -2287,12 +2406,18 @@ mod tests {
         let size = Vec2::new(900.0, 760.0);
         feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
         let middle = feed_frame(&ctx, &mut app, size, Some(3000.0), vec![]);
+        let moved = feed_frame(&ctx, &mut app, size, Some(3270.0), vec![]);
         let target = middle
             .cards
             .iter()
-            .find(|card| card.visible && card.rect.top() > middle.scroll.unwrap().3.top())
+            .find(|card| {
+                card.visible
+                    && moved.cards.iter().any(|current| {
+                        current.video_id == card.video_id
+                            && moved.scroll.unwrap().3.contains(current.rect.center())
+                    })
+            })
             .unwrap();
-        let moved = feed_frame(&ctx, &mut app, size, Some(3270.0), vec![]);
         assert_near(moved.scroll.unwrap().1, 3270.0);
         assert_ne!(middle.rows.start, moved.rows.start);
         let same = moved
@@ -4810,7 +4935,12 @@ mod tests {
                 texts[0].1.galley.size()
             )));
         }
-        let background = egui::pos2(40.0, 180.0);
+        let background = feed
+            .cards
+            .iter()
+            .map(|card| egui::pos2(card.rect.left() + 32.0, card.rect.center().y))
+            .find(|pos| feed.scroll.unwrap().3.contains(*pos) && !popup.contains(*pos))
+            .expect("visible feed card outside the popup");
         assert!(!popup.contains(background));
         FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
         settings_click(&ctx, &mut app, background);

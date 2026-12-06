@@ -11,9 +11,9 @@
 ## Local Contracts
 
 - keep blocking requests off the UI thread through workers/channels. reject stale profile results by current session and stale feed results by owner/current selection; subscription imports coalesce refresh demand to the latest selection.
-- publish RSS before optional, serialized, cancellable metadata enrichment. cancellation is cooperative between channel groups/metadata requests, not instant cancellation of in-flight requests.
+- fetch each selected channel's videos-only UULF playlist RSS; exclude shorts and live streams at the source without duration guesses or a mixed-feed fallback. publish RSS before optional, serialized, cancellable metadata enrichment. cancellation is cooperative between channel groups/metadata requests, not instant cancellation of in-flight requests.
 - replace the subscription catalog and prune selection only after complete, validated pagination succeeds. retain successful RSS channels with failure counts; total failure preserves the previous app feed. merge metadata by video ID; optional failures must not block RSS.
-- preserve `model.rs` cache serde defaults and legacy missing `channel_id`, duration, and view-count fields. use IDs, not names, for identity; `LocalState` contains no credentials.
+- preserve `model.rs` cache serde defaults and legacy missing `channel_id`, duration, and view-count fields. restore cached videos without a purge or migration; the videos-only source takes effect on successful refresh. use IDs, not names, for identity; `LocalState` contains no credentials.
 - persist refresh token and OAuth client in the keyring; access tokens remain in the in-memory `Session`. `state.json` has no credentials; separate `preferences.json` survives logout. use `storage::save_json` for temporary-file-and-rename saves.
 - attempt logout revocation, cache cleanup, and credential deletion independently; keep local failures retryable.
 - `storage::discover_client` reads `google_secret.json` beside the executable; only a missing runtime file permits the debug package-root fallback. invalid/unreadable runtime files are authoritative errors; saved client credentials bypass discovery.

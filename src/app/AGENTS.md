@@ -8,7 +8,8 @@
 
 ## Local Contracts
 
-- share `VideoCardMetrics` between virtualized and rendered geometry; use stable video/channel identities and clamp scrolling after resize or feed shrink.
+- share `VideoCardMetrics` between virtualized and rendered geometry; use stable video/channel identities. clamp scrolling after resize or feed shrink before display, including empty/loading content; preserve scrolling through that content in short viewports.
+- place Watch history above For you in the shared feed scroll area; reserve one card row beneath Watch history without history data, controls, or persistence. account for both section headings and reserved space when virtualizing the feed.
 - preserve equal card geometry, fixed text rows, 16:9 image slots, and full-aspect images.
 - keep the feed visible but disabled and header/F5 blocked through the settings opening and closing fade. fade the backdrop, window/shadow, and content together over roughly 200 ms without movement, disabled-color tint, or native overlapping fades; disable popup controls while closing.
 - settings lists scroll independently inside an outer overflow area; preserve centered viewport-bounded geometry through resize/zoom and keyboard/focus reachability.
