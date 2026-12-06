@@ -172,7 +172,8 @@ impl FeedlessApp {
                                 [image.width() as usize, image.height() as usize],
                                 image.as_raw(),
                             ),
-                            egui::TextureOptions::LINEAR,
+                            egui::TextureOptions::LINEAR
+                                .with_mipmap_mode(Some(egui::TextureFilter::Linear)),
                         )
                     });
                     let title = ui.painter().layout_no_wrap(
@@ -2396,9 +2397,15 @@ mod tests {
             )
         });
         assert_ne!(logos[0], logos[1]);
-        for screen in [Screen::Login, Screen::Feed] {
+        for (screen, scale) in [Screen::Login, Screen::Feed]
+            .into_iter()
+            .flat_map(|screen| [1.0, 1.25, 1.5, 1.75, 2.0].map(|scale| (screen, scale)))
+        {
             let ctx = egui::Context::default();
             configure_ui(&ctx);
+            ctx.set_zoom_factor(scale);
+            let _ = ctx.run(header_input(760.0, vec![]), |_| {});
+            assert_near(ctx.pixels_per_point(), scale);
             let mut app = FeedlessApp {
                 screen,
                 ..Default::default()
@@ -2429,7 +2436,11 @@ mod tests {
                     if previous.is_none_or(|(was_dark, _)| was_dark != dark) {
                         let (_, delta) = upload.expect("logo uploaded on category change");
                         assert_eq!(delta.pos, None);
-                        assert_eq!(delta.options, egui::TextureOptions::LINEAR);
+                        assert_eq!(
+                            delta.options,
+                            egui::TextureOptions::LINEAR
+                                .with_mipmap_mode(Some(egui::TextureFilter::Linear))
+                        );
                         match &delta.image {
                             egui::ImageData::Color(image) => {
                                 assert_eq!(image.as_ref(), &logos[usize::from(dark)]);
@@ -2447,6 +2458,7 @@ mod tests {
                     );
                     let (mesh, clip) = header_logo_shape(&output, &app);
                     assert!(clip.contains_rect(mesh.calc_bounds()));
+                    assert_near(mesh.calc_bounds().height(), 36.0);
                     assert_near(mesh.calc_bounds().aspect_ratio(), 634.0 / 443.0);
                     previous = Some((dark, logo.id()));
                 }

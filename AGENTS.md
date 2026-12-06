@@ -82,7 +82,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Guidance
 
 - native Rust `eframe`/`egui` desktop YouTube feed for selected subscribed channels; runtime contracts belong to [src/AGENTS.md](src/AGENTS.md).
-- root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, and `.gitignore`.
+- root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, `.gitignore`, and original logo sources `logo.svg`, `logo_dark.svg`, `logo_light.svg`; raster regeneration belongs to [assets/AGENTS.md](assets/AGENTS.md).
 - use stable Rust; the current tested target is `x86_64-pc-windows-gnu`. start with `cargo run`.
 - repository checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`.
 - never commit credentials, OAuth configuration, or account data; use synthetic fixtures.

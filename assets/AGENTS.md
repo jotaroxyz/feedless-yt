@@ -1,24 +1,28 @@
-# Purpose
+# purpose
 
 - checked-in visual assets for offline builds and application branding.
 
-## Ownership
+## ownership
 
-- header logos, PNG/ICO application icons, `icon.rc`, and [README.md](README.md); fonts are delegated below.
+- header logos, png/ico application icons, [generate_logos.py](generate_logos.py), `icon.rc`, and [README.md](README.md); fonts are delegated below.
 - consumers: [../build.rs](../build.rs), [../src/main.rs](../src/main.rs), and [../src/app/ui.rs](../src/app/ui.rs).
 
-## Local Contracts
+## local contracts
 
-- preserve transparent, aspect-correct theme variants and synchronized window/executable icon artwork; [README.md](README.md) defines exact dimensions and frame sizes.
-- keep `icon.rc` icon-only so the toolchain manifest remains intact. normal builds use checked-in assets without image converter dependencies.
+- preserve transparent, centered, aspect-correct theme variants and synchronized window/executable icon artwork; [README.md](README.md) owns source mapping, dimensions, tool requirements and regeneration instructions.
+- preserve the user-provided root svg originals byte-for-byte.
+- keep `icon.rc` icon-only so the toolchain manifest remains intact.
 
-## Work Guidance
+## work guidance
 
-## Verification
+- regenerate through the script, preserving original art, transparency, premultiplied-alpha resizing and independent icon sizes from the supersampled master.
 
+## verification
+
+- the generator validates transparency, alpha edge colors, layout and png/ico roundtrips before writing. run it again from another working directory and compare asset sha256 hashes for reproducibility; confirm original source hashes are unchanged.
 - `cargo test --locked app::ui::tests::bundled_logos_keep_transparency_aspect_and_icon_sizes` checks bundled artwork; `cargo test --locked app::ui::tests::header_logo_` checks logo integration.
 - use the root release build on Windows to verify resource compilation.
 
-## Child DOX Index
+## child dox index
 
 - [fonts/AGENTS.md](fonts/AGENTS.md): bundled fonts, licenses, and provenance.

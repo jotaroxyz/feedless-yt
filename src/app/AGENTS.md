@@ -13,7 +13,7 @@
 - keep the feed visible but disabled behind modals. settings lists scroll independently and remain keyboard/focus reachable.
 - preserve accessible labels, selected/focus states, and explicit `ProfileMenuAction` identities.
 - channel moves save immediately; apply/back invokes the parent refresh rather than committing staged selections.
-- use semantic colors and theme-aware logos; keep bundled logo textures separate from account images.
+- use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
 
 ## Work Guidance
 
