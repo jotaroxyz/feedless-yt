@@ -1,4 +1,4 @@
-use crate::validate_video_id;
+use crate::{validate_video_id, Palette};
 use anyhow::Result;
 use egui::Rect;
 use std::sync::{
@@ -35,6 +35,7 @@ impl Player {
         ctx: &egui::Context,
         video_id: &str,
         bounds: Rect,
+        palette: &Palette,
     ) -> Result<Self> {
         let url = watch_url(video_id)?;
         let refresh_requested = Arc::new(AtomicBool::new(false));
@@ -43,8 +44,17 @@ impl Player {
         let view = WebViewBuilder::new()
             .with_url(url)
             .with_bounds(logical_bounds(bounds, ctx.zoom_factor()))
-            .with_background_color((17, 17, 17, 255))
-            .with_theme(wry::Theme::Dark)
+            .with_background_color((
+                palette.background.r(),
+                palette.background.g(),
+                palette.background.b(),
+                255,
+            ))
+            .with_theme(if palette.dark {
+                wry::Theme::Dark
+            } else {
+                wry::Theme::Light
+            })
             .with_incognito(true)
             .with_browser_accelerator_keys(false)
             .with_initialization_script(KEY_SCRIPT)
