@@ -188,7 +188,7 @@ struct FeedlessApp {
     notice: Option<String>,
     profile_open: bool,
     settings_open: bool,
-    channel_filter: String,
+    settings_selection: HashSet<String>,
     busy: bool,
     state_path: Option<PathBuf>,
     cleanup_pending: bool,
@@ -311,6 +311,7 @@ impl FeedlessApp {
                         Ok((session, access_token)) => {
                             self.profile_rx = None;
                             self.selected_channels.clear();
+                            self.settings_selection.clear();
                             self.subscriptions.clear();
                             self.subscriptions_imported = false;
                             self.videos.clear();
@@ -348,6 +349,9 @@ impl FeedlessApp {
                             self.subscriptions_imported = true;
                             let previous = self.selected_channels.len();
                             self.selected_channels.retain(|id| {
+                                self.subscriptions.iter().any(|item| &item.channel_id == id)
+                            });
+                            self.settings_selection.retain(|id| {
                                 self.subscriptions.iter().any(|item| &item.channel_id == id)
                             });
                             if self.selected_channels.len() != previous {
@@ -423,6 +427,7 @@ impl FeedlessApp {
                     self.subscriptions.clear();
                     self.subscriptions_imported = false;
                     self.selected_channels.clear();
+                    self.settings_selection.clear();
                     self.videos.clear();
                     self.profile = Profile::default();
                     self.images = images::ImageCache::default();
@@ -553,6 +558,7 @@ impl FeedlessApp {
         self.subscriptions.clear();
         self.subscriptions_imported = false;
         self.selected_channels.clear();
+        self.settings_selection.clear();
         self.profile = Profile::default();
         self.videos.clear();
         self.images = images::ImageCache::default();
@@ -571,9 +577,11 @@ impl FeedlessApp {
                 .iter()
                 .filter_map(video_thumbnail_url)
                 .map(Cow::into_owned)
-                .chain(self.videos.iter().filter_map(|video| {
-                    creator_photo_url(video, &self.subscriptions).map(str::to_owned)
-                }))
+                .chain(
+                    self.subscriptions
+                        .iter()
+                        .filter_map(|channel| channel.thumbnail_url.clone()),
+                )
                 .chain(self.profile.photo_url.clone()),
         );
     }
@@ -590,6 +598,9 @@ impl FeedlessApp {
     fn open_settings(&mut self) {
         self.close_player();
         self.profile_open = false;
+        if !self.settings_open {
+            self.settings_selection = self.selected_channels.clone();
+        }
         self.settings_open = true;
     }
 
@@ -941,80 +952,196 @@ impl FeedlessApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            if secondary_button(ui, "← Back to feed") {
-                self.save_selection();
-                self.settings_open = false;
-                self.load_feed(ctx);
-            }
-            ui.label(RichText::new("Channel settings").size(22.0).strong());
-        });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label("Select the subscribed channels that should appear in your feed.");
-            let label = if self.session.is_some() {
-                "Refresh subscriptions"
-            } else {
-                "Connect Google to import subscriptions"
-            };
-            if ui
-                .add_enabled(
-                    !self.busy && self.client.is_some(),
-                    egui::Button::new(label),
-                )
-                .clicked()
-            {
-                if self.session.is_some() {
-                    self.load_subscriptions(ctx);
-                } else {
-                    self.login();
-                }
-            }
-        });
-        ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut self.channel_filter).hint_text("Filter channels…"));
-        ui.add_space(10.0);
-        if self.subscriptions.is_empty() {
-            ui.add_space(8.0);
+        let back = ui
+            .horizontal(|ui| {
+                let width = ui.available_width();
+                let back = settings_icon_button(ui, "←", "Back to feed");
+                ui.put(
+                    egui::Rect::from_center_size(
+                        egui::pos2(back.rect.left() + width / 2.0, back.rect.center().y),
+                        Vec2::new(200.0, 32.0),
+                    ),
+                    egui::Label::new(RichText::new("Settings").size(22.0).strong()),
+                );
+                back.clicked()
+            })
+            .inner;
+        if back {
+            self.save_selection();
+            self.settings_open = false;
+            self.load_feed(ctx);
+            return;
         }
-        egui::ScrollArea::vertical()
-            .max_height((ui.available_height() - 64.0).max(0.0))
-            .show(ui, |ui| {
-                for channel in self.subscriptions.clone() {
-                    if !self.channel_filter.trim().is_empty()
-                        && !channel
-                            .title
-                            .to_lowercase()
-                            .contains(&self.channel_filter.to_lowercase())
-                    {
-                        continue;
-                    }
-                    let mut checked = self.selected_channels.contains(&channel.channel_id);
-                    if ui.checkbox(&mut checked, &channel.title).changed() {
-                        if checked {
-                            self.selected_channels.insert(channel.channel_id.clone());
+        ui.add_space(12.0);
+        let list_height =
+            (ui.available_height() - 32.0 - 40.0 - 2.0 * ui.spacing().item_spacing.y).max(0.0);
+        let mut moved = None;
+        let mut refresh = false;
+        ui.columns(2, |columns| {
+            for (index, column) in columns.iter_mut().enumerate() {
+                let selected = index == 0;
+                column.horizontal(|ui| {
+                    ui.set_min_height(32.0);
+                    ui.label(
+                        RichText::new(if selected {
+                            "Selected channels · click to remove"
                         } else {
-                            self.selected_channels.remove(&channel.channel_id);
-                        }
-                        self.cancel_feed();
-                        self.videos.clear();
-                        self.retain_images();
-                        self.save_selection();
+                            "Available channels · click to add"
+                        })
+                        .strong(),
+                    );
+                    if !selected {
+                        let label = if self.session.is_some() {
+                            "Refresh subscriptions"
+                        } else {
+                            "Connect Google to import subscriptions"
+                        };
+                        refresh = ui
+                            .add_enabled_ui(!self.busy && self.client.is_some(), |ui| {
+                                settings_icon_button(ui, "⟳", label)
+                            })
+                            .inner
+                            .clicked();
                     }
-                    ui.label(RichText::new(&channel.description).small().weak());
-                    ui.separator();
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings_channels", selected))
+                    .max_height(list_height)
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, false])
+                    .show(column, |ui| {
+                        for channel in self.subscriptions.iter().filter(|channel| {
+                            self.selected_channels.contains(&channel.channel_id) == selected
+                        }) {
+                            if settings_channel_row(ui, channel, &mut self.images, selected)
+                                .clicked()
+                            {
+                                moved = Some((channel.channel_id.clone(), selected));
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some((channel_id, selected)) = moved {
+            if selected {
+                self.selected_channels.remove(&channel_id);
+            } else {
+                self.selected_channels.insert(channel_id);
+            }
+            self.cancel_feed();
+            self.videos.clear();
+            self.retain_images();
+            self.save_selection();
+        }
+        if refresh {
+            if self.session.is_some() {
+                self.load_subscriptions(ctx);
+            } else {
+                self.login();
+            }
+        }
+        if self.selected_channels != self.settings_selection {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(ui, "Apply selection") {
+                    self.save_selection();
+                    self.settings_open = false;
+                    self.load_feed(ctx);
                 }
             });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Apply selection") {
-                self.save_selection();
-                self.settings_open = false;
-                self.load_feed(ctx);
-            }
-            ui.label(RichText::new(format!("{} selected", self.selected_channels.len())).weak());
-        });
+        }
     }
+}
+
+fn settings_icon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
+    let response = ui
+        .add_sized(
+            [32.0, 32.0],
+            egui::Button::new(RichText::new(icon).size(22.0)).sense(if ui.is_enabled() {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            }),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_text(label)
+}
+
+fn settings_channel_row(
+    ui: &mut egui::Ui,
+    channel: &Subscription,
+    images: &mut images::ImageCache,
+    selected: bool,
+) -> egui::Response {
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 48.0));
+    let response = ui
+        .interact(
+            rect,
+            egui::Id::new(("settings_channel", &channel.channel_id)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = format!(
+        "Move {} to {} channels",
+        channel.title,
+        if selected { "available" } else { "selected" },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
+    });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect(
+            rect,
+            6.0,
+            visuals.weak_bg_fill,
+            if response.has_focus() {
+                Stroke::new(1.0_f32, VIOLET)
+            } else {
+                visuals.bg_stroke
+            },
+        );
+        let avatar = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 24.0, rect.center().y),
+            Vec2::splat(32.0),
+        );
+        if let Some(texture) = channel
+            .thumbnail_url
+            .as_deref()
+            .and_then(|url| images.get(ui.ctx(), url))
+        {
+            egui::Image::new(&texture)
+                .rounding(16.0)
+                .paint_at(ui, avatar);
+        } else {
+            ui.painter().circle_filled(avatar.center(), 16.0, VIOLET);
+            ui.painter().text(
+                avatar.center(),
+                egui::Align2::CENTER_CENTER,
+                initials(&channel.title),
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+        }
+        let text = ui.painter().layout_job(card_text_job(
+            &channel.title,
+            (rect.width() - 56.0).max(0.0),
+            1,
+            15.0,
+            ui.visuals().text_color(),
+        ));
+        ui.painter().galley(
+            egui::pos2(rect.left() + 48.0, rect.center().y - text.size().y / 2.0),
+            text,
+            ui.visuals().text_color(),
+        );
+    }
+    response.on_hover_text(label)
 }
 
 fn apply_theme(ctx: &egui::Context) {
@@ -4465,6 +4592,422 @@ mod tests {
                 )),
                 enabled
             );
+        }
+    }
+
+    fn settings_app(count: usize) -> FeedlessApp {
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            subscriptions: (0..count)
+                .map(|index| Subscription {
+                    channel_id: format!("channel-{index}"),
+                    title: format!("Channel {index}"),
+                    description: "description must not be drawn".into(),
+                    thumbnail_url: None,
+                })
+                .collect(),
+            selected_channels: (0..count)
+                .filter(|index| index % 2 == 0)
+                .map(|index| format!("channel-{index}"))
+                .collect(),
+            ..Default::default()
+        };
+        app.open_settings();
+        app
+    }
+
+    fn settings_frame(
+        ctx: &egui::Context,
+        app: &mut FeedlessApp,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                app.header(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| app.feed_view(ui, ctx));
+            },
+        )
+    }
+
+    fn settings_click(
+        ctx: &egui::Context,
+        app: &mut FeedlessApp,
+        point: egui::Pos2,
+    ) -> egui::FullOutput {
+        let mut output = None;
+        for pressed in [true, false] {
+            output = Some(settings_frame(
+                ctx,
+                app,
+                Vec2::new(760.0, 624.0),
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ));
+        }
+        output.unwrap()
+    }
+
+    fn settings_row_rect(output: &egui::FullOutput, title: &str) -> egui::Rect {
+        let text = header_text(output, title);
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.height() == 48.0 && rect.rect.contains(text.pos) =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("channel row")
+    }
+
+    fn has_text(output: &egui::FullOutput, label: &str) -> bool {
+        output.shapes.iter().any(|shape| {
+            matches!(
+                &shape.shape, egui::Shape::Text(text) if text.galley.job.text == label
+            )
+        })
+    }
+
+    #[test]
+    fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
+        for count in [0, 2, 100] {
+            for size in [Vec2::new(760.0, 624.0), Vec2::new(1100.0, 760.0)] {
+                let ctx = egui::Context::default();
+                apply_theme(&ctx);
+                let mut app = settings_app(count);
+                app.settings_selection.clear();
+                let output = settings_frame(&ctx, &mut app, size, vec![]);
+                let title = header_text(&output, "Settings");
+                assert_near(
+                    title.pos.x + title.galley.mesh_bounds.center().x,
+                    size.x / 2.0,
+                );
+                let selected = header_text(&output, "Selected channels · click to remove");
+                let available = header_text(&output, "Available channels · click to add");
+                assert!(selected.pos.x < size.x / 2.0 && available.pos.x > size.x / 2.0);
+                assert_near(selected.pos.y, available.pos.y);
+                let reload = header_text(&output, "⟳");
+                assert!(reload.pos.x > available.pos.x + available.galley.size().x);
+                assert_eq!(selected.galley.rows.len(), 1);
+                assert_eq!(available.galley.rows.len(), 1);
+                assert!(selected.pos.x + selected.galley.size().x < size.x / 2.0);
+                assert!(reload.pos.x + reload.galley.size().x < size.x - 8.0);
+                assert!(ctx.fonts(|fonts| {
+                    fonts.has_glyphs(&egui::FontId::proportional(22.0), "←⟳")
+                }));
+                assert!(!has_text(&output, "description must not be drawn"));
+                assert!(!has_text(&output, "Filter channels…"));
+                assert!(!has_text(&output, "← Back to feed"));
+                if count == 0 {
+                    assert!(!has_text(&output, "Apply selection"));
+                    continue;
+                }
+                let apply = header_text(&output, "Apply selection");
+                let apply_rect = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.fill == VIOLET => Some(rect.rect),
+                        _ => None,
+                    })
+                    .expect("apply button");
+                assert!(apply_rect.contains(apply.pos));
+                assert_near(apply_rect.right(), size.x - 8.0);
+                assert!(apply_rect.bottom() <= size.y);
+                for (index, label) in ["Channel 0", "Channel 1"].iter().enumerate() {
+                    let row = settings_row_rect(&output, label);
+                    assert_eq!(row.height(), 48.0);
+                    assert_eq!(row.center().x < size.x / 2.0, index == 0);
+                    assert!(row.top() > selected.pos.y);
+                    assert!(row.bottom() < apply_rect.top());
+                    let avatar = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle)
+                                if circle.radius == 16.0 && row.contains(circle.center) =>
+                            {
+                                Some(circle)
+                            }
+                            _ => None,
+                        })
+                        .expect("channel initials");
+                    assert!(avatar.center.x < header_text(&output, label).pos.x);
+                }
+                if count == 100 {
+                    let right = header_text(&output, "Channel 1").pos;
+                    let scrolled = settings_frame(
+                        &ctx,
+                        &mut app,
+                        size,
+                        vec![
+                            egui::Event::PointerMoved(egui::pos2(150.0, 250.0)),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: Vec2::new(0.0, -250.0),
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    let settled = settings_frame(&ctx, &mut app, size, vec![]);
+                    assert_eq!(header_text(&scrolled, "Channel 1").pos, right);
+                    assert_eq!(header_text(&settled, "Channel 1").pos, right);
+                    assert!(!has_text(&settled, "Channel 0"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_rows_move_once_save_immediately_and_apply_only_net_changes() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(760.0, 624.0);
+        let mut app = settings_app(2);
+        let path = synthetic_path("settings-selection");
+        app.state_path = Some(path.clone());
+        let owner = FeedOwnerHandle::new();
+        let cancelled = owner.cancellation();
+        app.feed_owner = Some(owner);
+        app.busy = true;
+        app.videos.push(synthetic_video("old feed"));
+        let original = app.settings_selection.clone();
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(!has_text(&output, "Apply selection"));
+        let row = settings_row_rect(&output, "Channel 1");
+        let output = settings_click(
+            &ctx,
+            &mut app,
+            egui::pos2(row.right() - 12.0, row.center().y),
+        );
+        assert_eq!(app.selected_channels.len(), 2);
+        assert!(has_text(&output, "Apply selection"));
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(!app.busy);
+        assert!(app.videos.is_empty());
+        assert_eq!(
+            load_state(&Some(path.clone()))
+                .unwrap()
+                .selected_channels
+                .len(),
+            2
+        );
+        app.open_settings();
+        assert_eq!(app.settings_selection, original);
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(app.selected_channels.len(), 2);
+        let row = settings_row_rect(&output, "Channel 1");
+        assert!(row.center().x < size.x / 2.0);
+        let output = settings_click(
+            &ctx,
+            &mut app,
+            egui::pos2(row.left() + 24.0, row.center().y),
+        );
+        assert_eq!(app.selected_channels, original);
+        assert!(!has_text(&output, "Apply selection"));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        let row = settings_row_rect(&output, "Channel 0");
+        let output = settings_click(&ctx, &mut app, row.center());
+        let apply = header_text(&output, "Apply selection");
+        settings_click(&ctx, &mut app, apply.pos + apply.galley.size() / 2.0);
+        assert!(!app.settings_open);
+        assert!(app.selected_channels.is_empty());
+        assert!(load_state(&Some(path.clone()))
+            .unwrap()
+            .selected_channels
+            .is_empty());
+        assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+        app.open_settings();
+        assert!(app.settings_selection.is_empty());
+        app.notice = None;
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        let back = header_text(&output, "←");
+        settings_click(&ctx, &mut app, back.pos + back.galley.size() / 2.0);
+        assert!(!app.settings_open);
+        assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_snapshot_is_pruned_not_replaced_by_subscription_refresh() {
+        let ctx = egui::Context::default();
+        let mut app = settings_app(3);
+        let original = app.settings_selection.clone();
+        app.selected_channels.remove("channel-0");
+        app.open_settings();
+        assert_eq!(app.settings_selection, original);
+        let (tx, rx) = mpsc::channel();
+        app.event_rx = Some(rx);
+        tx.send(Event::Subscriptions(Ok(app.subscriptions[..2].to_vec())))
+            .unwrap();
+        app.poll_events(&ctx);
+        assert!(app.selected_channels.is_empty());
+        assert_eq!(app.settings_selection, HashSet::from(["channel-0".into()]));
+        tx.send(Event::Subscriptions(Ok(vec![]))).unwrap();
+        app.poll_events(&ctx);
+        assert_eq!(app.settings_selection, app.selected_channels);
+        app.selected_channels.insert("new-channel".into());
+        app.settings_open = false;
+        app.open_settings();
+        assert_eq!(app.settings_selection, app.selected_channels);
+        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        app.poll_events(&ctx);
+        assert!(app.settings_selection.is_empty());
+    }
+
+    #[test]
+    fn settings_rows_support_keyboard_focus_and_retain_all_channel_avatars() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(760.0, 624.0);
+        let mut app = settings_app(2);
+        let mut ids = Vec::new();
+        for channel in &mut app.subscriptions {
+            let url = format!("https://example.com/{}.png", channel.channel_id);
+            let texture = ctx.load_texture(
+                &url,
+                egui::ColorImage::new([32, 32], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            );
+            ids.push(texture.id());
+            app.images.insert_texture(&url, texture);
+            channel.thumbnail_url = Some(url);
+        }
+        app.retain_images();
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        for (index, texture_id) in ids.iter().enumerate() {
+            let row = settings_row_rect(&output, &format!("Channel {index}"));
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Rect(rect) if rect.fill_texture_id == *texture_id && row.contains_rect(rect.rect) && rect.rounding == egui::Rounding::same(16.0)
+            )));
+        }
+        let id = egui::Id::new(("settings_channel", "channel-1"));
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let focused = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(focused.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Rect(rect) if rect.rect.height() == 48.0 && rect.stroke == Stroke::new(1.0_f32, VIOLET)
+        )));
+        let output = settings_frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.selected_channels.contains("channel-1"));
+        assert!(output.platform_output.events.iter().any(|event| matches!(
+            event, egui::output::OutputEvent::Clicked(info) if info.label.as_deref() == Some("Move Channel 1 to selected channels") && info.typ == egui::WidgetType::Button
+        )));
+        settings_frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+        for (channel, texture_id) in app.subscriptions.iter().zip(ids) {
+            assert_eq!(
+                app.images
+                    .get(&ctx, channel.thumbnail_url.as_deref().unwrap())
+                    .unwrap()
+                    .id(),
+                texture_id
+            );
+        }
+    }
+
+    #[test]
+    fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        ctx.style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let size = Vec2::new(760.0, 624.0);
+        let mut app = settings_app(100);
+        let ids: HashMap<_, _> = app
+            .subscriptions
+            .iter()
+            .map(|channel| {
+                (
+                    egui::Id::new(("settings_channel", &channel.channel_id)),
+                    channel.title.clone(),
+                )
+            })
+            .collect();
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let mut reached = HashSet::new();
+        for _ in 0..110 {
+            settings_frame(&ctx, &mut app, size, key(egui::Key::Tab));
+            settings_frame(&ctx, &mut app, size, vec![]);
+            let output = settings_frame(&ctx, &mut app, size, vec![]);
+            if let Some(title) = ctx
+                .memory(|memory| memory.focused())
+                .and_then(|id| ids.get(&id))
+            {
+                reached.insert(title.clone());
+                let row = settings_row_rect(&output, title);
+                assert!(row.top() >= HEADER_HEIGHT);
+                assert!(row.bottom() <= size.y);
+                if reached.len() == ids.len() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(reached.len(), ids.len(), "reached={reached:?}");
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(egui::Id::new(("settings_channel", "channel-99"))),
+        );
+        settings_frame(&ctx, &mut app, size, key(egui::Key::Enter));
+        assert!(app.selected_channels.contains("channel-99"));
+        assert_eq!(app.selected_channels.len(), 51);
+    }
+
+    #[test]
+    fn settings_refresh_is_disabled_while_busy_or_without_oauth_client() {
+        for (busy, client) in [(true, true), (false, false)] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut app = settings_app(0);
+            app.busy = busy;
+            if client {
+                app.client = Some(OAuthClient {
+                    client_id: "synthetic".into(),
+                    client_secret: "synthetic".into(),
+                });
+            }
+            let output = settings_frame(&ctx, &mut app, Vec2::new(760.0, 624.0), vec![]);
+            let reload = header_text(&output, "⟳");
+            settings_click(&ctx, &mut app, reload.pos + reload.galley.size() / 2.0);
+            assert_eq!(app.busy, busy);
+            assert!(app.event_rx.is_none());
+            assert!(app.error.is_none());
         }
     }
 
