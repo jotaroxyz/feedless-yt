@@ -172,6 +172,7 @@ struct FeedlessApp {
     session: Option<Session>,
     profile: Profile,
     images: images::ImageCache,
+    header_logo: Option<egui::TextureHandle>,
     playing: Option<Video>,
     player_bounds: Option<egui::Rect>,
     #[cfg(target_os = "windows")]
@@ -707,11 +708,62 @@ impl FeedlessApp {
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("Feedless")
-                            .color(Color32::WHITE)
-                            .size(24.0)
-                            .family(egui::FontFamily::Name("Signika".into())),
+                    let logo = self.header_logo.get_or_insert_with(|| {
+                        let image =
+                            image::load_from_memory(include_bytes!("../assets/header-logo.png"))
+                                .expect("bundled header logo")
+                                .into_rgba8();
+                        ctx.load_texture(
+                            "header logo",
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [image.width() as usize, image.height() as usize],
+                                image.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    let title = ui.painter().layout_no_wrap(
+                        "Feedless".into(),
+                        egui::FontId::new(24.0, egui::FontFamily::Name("Signika".into())),
+                        Color32::WHITE,
+                    );
+                    let logo_size = Vec2::new(
+                        title.mesh_bounds.height() * logo.aspect_ratio(),
+                        title.mesh_bounds.height(),
+                    );
+                    let gap = ui.spacing().item_spacing.x;
+                    let reserved = if self.screen == Screen::Feed {
+                        42.0 + gap
+                    } else {
+                        0.0
+                    };
+                    let width = (logo_size.x + gap + title.mesh_bounds.width())
+                        .min((ui.available_width() - reserved).max(0.0));
+                    let (brand, response) = ui.allocate_exact_size(
+                        Vec2::new(width, title.size().y),
+                        egui::Sense::hover(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Feedless")
+                    });
+                    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(brand));
+                    let logo_rect = egui::Rect::from_min_size(
+                        egui::pos2(brand.left(), brand.center().y - logo_size.y / 2.0),
+                        logo_size,
+                    );
+                    painter.image(
+                        logo.id(),
+                        logo_rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            logo_rect.right() + gap - title.mesh_bounds.left(),
+                            brand.center().y - title.mesh_bounds.center().y,
+                        ),
+                        title,
+                        Color32::WHITE,
                     );
                     if self.screen != Screen::Feed {
                         self.profile_open = false;
@@ -768,6 +820,7 @@ impl FeedlessApp {
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.spacing_mut().item_spacing.y = 2.0;
                 let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
                 ui.set_width((200.0_f32.min(ctx.screen_rect().width() - 8.0) - margin).max(0.0));
                 let widgets = &mut ui.style_mut().visuals.widgets;
@@ -785,7 +838,7 @@ impl FeedlessApp {
                     self.open_settings();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
-                ui.separator();
+                ui.add(egui::Separator::default().spacing(2.0));
                 if profile_menu_button(ui, "Log out", !self.busy).clicked() {
                     self.logout();
                     ui.memory_mut(|memory| memory.close_popup());
@@ -2124,7 +2177,11 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
             .with_min_inner_size([760.0, 560.0 + HEADER_HEIGHT])
-            .with_title("Feedless"),
+            .with_title("Feedless")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                    .expect("bundled window icon"),
+            ),
         ..Default::default()
     };
     eframe::run_native(
@@ -3759,12 +3816,102 @@ mod tests {
     }
 
     #[test]
+    fn bundled_logos_keep_transparency_aspect_and_icon_sizes() {
+        let header = image::load_from_memory(include_bytes!("../assets/header-logo.png"))
+            .unwrap()
+            .into_rgba8();
+        let icon_bytes = include_bytes!("../assets/icon.png");
+        let icon = image::load_from_memory(icon_bytes).unwrap().into_rgba8();
+        assert_eq!(header.dimensions(), (634, 443));
+        assert_eq!(icon.dimensions(), (256, 256));
+        for image in [&header, &icon] {
+            assert_eq!(image.get_pixel(0, 0).0[3], 0);
+            let opaque: Vec<_> = image
+                .enumerate_pixels()
+                .filter(|(_, _, pixel)| pixel.0[3] > 128)
+                .map(|(x, y, _)| (x, y))
+                .collect();
+            let left = opaque.iter().map(|(x, _)| *x).min().unwrap();
+            let right = opaque.iter().map(|(x, _)| *x).max().unwrap();
+            let top = opaque.iter().map(|(_, y)| *y).min().unwrap();
+            let bottom = opaque.iter().map(|(_, y)| *y).max().unwrap();
+            assert!(left > 0 && right < image.width() - 1);
+            assert!(top > 0 && bottom < image.height() - 1);
+            assert!((left + right).abs_diff(image.width() - 1) <= 1);
+            assert!((top + bottom).abs_diff(image.height() - 1) <= 1);
+            let aspect = (right - left + 1) as f32 / (bottom - top + 1) as f32;
+            assert!((aspect - 634.0 / 443.0).abs() < 0.02);
+        }
+        let runtime_icon = eframe::icon_data::from_png_bytes(icon_bytes).unwrap();
+        assert_eq!((runtime_icon.width, runtime_icon.height), (256, 256));
+        assert_eq!(runtime_icon.rgba, icon.as_raw().as_slice());
+
+        let ico = include_bytes!("../assets/icon.ico");
+        let u16_at = |offset| u16::from_le_bytes(ico[offset..offset + 2].try_into().unwrap());
+        let u32_at =
+            |offset| u32::from_le_bytes(ico[offset..offset + 4].try_into().unwrap()) as usize;
+        assert_eq!(u16_at(0), 0);
+        assert_eq!(u16_at(2), 1);
+        assert_eq!(u16_at(4), 7);
+        for (index, size) in [16, 24, 32, 48, 64, 128, 256].into_iter().enumerate() {
+            let entry = 6 + index * 16;
+            let dimension = |byte: u8| if byte == 0 { 256 } else { u32::from(byte) };
+            assert_eq!(dimension(ico[entry]), size);
+            assert_eq!(dimension(ico[entry + 1]), size);
+            let offset = u32_at(entry + 12);
+            let frame = image::load_from_memory(&ico[offset..offset + u32_at(entry + 8)])
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(frame.dimensions(), (size, size));
+            assert_eq!(frame.get_pixel(0, 0).0[3], 0);
+            if size == 256 {
+                assert_eq!(frame, icon);
+            }
+        }
+    }
+
+    #[test]
+    fn header_logo_survives_image_retention_and_logout_reset() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = FeedlessApp::default();
+        assert!(app.header_logo.is_none());
+        let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let id = app.header_logo.as_ref().unwrap().id();
+        app.retain_images();
+        let (tx, rx) = mpsc::channel();
+        app.event_rx = Some(rx);
+        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        app.poll_events(&ctx);
+        for _ in 0..2 {
+            let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+            assert_eq!(app.header_logo.as_ref().unwrap().id(), id);
+            assert!(output
+                .textures_delta
+                .set
+                .iter()
+                .all(|(texture, _)| *texture != id));
+            assert!(!output.textures_delta.free.contains(&id));
+            header_logo_shape(&output, &app);
+        }
+    }
+
+    #[test]
     fn shared_header_has_only_brand_and_avatar_with_equal_side_insets() {
         for screen in [Screen::Login, Screen::Feed] {
-            for settings_open in [false, true] {
-                for width in [300.0, 760.0, 1100.0] {
+            for (settings_open, with_photo) in [false, true]
+                .into_iter()
+                .flat_map(|settings| [false, true].map(|photo| (settings, photo)))
+            {
+                for (viewport_width, scale) in [300.0, 760.0, 1100.0]
+                    .into_iter()
+                    .flat_map(|width| [1.0, 1.5, 2.0].map(|scale| (width, scale)))
+                {
                     let ctx = egui::Context::default();
                     apply_theme(&ctx);
+                    ctx.set_zoom_factor(scale);
+                    let _ = ctx.run(header_input(viewport_width, vec![]), |_| {});
+                    let width = viewport_width / scale;
                     let mut app = FeedlessApp {
                         screen,
                         settings_open,
@@ -3774,50 +3921,111 @@ mod tests {
                         },
                         ..Default::default()
                     };
-                    let output = ctx.run(header_input(width, vec![]), |ctx| {
-                        app.header(ctx);
-                        assert_near(ctx.available_rect().top(), HEADER_HEIGHT);
-                        assert_near(ctx.available_rect().bottom(), 760.0);
-                    });
-                    let brand = header_text(&output, "Feedless");
-                    let title_format = &brand.galley.job.sections[0].format;
-                    assert_eq!(title_format.color, Color32::WHITE);
-                    assert_eq!(title_format.font_id.size, 24.0);
-                    assert_eq!(
-                        title_format.font_id.family,
-                        egui::FontFamily::Name("Signika".into())
-                    );
-                    assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
-                    let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
-                        egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(circle),
-                        _ => None,
-                    });
-                    if screen == Screen::Login {
-                        assert!(avatar.is_none());
-                        continue;
+                    if with_photo {
+                        let url = "https://example.com/avatar.png";
+                        app.profile.photo_url = Some(url.into());
+                        app.images.insert_texture(
+                            url,
+                            ctx.load_texture(
+                                "profile",
+                                egui::ColorImage::new([42, 42], Color32::WHITE),
+                                egui::TextureOptions::LINEAR,
+                            ),
+                        );
                     }
-                    let avatar = avatar.unwrap();
-                    assert!(avatar.center.x + avatar.radius <= width);
-                    assert!(avatar.center.y - avatar.radius >= 0.0);
-                    assert!(avatar.center.y + avatar.radius <= HEADER_HEIGHT);
-                    assert_near(brand.pos.x, width - avatar.center.x - avatar.radius);
-                    assert_near(avatar.center.y, HEADER_HEIGHT / 2.0);
-                    assert!(brand.pos.x + brand.galley.size().x < avatar.center.x - avatar.radius);
-                    assert!(!output.shapes.iter().any(|shape| matches!(
-                        &shape.shape,
-                        egui::Shape::Text(text)
-                            if text.galley.job.text != "Feedless"
-                                && text.galley.job.text != initials(&app.profile.name)
-                    )));
-                    assert!(!output.shapes.iter().any(|shape| matches!(
-                        &shape.shape,
-                        egui::Shape::Rect(rect)
-                            if rect.fill == Color32::from_gray(30)
-                                || rect.fill == Color32::from_gray(42)
-                    )));
+                    for _ in 0..2 {
+                        let output = ctx.run(header_input(width, vec![]), |ctx| {
+                            app.header(ctx);
+                            assert_near(ctx.available_rect().top(), HEADER_HEIGHT);
+                            assert_near(ctx.available_rect().bottom(), 760.0);
+                        });
+                        let brand = header_text(&output, "Feedless");
+                        let (logo, clip) = header_logo_shape(&output, &app);
+                        let logo_rect = logo.calc_bounds();
+                        let rendered_title =
+                            brand.galley.mesh_bounds.translate(brand.pos.to_vec2());
+                        assert_near(logo_rect.height(), rendered_title.height());
+                        assert!(
+                            app.header_logo.as_ref().unwrap().size()[1] as f32
+                                >= rendered_title.height() * 3.0
+                        );
+                        assert_near(logo_rect.width() / logo_rect.height(), 634.0 / 443.0);
+                        assert_near(logo_rect.center().y, rendered_title.center().y);
+                        assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
+                        assert_near(rendered_title.left() - logo_rect.right(), 10.0);
+                        assert!(clip.contains_rect(logo_rect));
+                        assert!(logo.vertices.iter().all(|vertex| {
+                            (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
+                        }));
+                        assert_eq!(logo.vertices[0].uv, egui::pos2(0.0, 0.0));
+                        assert_eq!(logo.vertices[3].uv, egui::pos2(1.0, 1.0));
+                        let title_format = &brand.galley.job.sections[0].format;
+                        assert_eq!(title_format.color, Color32::WHITE);
+                        assert_eq!(title_format.font_id.size, 24.0);
+                        assert_eq!(
+                            title_format.font_id.family,
+                            egui::FontFamily::Name("Signika".into())
+                        );
+                        assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
+                        let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(
+                                egui::Rect::from_center_size(circle.center, Vec2::splat(42.0)),
+                            ),
+                            egui::Shape::Rect(rect) if rect.rect.size() == Vec2::splat(42.0) => {
+                                Some(rect.rect)
+                            }
+                            _ => None,
+                        });
+                        if screen == Screen::Login {
+                            assert!(avatar.is_none());
+                            continue;
+                        }
+                        let avatar = avatar.unwrap();
+                        assert_eq!(avatar.size(), Vec2::splat(42.0));
+                        assert!(avatar.right() <= width);
+                        assert!(avatar.top() >= 0.0);
+                        assert!(avatar.bottom() <= HEADER_HEIGHT);
+                        assert_near(logo_rect.left(), width - avatar.right());
+                        assert_near(avatar.center().y, HEADER_HEIGHT / 2.0);
+                        let avatar_left = avatar.left();
+                        assert!(clip.right() <= avatar_left - 10.0 + 0.001);
+                        if width >= 300.0 {
+                            assert!(rendered_title.right() < avatar_left);
+                            assert!(clip.contains_rect(rendered_title));
+                        }
+                        assert!(!output.shapes.iter().any(|shape| matches!(
+                            &shape.shape,
+                            egui::Shape::Text(text)
+                                if text.galley.job.text != "Feedless"
+                                    && text.galley.job.text != initials(&app.profile.name)
+                        )));
+                        assert!(!output.shapes.iter().any(|shape| matches!(
+                            &shape.shape,
+                            egui::Shape::Rect(rect)
+                                if rect.fill == Color32::from_gray(30)
+                                    || rect.fill == Color32::from_gray(42)
+                        )));
+                    }
                 }
             }
         }
+    }
+
+    fn header_logo_shape<'a>(
+        output: &'a egui::FullOutput,
+        app: &FeedlessApp,
+    ) -> (&'a egui::epaint::Mesh, egui::Rect) {
+        let texture_id = app.header_logo.as_ref().expect("header logo loaded").id();
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => {
+                    Some((mesh, shape.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("header logo painted")
     }
 
     fn header_input(width: f32, events: Vec<egui::Event>) -> egui::RawInput {
@@ -3887,10 +4095,9 @@ mod tests {
                         _ => None,
                     })
                     .expect("profile avatar");
-                assert_near(
-                    header_text(&output, "Feedless").pos.x,
-                    width - avatar.right(),
-                );
+                let (logo, clip) = header_logo_shape(&output, &app);
+                assert_near(logo.calc_bounds().left(), width - avatar.right());
+                assert!(clip.right() <= avatar.left() - 10.0 + 0.001);
                 let center = avatar.center();
                 assert!(center.x > width / 2.0 && center.y < HEADER_HEIGHT);
                 let hovered = ctx.run(
@@ -4070,11 +4277,31 @@ mod tests {
                 assert!(!app.settings_open);
                 let logout = header_text(&output, "Log out");
                 let logout_center = logout.pos + logout.galley.size() / 2.0;
-                assert!(output.shapes.iter().any(|shape| matches!(
-                    &shape.shape,
-                    egui::Shape::LineSegment { points, .. }
-                        if points[0].y > settings_center.y && points[0].y < logout_center.y
-                )));
+                let settings_row = item_rect(&output, settings_center).rect;
+                let logout_row = item_rect(&output, logout_center).rect;
+                assert_near(settings_row.height(), 32.0);
+                assert_near(logout_row.height(), 32.0);
+                let separator_y = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::LineSegment { points, .. }
+                            if points[0].y > settings_row.bottom()
+                                && points[0].y < logout_row.top()
+                                && points[0].y == points[1].y =>
+                        {
+                            Some(points[0].y)
+                        }
+                        _ => None,
+                    })
+                    .expect("separator between menu rows");
+                let above = separator_y - settings_row.bottom();
+                let below = logout_row.top() - separator_y;
+                let tolerance = 1.0 / ctx.pixels_per_point() + 0.001;
+                assert!((above - 3.0).abs() <= tolerance, "gap above: {above}");
+                assert!((below - 3.0).abs() <= tolerance, "gap below: {below}");
+                assert!((above - below).abs() <= tolerance);
+                assert_eq!(ctx.style().spacing.item_spacing.y, 10.0);
                 let hovered = ctx.run(
                     header_input(width, vec![egui::Event::PointerMoved(logout_center)]),
                     |ctx| app.header(ctx),

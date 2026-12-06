@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "A focused YouTube feed for selected subscribed channels"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 eframe = { version = "0.29", default-features = false, features = ["glow", "x11", "wayland"] }
 egui = "0.29"
