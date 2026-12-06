@@ -311,9 +311,9 @@ impl FeedlessApp {
                         egui::FontId::proportional(12.0),
                         ui.visuals().weak_text_color(),
                     );
-                    let version_width = version.mesh_bounds.width() + ui.spacing().item_spacing.x;
                     let logo_size = Vec2::new(27.0 * logo.aspect_ratio(), 27.0);
                     let gap = 4.0;
+                    let version_width = version.mesh_bounds.width() + gap;
                     let reserved = if self.screen == Screen::Feed {
                         42.0 + ui.spacing().item_spacing.x
                     } else {
@@ -351,8 +351,7 @@ impl FeedlessApp {
                     painter.galley(title_pos, title, ui.visuals().text_color());
                     painter.galley(
                         egui::pos2(
-                            title_bounds.right() + ui.spacing().item_spacing.x
-                                - version.mesh_bounds.left(),
+                            title_bounds.right() + gap - version.mesh_bounds.left(),
                             title_bounds.bottom() - version.mesh_bounds.bottom(),
                         ),
                         version,
@@ -3517,10 +3516,7 @@ mod tests {
                         assert_near(logo_rect.center().y, rendered_title.center().y);
                         assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
                         assert_near(rendered_title.left() - logo_rect.right(), 4.0);
-                        assert_near(
-                            rendered_version.left() - rendered_title.right(),
-                            ctx.style().spacing.item_spacing.x,
-                        );
+                        assert_near(rendered_version.left() - rendered_title.right(), 4.0);
                         assert_near(rendered_version.bottom(), rendered_title.bottom());
                         assert!(clip.contains_rect(logo_rect));
                         if width >= 300.0 {

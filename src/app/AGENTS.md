@@ -21,7 +21,7 @@
 - use a darker settings backdrop and theme-aware darker, borderless channel fills without altering global button contrast; underline the channel title for keyboard focus. align Theme to the left and match channel headings to its 18 pt size, retaining smaller click tips. keep Theme heading/swatches in the left half, wrapping up to five per row; reserve the right half empty.
 - consume shared theme visuals for popup surfaces and control states; profile menu rows stay transparent at rest and borderless in all states.
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
-- render the package version to the right of the Feedless title in 12 pt proportional weak text, with their visible bottom edges aligned; keep the logo at 27 pt high with proportional width and preserve header height and profile reachability through clipping.
+- render the package version to the right of the Feedless title in 12 pt proportional weak text, with a small gap and their visible bottom edges aligned; keep the logo at 27 pt high with proportional width and preserve header height and profile reachability through clipping.
 - keep profile menu item-to-divider gaps at roughly 6 pt on each side.
 - center the feed at up to 80% of the current monitor width in egui points, including the scrollbar gutter; use full available width below the cap or without monitor size, and preserve the full viewport height.
 - reserve a solid, always-visible right scrollbar gutter in the feed; calculate cards from the remaining width and restore local scroll style and item spacing.
