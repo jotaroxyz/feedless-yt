@@ -869,20 +869,17 @@ impl FeedlessApp {
                         egui::FontId::new(24.0, egui::FontFamily::Name("Signika".into())),
                         ui.visuals().text_color(),
                     );
-                    let logo_size = Vec2::new(
-                        title.mesh_bounds.height() * logo.aspect_ratio(),
-                        title.mesh_bounds.height(),
-                    );
-                    let gap = ui.spacing().item_spacing.x;
+                    let logo_size = Vec2::new(36.0 * logo.aspect_ratio(), 36.0);
+                    let gap = 4.0;
                     let reserved = if self.screen == Screen::Feed {
-                        42.0 + gap
+                        42.0 + ui.spacing().item_spacing.x
                     } else {
                         0.0
                     };
                     let width = (logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
                     let (brand, response) = ui.allocate_exact_size(
-                        Vec2::new(width, title.size().y),
+                        Vec2::new(width, title.size().y.max(logo_size.y)),
                         egui::Sense::hover(),
                     );
                     response.widget_info(|| {
@@ -1493,6 +1490,7 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
 
 fn profile_menu_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
+        ui.spacing_mut().button_padding.x = 12.0;
         let log_out = label == "Log out";
         let color = if log_out {
             ui.visuals().error_fg_color
@@ -1796,6 +1794,7 @@ fn video_card(
 ) -> bool {
     let image_height = width * 9.0 / 16.0;
     let (_, rect) = ui.allocate_space(Vec2::new(width, video_card_height(width)));
+    let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
     let response = ui.interact(
         rect,
         ui.make_persistent_id(("video", &video.video_id)),
@@ -1810,9 +1809,12 @@ fn video_card(
     });
     #[cfg(test)]
     tests::record_card(video, &response, ui.clip_rect());
+    let thumbnail_hovered = response.hovered() && ui.rect_contains_pointer(image_rect);
+    if thumbnail_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let texture = video_thumbnail_url(video).and_then(|url| images.get(ui.ctx(), &url));
-        let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
         ui.painter()
             .rect_filled(image_rect, 8.0, ui.visuals().faint_bg_color);
         if let Some(texture) = texture {
@@ -1831,7 +1833,7 @@ fn video_card(
                 ui.visuals().hyperlink_color,
             );
         }
-        if response.hovered() || response.has_focus() {
+        if thumbnail_hovered || response.has_focus() {
             ui.painter().rect_stroke(
                 image_rect,
                 8.0,
@@ -1920,9 +1922,7 @@ fn video_card(
             painter.galley(metadata_pos, details, color);
         }
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    response.clicked()
 }
 
 fn parse_client(input: &str) -> Result<OAuthClient> {
@@ -3969,6 +3969,129 @@ mod tests {
     }
 
     #[test]
+    fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut images = images::ImageCache::default();
+        let video = synthetic_video("example");
+        let mut frame = |events, enabled: bool, clipped: bool| {
+            let mut activated = false;
+            let output = ctx.run(header_input(760.0, events), |ctx| {
+                FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if !enabled {
+                        ui.disable();
+                    }
+                    if clipped {
+                        let mut clip = ui.clip_rect();
+                        clip.min.x = ui.next_widget_position().x + 130.0;
+                        ui.set_clip_rect(clip);
+                    }
+                    activated = video_card(ui, &video, None, &mut images, 260.0);
+                });
+            });
+            let card = FEED_FRAME
+                .with_borrow_mut(Option::take)
+                .unwrap()
+                .cards
+                .remove(0);
+            (output, card, activated)
+        };
+        let (output, card, _) = frame(vec![], true, false);
+        let thumbnail =
+            egui::Rect::from_min_size(card.rect.min, Vec2::new(260.0, 260.0 * 9.0 / 16.0));
+        let outlined = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.rect == thumbnail && rect.stroke.width == 2.0
+                )
+            })
+        };
+        let text_center = |label| {
+            let text = header_text(&output, label);
+            text.pos + text.galley.size() / 2.0
+        };
+        let title = text_center(&video.title);
+        for (point, expected) in [
+            (thumbnail.center(), true),
+            (thumbnail.left_bottom() + Vec2::new(18.0, 26.0), false), // creator avatar
+            (title, false),
+            (text_center(&video.channel_title), false), // metadata
+            (thumbnail.center_bottom() + Vec2::new(0.0, 4.0), false),
+            (thumbnail.left_center() - Vec2::new(1.0, 0.0), false),
+            (thumbnail.right_center() + Vec2::new(1.0, 0.0), false),
+            (thumbnail.center_top() - Vec2::new(0.0, 1.0), false),
+            (thumbnail.center_bottom() + Vec2::new(0.0, 1.0), false),
+        ] {
+            let (output, _, activated) = frame(vec![egui::Event::PointerMoved(point)], true, false);
+            assert_eq!(
+                output.platform_output.cursor_icon,
+                if expected {
+                    egui::CursorIcon::PointingHand
+                } else {
+                    egui::CursorIcon::Default
+                },
+                "pointer at {point:?}"
+            );
+            assert_eq!(outlined(&output), expected, "pointer at {point:?}");
+            assert!(!activated);
+        }
+        for (enabled, clipped) in [(false, false), (true, true)] {
+            let point = thumbnail.left_center() + Vec2::new(20.0, 0.0);
+            // settle the changed clip/enabled state before testing hover.
+            let _ = frame(vec![], enabled, clipped);
+            let (output, _, activated) =
+                frame(vec![egui::Event::PointerMoved(point)], enabled, clipped);
+            assert_eq!(
+                output.platform_output.cursor_icon,
+                egui::CursorIcon::Default
+            );
+            assert!(!outlined(&output));
+            assert!(!activated);
+        }
+        let _ = frame(vec![], true, false);
+        for pressed in [true, false] {
+            let (_, clicked_card, activated) = frame(
+                vec![
+                    egui::Event::PointerMoved(title),
+                    egui::Event::PointerButton {
+                        pos: title,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                true,
+                false,
+            );
+            assert_eq!(clicked_card.id, card.id);
+            assert_eq!(clicked_card.rect, card.rect);
+            assert_eq!(clicked_card.video_id, video.video_id);
+            assert_eq!(activated, !pressed);
+        }
+        ctx.memory_mut(|memory| memory.request_focus(card.id));
+        let (output, _, _) = frame(vec![egui::Event::PointerGone], true, false);
+        assert!(outlined(&output));
+        assert_eq!(
+            output.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        let (_, _, activated) = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            true,
+            false,
+        );
+        assert!(activated);
+    }
+
+    #[test]
     fn card_shapes_place_creator_details_below_thumbnail_and_duration_inside_it() {
         for (label, rows) in [("short".to_owned(), 1), ("a long title ".repeat(30), 2)] {
             let ctx = egui::Context::default();
@@ -4509,7 +4632,7 @@ mod tests {
                         let logo_rect = logo.calc_bounds();
                         let rendered_title =
                             brand.galley.mesh_bounds.translate(brand.pos.to_vec2());
-                        assert_near(logo_rect.height(), rendered_title.height());
+                        assert_near(logo_rect.height(), 36.0);
                         assert!(
                             app.header_logo.as_ref().unwrap().size()[1] as f32
                                 >= rendered_title.height() * 3.0
@@ -4517,7 +4640,7 @@ mod tests {
                         assert_near(logo_rect.width() / logo_rect.height(), 634.0 / 443.0);
                         assert_near(logo_rect.center().y, rendered_title.center().y);
                         assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
-                        assert_near(rendered_title.left() - logo_rect.right(), 10.0);
+                        assert_near(rendered_title.left() - logo_rect.right(), 4.0);
                         assert!(clip.contains_rect(logo_rect));
                         assert!(logo.vertices.iter().all(|vertex| {
                             (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
@@ -4754,6 +4877,9 @@ mod tests {
                     assert!(popup.contains_rect(row));
                     let margin = egui::Frame::popup(&ctx.style()).total_margin().sum().x;
                     assert_near(row.width(), popup.width() - margin);
+                    assert_near(row.height(), 32.0);
+                    assert_near(bounds.left() - row.left(), 12.0);
+                    assert!(row.right() - bounds.right() >= 12.0 - 0.1);
                     assert_eq!(text.galley.job.sections[0].leading_space, 24.0);
                     let color = text.galley.job.sections[0].format.color;
                     if label == "Settings" {
