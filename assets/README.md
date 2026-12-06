@@ -1,10 +1,10 @@
 # logo assets
 
-sources, unchanged: [`../logo.svg`](../logo.svg) for `header-logo.png` in light
-themes and the icons; [`../logo_white.svg`](../logo_white.svg) for
-`header-logo-dark.png` in dark themes. both header images keep the 634:443 canvas;
-`icon.png` fits the original logo inside a transparent 256×256 square. `icon.ico`
-contains 16, 24, 32, 48, 64, 128 and 256 px frames.
+sources: [`../logo_dark.svg`](../logo_dark.svg) for `header-logo.png` in light
+themes; [`../logo_light.svg`](../logo_light.svg) for `header-logo-dark.png` in dark
+themes; [`../logo.svg`](../logo.svg) for the window and taskbar icons. both header
+images keep the 634:443 canvas; `icon.png` fits the hybrid logo inside a transparent
+256×256 square. `icon.ico` contains 16, 24, 32, 48, 64, 128 and 256 px frames.
 
 normal builds use the checked-in assets; no image converters are needed.
 `icon.rc` adds only icons, leaving the toolchain's Windows manifest intact.
@@ -20,8 +20,8 @@ python -m pip install Pillow==12.3.0
 node <<'JS'
 const sharp = require('../feedless-asset-tools/node_modules/sharp');
 (async () => {
-  await sharp('logo.svg').resize(634, 443).png().toFile('assets/header-logo.png');
-  await sharp('logo_white.svg').resize(634, 443).png().toFile('assets/header-logo-dark.png');
+  await sharp('logo_dark.svg').resize(634, 443).png().toFile('assets/header-logo.png');
+  await sharp('logo_light.svg').resize(634, 443).png().toFile('assets/header-logo-dark.png');
   await sharp('logo.svg').resize(256, 256, {
     fit: 'contain', background: '#00000000'
   }).png().toFile('assets/icon.png');
