@@ -20,7 +20,7 @@
 - login uses browser authorization, loopback callback, PKCE, state validation, and bounded callback handling; save credentials before reporting login success.
 - validate channel/video IDs at request and player boundaries. retain bounded RSS HTTP handling and HTTPS-only image redirects, bounded download, and bounded decode.
 - keep one memory-only `ImageCache` per egui context; reject stale results by request identity and retain image fallbacks.
-- theme changes remain independent of feed, selection, and error state; bundled fonts retain egui fallbacks.
+- theme changes remain independent of feed, selection, and error state; bundled fonts retain egui fallbacks. `theme::configure_ui` sets the shared hover duration to 180 ms; modal visibility keeps its separate fixed duration.
 - settings selections are live: row moves save immediately and invalidate the feed; there is no opening snapshot or apply step. closing settings persists and requests a feed refresh once; active login or subscription work retains that demand for the latest selection, including after failure.
 - each closed-to-open settings transition closes playback/profile and starts a subscription import, or login without a session, when OAuth configuration exists. preserve active login/import receivers; logout blocks opening. cached settings remain usable without OAuth configuration. keep cached videos until a row edit or catalog pruning; retain interrupted feed demand and row-edit demand through import completion or failure.
 - the UI updates `settings_visibility` through `settings_animation(ctx)` before shortcuts/header and when rendering the popup directly. `settings_visible()` includes the closing animation; modal input blocking and F5 use that visibility.

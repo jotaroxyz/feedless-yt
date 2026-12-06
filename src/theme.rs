@@ -83,7 +83,10 @@ pub(crate) fn configure_ui(ctx: &egui::Context) {
         .insert(egui::FontFamily::Name("Signika".into()), header);
     ctx.set_fonts(fonts);
 
-    ctx.all_styles_mut(|style| style.spacing.item_spacing = Vec2::new(10.0, 10.0));
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+        style.animation_time = 0.18;
+    });
 }
 
 pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
@@ -179,6 +182,7 @@ mod tests {
             dark += usize::from(palette.dark);
             super::apply_theme(&ctx, theme);
             let visuals = &ctx.style().visuals;
+            assert_eq!(ctx.style().animation_time, 0.18);
             assert_eq!(visuals.dark_mode, palette.dark);
             assert_eq!(visuals.panel_fill, palette.background);
             assert_eq!(visuals.selection.bg_fill, palette.accent);

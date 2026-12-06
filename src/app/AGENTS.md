@@ -13,6 +13,8 @@
 - keep the feed visible but disabled and header/F5 blocked through the settings opening and closing fade. fade the backdrop, window/shadow, and content together over roughly 200 ms without movement, disabled-color tint, or native overlapping fades; disable popup controls while closing.
 - settings lists scroll independently inside an outer overflow area; preserve centered viewport-bounded geometry through resize/zoom and keyboard/focus reachability.
 - preserve accessible labels, selected/focus states, and explicit `ProfileMenuAction` identities.
+- interpolate hover paint on every interactive surface with shared easing on enter and leave, including continuous reversal. keep activation, press, keyboard focus, and selection immediate; preserve layout, stable identities, thumbnail-only hover cursor, and full-card activation. allocate hover animation state only for enabled, visible controls and constructed feed rows.
+- retain native button responses and scrollbars. scope scrollbar color/opacity interpolation to each area and restore the original style for its content and parent, including nested areas; preserve native floating-bar width animation.
 - channel moves save immediately; the right-aligned X closes settings through the parent once. keep the centered Settings title; no back, apply, or manual subscription refresh controls.
 - draw the Close settings X with lines in a 32 pt keyboard/focus target; idle fill/border are transparent, hover has a lighter fill and subtle rounded border.
 - use a darker settings backdrop and theme-aware darker channel fills without altering global button contrast. keep Theme heading/swatches in the left half, wrapping up to five per row; reserve the right half empty.

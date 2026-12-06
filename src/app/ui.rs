@@ -12,6 +12,131 @@ use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 const CARD_GAP: f32 = 18.0;
 
+fn hover_amount(ui: &egui::Ui, id: egui::Id, hovered: bool) -> f32 {
+    if !ui.is_enabled() {
+        return 0.0;
+    }
+    let progress =
+        ui.ctx()
+            .animate_bool_with_time(id.with("hover"), hovered, ui.style().animation_time);
+    egui::emath::easing::quadratic_in_out(progress)
+}
+
+fn mix_stroke(from: Stroke, to: Stroke, amount: f32) -> Stroke {
+    Stroke::new(
+        egui::lerp(from.width..=to.width, amount),
+        from.color.lerp_to_gamma(to.color, amount),
+    )
+}
+
+fn mix_hover(widgets: &egui::style::Widgets, amount: f32) -> egui::style::WidgetVisuals {
+    let from = widgets.inactive;
+    let to = widgets.hovered;
+    egui::style::WidgetVisuals {
+        bg_fill: from.bg_fill.lerp_to_gamma(to.bg_fill, amount),
+        weak_bg_fill: from.weak_bg_fill.lerp_to_gamma(to.weak_bg_fill, amount),
+        bg_stroke: mix_stroke(from.bg_stroke, to.bg_stroke, amount),
+        fg_stroke: mix_stroke(from.fg_stroke, to.fg_stroke, amount),
+        rounding: from.rounding * (1.0 - amount) + to.rounding * amount,
+        expansion: egui::lerp(from.expansion..=to.expansion, amount),
+    }
+}
+
+fn hover_visuals(ui: &egui::Ui, response: &egui::Response) -> egui::style::WidgetVisuals {
+    let amount = hover_amount(ui, response.id, response.hovered());
+    if !ui.is_enabled()
+        || response.has_focus()
+        || response.is_pointer_button_down_on()
+        || response.clicked()
+    {
+        *ui.style().interact(response)
+    } else {
+        mix_hover(&ui.visuals().widgets, amount)
+    }
+}
+
+fn animated_button(ui: &mut egui::Ui, button: egui::Button<'_>) -> egui::Response {
+    let widgets = ui.visuals().widgets.clone();
+    // interaction is resolved before the pass from the previous widget rectangle.
+    let previous = ui.ctx().read_response(ui.next_auto_id());
+    if let Some(response) = &previous {
+        if ui.is_rect_visible(response.rect) && ui.is_enabled() && response.enabled() {
+            let visuals = hover_visuals(ui, response);
+            let style = &mut ui.visuals_mut().widgets;
+            style.inactive = visuals;
+            style.hovered = visuals;
+        }
+    }
+    let response = ui.add(button);
+    if previous.is_none() && ui.is_rect_visible(response.rect) {
+        hover_amount(ui, response.id, false);
+    }
+    ui.visuals_mut().widgets = widgets;
+    response
+}
+
+fn with_scroll_hover<R>(
+    ui: &mut egui::Ui,
+    salt: egui::Id,
+    show: impl FnOnce(&mut egui::Ui, &std::sync::Arc<egui::Style>) -> R,
+) -> R {
+    let style = ui.style().clone();
+    let id = ui.make_persistent_id(salt).with(1);
+    let previous = ui.ctx().read_response(id);
+    if let Some(response) = &previous {
+        if ui.is_rect_visible(response.rect) && ui.is_enabled() && response.enabled() {
+            let amount = hover_amount(ui, id, response.hovered());
+            let visuals = mix_hover(&style.visuals.widgets, amount);
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive = visuals;
+            widgets.hovered = visuals;
+            if style.spacing.scroll.floating {
+                let opacity_amount = if response.is_pointer_button_down_on() || response.dragged() {
+                    1.0
+                } else {
+                    amount
+                };
+                let outer = response
+                    .rect
+                    .with_min_x(ui.available_rect_before_wrap().left());
+                let outer_amount =
+                    hover_amount(ui, id.with("outer"), ui.rect_contains_pointer(outer));
+                let scroll = &mut ui.spacing_mut().scroll;
+                let handle = egui::lerp(
+                    scroll.dormant_handle_opacity..=scroll.active_handle_opacity,
+                    outer_amount,
+                );
+                let handle = egui::lerp(handle..=scroll.interact_handle_opacity, opacity_amount);
+                let background = egui::lerp(
+                    scroll.dormant_background_opacity..=scroll.active_background_opacity,
+                    outer_amount,
+                );
+                let background = egui::lerp(
+                    background..=scroll.interact_background_opacity,
+                    opacity_amount,
+                );
+                scroll.dormant_handle_opacity = handle;
+                scroll.active_handle_opacity = handle;
+                scroll.interact_handle_opacity = handle;
+                scroll.dormant_background_opacity = background;
+                scroll.active_background_opacity = background;
+                scroll.interact_background_opacity = background;
+            }
+        }
+    }
+    let result = show(ui, &style);
+    ui.set_style(style);
+    if previous.is_none() {
+        if let Some(response) = ui.ctx().read_response(id) {
+            if ui.is_rect_visible(response.rect) {
+                hover_amount(ui, id, false);
+                hover_amount(ui, id.with("outer"), false);
+            }
+        }
+    }
+    result
+}
+
 #[derive(Clone, Copy)]
 struct VideoCardMetrics {
     title_size: f32,
@@ -264,12 +389,36 @@ impl FeedlessApp {
                 ui.visuals().selection.stroke.color,
             );
         }
-        if response.has_focus() {
-            ui.painter().circle_stroke(
-                avatar.center(),
-                23.0,
-                Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
-            );
+        if ui.is_rect_visible(avatar) {
+            let amount = hover_amount(ui, response.id, response.hovered());
+            let amount = if response.is_pointer_button_down_on() {
+                1.0
+            } else {
+                amount
+            };
+            if amount > 0.0 {
+                ui.painter().circle_filled(
+                    avatar.center(),
+                    21.0,
+                    ui.visuals().hyperlink_color.gamma_multiply(0.12 * amount),
+                );
+            }
+            if amount > 0.0 || response.has_focus() {
+                ui.painter().circle_stroke(
+                    avatar.center(),
+                    23.0,
+                    Stroke::new(
+                        1.0_f32,
+                        ui.visuals()
+                            .hyperlink_color
+                            .gamma_multiply(if response.has_focus() {
+                                1.0
+                            } else {
+                                0.65 * amount
+                            }),
+                    ),
+                );
+            }
         }
         let popup_id = ui.make_persistent_id("profile_menu");
         if response.clicked() {
@@ -383,33 +532,36 @@ impl FeedlessApp {
         }
         let spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = CARD_GAP;
-        let _scroll = egui::ScrollArea::vertical()
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show_rows(ui, card_height, rows, |ui, range| {
-                // retain the scroll-away inset and full extent without constructing the remaining rows.
-                ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
-                ui.add_space(12.0);
-                #[cfg(test)]
-                tests::record_rows(ui, range.clone(), columns, width);
-                egui::Grid::new("video_grid")
-                    .num_columns(columns)
-                    .start_row(range.start)
-                    .spacing(Vec2::splat(CARD_GAP))
-                    .show(ui, |ui| {
-                        let end = (range.end * columns).min(self.videos.len());
-                        for (index, video) in
-                            self.videos[range.start * columns..end].iter().enumerate()
-                        {
-                            let creator_photo = creator_photo_url(video, &self.subscriptions);
-                            if video_card(ui, video, creator_photo, &mut self.images, width) {
-                                clicked = Some(video.clone());
+        let _scroll = with_scroll_hover(ui, egui::Id::new("scroll_area"), |ui, style| {
+            egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show_rows(ui, card_height, rows, |ui, range| {
+                    ui.set_style(style.clone());
+                    // retain the scroll-away inset and full extent without constructing the remaining rows.
+                    ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
+                    ui.add_space(12.0);
+                    #[cfg(test)]
+                    tests::record_rows(ui, range.clone(), columns, width);
+                    egui::Grid::new("video_grid")
+                        .num_columns(columns)
+                        .start_row(range.start)
+                        .spacing(Vec2::splat(CARD_GAP))
+                        .show(ui, |ui| {
+                            let end = (range.end * columns).min(self.videos.len());
+                            for (index, video) in
+                                self.videos[range.start * columns..end].iter().enumerate()
+                            {
+                                let creator_photo = creator_photo_url(video, &self.subscriptions);
+                                if video_card(ui, video, creator_photo, &mut self.images, width) {
+                                    clicked = Some(video.clone());
+                                }
+                                if (index + 1) % columns == 0 {
+                                    ui.end_row();
+                                }
                             }
-                            if (index + 1) % columns == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-            });
+                        });
+                })
+        });
         ui.spacing_mut().scroll = scroll_style;
         ui.spacing_mut().item_spacing.y = spacing;
         #[cfg(test)]
@@ -528,83 +680,102 @@ impl FeedlessApp {
                 ..Default::default()
             },
             |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("settings_content")
-                    .min_scrolled_height(0.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(error) = &self.error {
-                            alert(ui, error, true);
-                        }
-                        if let Some(error) = &self.preference_error {
-                            alert(ui, error, true);
-                        }
-                        if let Some(notice) = &self.notice {
-                            alert(ui, notice, false);
-                        }
-                        let mut moved = None;
-                        ui.columns(2, |columns| {
-                            for (index, column) in columns.iter_mut().enumerate() {
-                                let selected = index == 0;
-                                column.horizontal_wrapped(|ui| {
-                                    ui.set_min_height(32.0);
-                                    ui.label(
-                                        RichText::new(if selected {
-                                            "Selected channels · click to remove"
-                                        } else {
-                                            "Available channels · click to add"
-                                        })
-                                        .strong(),
+                with_scroll_hover(ui, egui::Id::new("settings_content"), |ui, style| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings_content")
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_style(style.clone());
+                            if let Some(error) = &self.error {
+                                alert(ui, error, true);
+                            }
+                            if let Some(error) = &self.preference_error {
+                                alert(ui, error, true);
+                            }
+                            if let Some(notice) = &self.notice {
+                                alert(ui, notice, false);
+                            }
+                            let mut moved = None;
+                            ui.columns(2, |columns| {
+                                for (index, column) in columns.iter_mut().enumerate() {
+                                    let selected = index == 0;
+                                    column.horizontal_wrapped(|ui| {
+                                        ui.set_min_height(32.0);
+                                        ui.label(
+                                            RichText::new(if selected {
+                                                "Selected channels · click to remove"
+                                            } else {
+                                                "Available channels · click to add"
+                                            })
+                                            .strong(),
+                                        );
+                                    });
+                                    with_scroll_hover(
+                                        column,
+                                        egui::Id::new(("settings_channels", selected)),
+                                        |ui, style| {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt(("settings_channels", selected))
+                                                .max_height(240.0)
+                                                .min_scrolled_height(48.0)
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    ui.set_style(style.clone());
+                                                    for channel in self.subscriptions.iter().filter(
+                                                        |channel| {
+                                                            self.selected_channels
+                                                                .contains(&channel.channel_id)
+                                                                == selected
+                                                        },
+                                                    ) {
+                                                        if settings_channel_row(
+                                                            ui,
+                                                            channel,
+                                                            &mut self.images,
+                                                            selected,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            moved = Some((
+                                                                channel.channel_id.clone(),
+                                                                selected,
+                                                            ));
+                                                        }
+                                                    }
+                                                })
+                                        },
                                     );
-                                });
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("settings_channels", selected))
-                                    .max_height(240.0)
-                                    .min_scrolled_height(48.0)
-                                    .auto_shrink([false, false])
-                                    .show(column, |ui| {
-                                        for channel in self.subscriptions.iter().filter(|channel| {
-                                            self.selected_channels.contains(&channel.channel_id)
-                                                == selected
-                                        }) {
-                                            if settings_channel_row(
+                                }
+                            });
+                            if let Some((channel_id, selected)) = moved {
+                                self.move_settings_channel(channel_id, selected);
+                            }
+                            ui.columns(2, |columns| {
+                                let ui = &mut columns[0];
+                                ui.add_sized(
+                                    [ui.available_width(), 22.0],
+                                    egui::Label::new(RichText::new("Theme").size(18.0).strong())
+                                        .halign(egui::Align::Min),
+                                );
+                                for row in Theme::ALL.chunks(5) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for &theme in row {
+                                            if theme_swatch(
                                                 ui,
-                                                channel,
-                                                &mut self.images,
-                                                selected,
+                                                theme,
+                                                self.preferences.theme == theme,
                                             )
                                             .clicked()
                                             {
-                                                moved =
-                                                    Some((channel.channel_id.clone(), selected));
+                                                self.set_theme(ctx, theme);
                                             }
                                         }
                                     });
-                            }
-                        });
-                        if let Some((channel_id, selected)) = moved {
-                            self.move_settings_channel(channel_id, selected);
-                        }
-                        ui.columns(2, |columns| {
-                            let ui = &mut columns[0];
-                            ui.add_sized(
-                                [ui.available_width(), 22.0],
-                                egui::Label::new(RichText::new("Theme").size(18.0).strong())
-                                    .halign(egui::Align::Min),
-                            );
-                            for row in Theme::ALL.chunks(5) {
-                                ui.horizontal_wrapped(|ui| {
-                                    for &theme in row {
-                                        if theme_swatch(ui, theme, self.preferences.theme == theme)
-                                            .clicked()
-                                        {
-                                            self.set_theme(ctx, theme);
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                    });
+                                }
+                            });
+                        })
+                });
             },
         );
     }
@@ -624,13 +795,25 @@ fn settings_close_button(ui: &mut egui::Ui) -> egui::Response {
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close settings")
     });
-    if response.hovered() || response.is_pointer_button_down_on() {
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let amount = hover_amount(ui, response.id, response.hovered());
+    let amount = if response.is_pointer_button_down_on() {
+        1.0
+    } else {
+        amount
+    };
+    if amount > 0.0 {
         let fill = Color32::from_gray(if ui.visuals().dark_mode { 40 } else { 240 });
         ui.painter().rect(
             rect,
             6.0,
-            fill,
-            Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.15)),
+            fill.gamma_multiply(amount),
+            Stroke::new(
+                1.0_f32,
+                ui.visuals().text_color().gamma_multiply(0.15 * amount),
+            ),
         );
     }
     if response.has_focus() {
@@ -679,7 +862,7 @@ fn settings_channel_row(
         response.scroll_to_me(None);
     }
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&response);
+        let visuals = hover_visuals(ui, &response);
         ui.painter().rect(
             rect,
             6.0,
@@ -752,6 +935,10 @@ fn theme_swatch(ui: &mut egui::Ui, theme: Theme, selected: bool) -> egui::Respon
             &label,
         )
     });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let amount = hover_amount(ui, response.id, response.hovered());
     let center = rect.center();
     ui.painter().circle_filled(center, 16.0, palette.background);
     let half = (0..=24)
@@ -767,13 +954,19 @@ fn theme_swatch(ui: &mut egui::Ui, theme: Theme, selected: bool) -> egui::Respon
         16.0,
         Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
-    if selected || response.hovered() {
+    if selected || amount > 0.0 || response.is_pointer_button_down_on() {
         ui.painter().circle_stroke(
             center,
             19.0,
             Stroke::new(
                 if selected { 2.0_f32 } else { 1.0_f32 },
-                ui.visuals().hyperlink_color,
+                ui.visuals().hyperlink_color.gamma_multiply(
+                    if selected || response.is_pointer_button_down_on() {
+                        1.0
+                    } else {
+                        amount
+                    },
+                ),
             ),
         );
     }
@@ -821,9 +1014,7 @@ fn profile_menu_button(
         if !ui.is_enabled() {
             button = button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
         }
-        let response = ui
-            .add(button)
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let response = animated_button(ui, button).on_hover_cursor(egui::CursorIcon::PointingHand);
         let center = egui::pos2(
             response.rect.left() + ui.spacing().button_padding.x + 8.0,
             response.rect.center().y,
@@ -903,15 +1094,17 @@ fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str) -> bool {
-    let response = ui.add_sized(
-        [220.0, 40.0],
-        egui::Button::new(
-            RichText::new(label)
-                .strong()
-                .color(ui.visuals().selection.stroke.color),
-        )
-        .fill(ui.visuals().selection.bg_fill),
-    );
+    let fill = ui.visuals().selection.bg_fill;
+    let text = RichText::new(label)
+        .strong()
+        .color(ui.visuals().selection.stroke.color);
+    let response = ui.add_sized([220.0, 40.0], |ui: &mut egui::Ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = fill;
+        widgets.hovered.weak_bg_fill = fill.lerp_to_gamma(widgets.hovered.fg_stroke.color, 0.12);
+        widgets.active.weak_bg_fill = fill;
+        animated_button(ui, egui::Button::new(text))
+    });
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -919,7 +1112,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str) -> bool {
 }
 
 fn secondary_button(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.button(label).clicked()
+    animated_button(ui, egui::Button::new(label)).clicked()
 }
 
 fn grid_layout(available: f32) -> (usize, f32) {
@@ -1005,11 +1198,17 @@ fn video_card(
                 ui.visuals().hyperlink_color,
             );
         }
-        if thumbnail_hovered || response.has_focus() {
+        let amount = hover_amount(ui, response.id, thumbnail_hovered);
+        if amount > 0.0 || response.has_focus() {
             ui.painter().rect_stroke(
                 image_rect,
                 8.0,
-                Stroke::new(2.0_f32, ui.visuals().hyperlink_color),
+                Stroke::new(
+                    2.0_f32,
+                    ui.visuals()
+                        .hyperlink_color
+                        .gamma_multiply(if response.has_focus() { 1.0 } else { amount }),
+                ),
             );
         }
         if let Some(duration) = video.duration {
@@ -1334,6 +1533,7 @@ mod tests {
     fn apply_theme(ctx: &egui::Context) {
         configure_ui(ctx);
         crate::theme::apply_theme(ctx, Theme::default());
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
     }
 
     fn scrolling_app(count: usize) -> FeedlessApp {
@@ -1400,6 +1600,278 @@ mod tests {
 
     fn assert_near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 0.1, "{actual} != {expected}");
+    }
+
+    fn hover_frame<R>(
+        ctx: &egui::Context,
+        enabled: bool,
+        events: Vec<egui::Event>,
+        mut content: impl FnMut(&mut egui::Ui) -> R,
+    ) -> (egui::FullOutput, R) {
+        let mut result = None;
+        let mut input = header_input(760.0, events);
+        input.time = Some(ctx.input(|input| input.time) + 1.0 / 60.0);
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if !enabled {
+                    ui.disable();
+                }
+                result = Some(content(ui));
+            });
+        });
+        (output, result.unwrap())
+    }
+
+    #[test]
+    fn custom_hover_paints_enter_leave_reversal_and_immediate_focus_without_moving() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.18);
+        let frame =
+            |enabled, events| hover_frame(&ctx, enabled, events, super::settings_close_button);
+        let (idle, response) = frame(true, vec![]);
+        let fill = |output: &egui::FullOutput| {
+            settings_rect_shapes(output)
+                .into_iter()
+                .find(|shape| shape.rect == response.rect && shape.fill != Color32::TRANSPARENT)
+                .map_or(0, |shape| shape.fill.a())
+        };
+        assert_eq!(fill(&idle), 0);
+        let enter = vec![egui::Event::PointerMoved(response.rect.center())];
+        let mut middle = 0;
+        for _ in 0..4 {
+            let (output, current) = frame(true, enter.clone());
+            assert_eq!((current.id, current.rect), (response.id, response.rect));
+            let alpha = fill(&output);
+            assert!(alpha > middle && alpha < 255);
+            middle = alpha;
+        }
+        let leave_event = vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))];
+        let (leave, _) = frame(true, leave_event.clone());
+        assert!(fill(&leave) > 0 && fill(&leave) < middle);
+        let (reversed, _) = frame(true, enter.clone());
+        assert!((i16::from(fill(&reversed)) - i16::from(middle)).abs() <= 1);
+        for _ in 0..12 {
+            let _ = frame(true, enter.clone());
+        }
+        let (settled, _) = frame(true, vec![]);
+        assert_eq!(fill(&settled), 255);
+        for _ in 0..12 {
+            let _ = frame(true, leave_event.clone());
+        }
+        let (idle, _) = frame(true, vec![]);
+        assert_eq!(fill(&idle), 0);
+        ctx.memory_mut(|memory| memory.request_focus(response.id));
+        let (focused, focused_response) = frame(true, vec![]);
+        assert!(focused_response.has_focus());
+        assert!(settings_rect_shapes(&focused).iter().any(|shape| {
+            shape.rect == response.rect
+                && shape.stroke == Stroke::new(1.0_f32, ctx.style().visuals.hyperlink_color)
+        }));
+        let (disabled, disabled_response) = frame(false, enter);
+        assert!(!disabled_response.hovered());
+        assert_eq!(fill(&disabled), 0);
+        let (clipped, _) = hover_frame(&ctx, true, vec![], |ui| {
+            ui.set_clip_rect(egui::Rect::NOTHING);
+            super::settings_close_button(ui)
+        });
+        assert!(settings_rect_shapes(&clipped)
+            .iter()
+            .all(|shape| shape.rect != response.rect));
+    }
+
+    #[test]
+    fn native_hover_interpolates_paint_and_preserves_immediate_press_focus_and_disabled_state() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.18);
+        let frame = |enabled, events| {
+            hover_frame(&ctx, enabled, events, |ui| {
+                let widgets = ui.visuals().widgets.clone();
+                let response = super::animated_button(ui, egui::Button::new("Native hover"));
+                assert_eq!(ui.visuals().widgets, widgets);
+                response
+            })
+        };
+        let (idle, response) = frame(true, vec![]);
+        let fill = |output: &egui::FullOutput| {
+            settings_rect_shapes(output)
+                .into_iter()
+                .find(|shape| {
+                    shape.rect.contains(response.rect.center()) && shape.rect.height() < 100.0
+                })
+                .expect("native button frame")
+                .fill
+        };
+        let enter = vec![egui::Event::PointerMoved(response.rect.center())];
+        let mut middle = fill(&idle);
+        for _ in 0..4 {
+            let (output, current) = frame(true, enter.clone());
+            assert_eq!((current.id, current.rect), (response.id, response.rect));
+            middle = fill(&output);
+        }
+        let widgets = &ctx.style().visuals.widgets;
+        assert_ne!(middle, widgets.inactive.weak_bg_fill);
+        assert_ne!(middle, widgets.hovered.weak_bg_fill);
+        for _ in 0..12 {
+            let _ = frame(true, enter.clone());
+        }
+        let (settled, _) = frame(true, vec![]);
+        assert_eq!(fill(&settled), widgets.hovered.weak_bg_fill);
+        let leave_event = vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))];
+        let mut leaving = fill(&settled);
+        for _ in 0..3 {
+            leaving = fill(&frame(true, leave_event.clone()).0);
+        }
+        assert_ne!(leaving, fill(&settled));
+        assert_ne!(leaving, fill(&idle));
+        let (pressed, pressed_response) = frame(
+            true,
+            vec![
+                egui::Event::PointerMoved(response.rect.center()),
+                egui::Event::PointerButton {
+                    pos: response.rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(pressed_response.is_pointer_button_down_on());
+        assert_eq!(fill(&pressed), widgets.active.weak_bg_fill);
+        let _ = frame(
+            true,
+            vec![egui::Event::PointerButton {
+                pos: response.rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        ctx.memory_mut(|memory| memory.request_focus(response.id));
+        let (focused, focused_response) = frame(true, vec![egui::Event::PointerGone]);
+        assert!(focused_response.has_focus());
+        assert_eq!(fill(&focused), widgets.active.weak_bg_fill);
+        let (disabled, disabled_response) = frame(false, enter.clone());
+        let (disabled_idle, _) = frame(false, vec![egui::Event::PointerGone]);
+        assert!(!disabled_response.enabled() && !disabled_response.hovered());
+        assert_eq!(fill(&disabled), fill(&disabled_idle));
+    }
+
+    #[test]
+    fn scroll_hover_softens_solid_and_floating_paint_and_restores_nested_content_styles() {
+        for floating in [false, true] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            ctx.style_mut(|style| style.animation_time = 0.18);
+            let frame = |events| {
+                hover_frame(&ctx, true, events, |ui| {
+                    ui.spacing_mut().scroll = if floating {
+                        egui::style::ScrollStyle::floating()
+                    } else {
+                        egui::style::ScrollStyle::solid()
+                    };
+                    let style = ui.style().clone();
+                    let scroll = super::with_scroll_hover(
+                        ui,
+                        egui::Id::new("hover_scroll"),
+                        |ui, original| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("hover_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.set_style(original.clone());
+                                    assert_eq!(ui.style(), &style);
+                                    super::with_scroll_hover(
+                                        ui,
+                                        egui::Id::new("nested"),
+                                        |ui, nested| {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("nested")
+                                                .auto_shrink([false, false])
+                                                .max_width(ui.available_width() - 24.0)
+                                                .max_height(60.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_style(nested.clone());
+                                                    assert_eq!(ui.style(), &style);
+                                                    ui.set_min_height(300.0);
+                                                });
+                                        },
+                                    );
+                                    assert_eq!(ui.style(), &style);
+                                    ui.set_min_height(700.0);
+                                })
+                        },
+                    );
+                    assert_eq!(ui.style(), &style);
+                    let response = ctx.read_response(scroll.id.with(1)).expect("scrollbar");
+                    (response, scroll.inner_rect)
+                })
+            };
+            for _ in 0..16 {
+                let _ = frame(vec![]);
+            }
+            let (idle, (bar, inner)) = frame(vec![]);
+            let handle = |output: &egui::FullOutput, bar: &egui::Response| {
+                *settings_rect_shapes(output)
+                    .into_iter()
+                    .find(|shape| {
+                        (shape.rect.right() - bar.rect.right()).abs() < 0.1
+                            && (shape.rect.top() - bar.rect.top()).abs() < 0.1
+                            && shape.rect.height() < bar.rect.height()
+                    })
+                    .expect("scrollbar handle")
+            };
+            let idle_color = handle(&idle, &bar).fill;
+            let point = egui::pos2(bar.rect.right() - 1.0, bar.rect.top() + 10.0);
+            let enter = vec![egui::Event::PointerMoved(point)];
+            let mut middle = idle_color;
+            for _ in 0..4 {
+                let (output, (bar, current_inner)) = frame(enter.clone());
+                assert_eq!(current_inner, inner);
+                middle = handle(&output, &bar).fill;
+            }
+            for _ in 0..16 {
+                let _ = frame(enter.clone());
+            }
+            let (settled, (bar, current_inner)) = frame(vec![]);
+            let settled_color = handle(&settled, &bar).fill;
+            assert_eq!(current_inner, inner);
+            assert_ne!(middle, idle_color, "floating={floating}");
+            assert_ne!(middle, settled_color, "floating={floating}");
+            let mut leaving = settled_color;
+            for _ in 0..3 {
+                let (output, (bar, _)) =
+                    frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))]);
+                leaving = handle(&output, &bar).fill;
+            }
+            assert_ne!(leaving, settled_color);
+            for _ in 0..16 {
+                let _ = frame(vec![]);
+            }
+            let (idle_again, (bar, _)) = frame(vec![]);
+            assert_eq!(handle(&idle_again, &bar).fill, idle_color);
+            let (pressed, (bar, _)) = frame(vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            assert!(bar.is_pointer_button_down_on());
+            let active = ctx.style().visuals.widgets.active;
+            assert_eq!(
+                handle(&pressed, &bar).fill,
+                if floating {
+                    active.fg_stroke.color
+                } else {
+                    active.bg_fill
+                }
+            );
+        }
     }
 
     fn header_logo_shape<'a>(
@@ -2909,7 +3381,7 @@ mod tests {
                     hovered.platform_output.cursor_icon,
                     egui::CursorIcon::PointingHand
                 );
-                assert!(!hovered.shapes.iter().any(|shape| matches!(
+                assert!(hovered.shapes.iter().any(|shape| matches!(
                     &shape.shape,
                     egui::Shape::Circle(circle) if circle.radius == 23.0
                 )));
