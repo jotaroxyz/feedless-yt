@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Player</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#fff;font-family:system-ui}
+video{display:block;width:100%;height:100%;object-fit:contain}
+audio{display:none}
+#fullscreen{position:absolute;right:12px;top:12px;background:#222c;color:#fff;border:1px solid #888;border-radius:4px;padding:6px 10px;cursor:pointer}
+#fullscreen:focus-visible{outline:2px solid #fff;outline-offset:2px}
+</style>
+</head>
+<body>
+<video id="video" autoplay controls controlslist="nofullscreen nodownload noremoteplayback" disablepictureinpicture disableremoteplayback playsinline preload="auto" aria-label="Video"></video>
+<audio id="audio" preload="auto"></audio>
+<button id="fullscreen" type="button" aria-label="Enter fullscreen" aria-pressed="false">Fullscreen</button>
+<script>
+"use strict";
+
+function pairedTransport(video, audio, send) {
+    let wanted = false;
+    let failed = false;
+    let generation = 0;
+    let starting = false;
+    let internalPauses = 0;
+    let internalPlays = 0;
+    const waiting = new Set();
+    const media = audio ? [video, audio] : [video];
+
+    function pause() {
+        if (!video.paused) {
+            internalPauses++;
+            video.pause();
+        }
+        if (audio) audio.pause();
+    }
+    function fail() {
+        if (failed) return;
+        failed = true;
+        wanted = false;
+        generation++;
+        pause();
+        send("feedless:playback-error");
+    }
+    function ready() {
+        return waiting.size === 0 && media.every(item => !item.seeking && item.readyState >= 3);
+    }
+    function mirror() {
+        if (!audio) return;
+        audio.volume = video.volume;
+        audio.muted = video.muted;
+        audio.playbackRate = video.playbackRate;
+    }
+    function align() {
+        if (audio && audio.readyState >= 1 && Number.isFinite(video.currentTime) &&
+            Math.abs(audio.currentTime - video.currentTime) > 0.08) {
+            audio.currentTime = video.currentTime;
+        }
+    }
+    function reconcile() {
+        if (failed || !wanted || !ready()) {
+            pause();
+            return;
+        }
+        if (starting) return;
+        starting = true;
+        const attempt = generation;
+        const promises = media.map(item => {
+            if (!item.paused) return Promise.resolve();
+            if (item === video) internalPlays++;
+            try {
+                return Promise.resolve(item.play()).then(() => {
+                    if (attempt !== generation || !wanted || failed || !ready()) pause();
+                });
+            } catch (error) {
+                return Promise.reject(error);
+            }
+        });
+        Promise.all(promises).then(() => {
+            if (attempt !== generation || !wanted || failed || !ready()) pause();
+        }, () => {
+            // cancellation during pause, seek, or buffering is expected.
+            if (attempt === generation && wanted && ready()) fail();
+        }).finally(() => {
+            starting = false;
+            if (attempt !== generation && wanted && !failed && ready()) reconcile();
+        }).catch(fail);
+    }
+    video.addEventListener("play", () => {
+        if (internalPlays) internalPlays--;
+        else wanted = true;
+        mirror();
+        reconcile();
+    });
+    video.addEventListener("pause", () => {
+        if (internalPauses) internalPauses--;
+        else {
+            wanted = false;
+            generation++;
+            if (audio) audio.pause();
+        }
+    });
+    video.addEventListener("volumechange", mirror);
+    video.addEventListener("ratechange", mirror);
+    video.addEventListener("seeking", () => {
+        generation++;
+        pause();
+        try { align(); } catch (_) { fail(); }
+    });
+    for (const item of media) {
+        item.addEventListener("waiting", () => {
+            waiting.add(item);
+            generation++;
+            pause();
+        });
+        item.addEventListener("canplay", () => {
+            waiting.delete(item);
+            reconcile();
+        });
+        item.addEventListener("seeking", () => {
+            generation++;
+            pause();
+        });
+        item.addEventListener("seeked", () => {
+            if (item.readyState >= 3) waiting.delete(item);
+            reconcile();
+        });
+        item.addEventListener("error", fail);
+    }
+    video.addEventListener("loadedmetadata", () => {
+        try { align(); } catch (_) { fail(); }
+    });
+    if (audio) {
+        audio.addEventListener("loadedmetadata", () => {
+            try { align(); } catch (_) { fail(); }
+        });
+        audio.addEventListener("ended", () => {
+            if (!video.ended && Math.abs(audio.currentTime - video.currentTime) > 0.5) fail();
+            else { wanted = false; generation++; pause(); }
+        });
+    }
+    video.addEventListener("ended", () => {
+        wanted = false;
+        generation++;
+        pause();
+    });
+    mirror();
+    return {
+        fail,
+        tick() {
+            if (audio && wanted && !failed && !starting && ready() && !video.paused &&
+                Math.abs(audio.currentTime - video.currentTime) > 0.25) {
+                try { align(); } catch (_) { fail(); }
+            }
+        }
+    };
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = { pairedTransport };
+} else {
+    const video = document.getElementById("video");
+    const audio = document.getElementById("audio");
+    const button = document.getElementById("fullscreen");
+    const send = message => window.ipc.postMessage(message);
+    let fullscreen = false;
+    let transport;
+    let reported = false;
+    function fail() {
+        if (transport) transport.fail();
+        else if (!reported) { reported = true; send("feedless:playback-error"); }
+    }
+    function setFullscreen(value) {
+        if (fullscreen === value) return;
+        fullscreen = value;
+        button.setAttribute("aria-pressed", String(value));
+        button.setAttribute("aria-label", value ? "Exit fullscreen" : "Enter fullscreen");
+        button.textContent = value ? "Exit fullscreen" : "Fullscreen";
+        send(value ? "feedless:fullscreen:true" : "feedless:fullscreen:false");
+    }
+    button.addEventListener("click", () => setFullscreen(!fullscreen));
+    window.addEventListener("keydown", event => {
+        if (event.key === "F5") {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (!event.repeat) send("feedless:refresh-feed");
+        } else if (event.key === "Escape") {
+            event.preventDefault();
+            setFullscreen(false);
+        }
+    }, true);
+    window.addEventListener("error", fail);
+    window.addEventListener("unhandledrejection", event => { event.preventDefault(); fail(); });
+    fetch("media.json", { credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000) })
+        .then(response => {
+            if (!response.ok) throw new Error("media unavailable");
+            return response.json();
+        }).then(info => {
+            if (!info || typeof info.audio !== "boolean") throw new Error("invalid media");
+            transport = pairedTransport(video, info.audio ? audio : null, send);
+            video.src = "video";
+            if (info.audio) audio.src = "audio";
+            const timer = setInterval(() => transport.tick(), 500);
+            window.addEventListener("pagehide", () => {
+                clearInterval(timer);
+                video.pause();
+                audio.pause();
+            }, { once: true });
+        }).catch(fail);
+}
+</script>
+</body>
+</html>

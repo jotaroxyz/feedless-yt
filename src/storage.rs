@@ -1,6 +1,7 @@
 use crate::{
     auth::{Credentials, OAuthClient},
     model::LocalState,
+    stream::CookieSource,
     theme::Theme,
 };
 use anyhow::{anyhow, Result};
@@ -14,6 +15,7 @@ use std::{
 #[serde(default)]
 pub(crate) struct Preferences {
     pub(crate) theme: Theme,
+    pub(crate) cookies: CookieSource,
 }
 
 const CREDENTIAL_SERVICE: &str = "feedless-yt";

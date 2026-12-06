@@ -108,9 +108,9 @@ pub(crate) fn format_duration(seconds: u64) -> String {
     }
 }
 
-fn format_view_count(count: u64) -> String {
+pub(crate) fn abbreviated_count(count: u64) -> String {
     if count < 1_000 {
-        return format!("{count} views");
+        return count.to_string();
     }
     let units = [(1_000_u64, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
     for (index, (divisor, suffix)) in units.iter().enumerate() {
@@ -121,12 +121,16 @@ fn format_view_count(count: u64) -> String {
         let whole = tenths / 10;
         let decimal = tenths % 10;
         return if decimal == 0 {
-            format!("{whole}{suffix} views")
+            format!("{whole}{suffix}")
         } else {
-            format!("{whole}.{decimal}{suffix} views")
+            format!("{whole}.{decimal}{suffix}")
         };
     }
     unreachable!()
+}
+
+fn format_view_count(count: u64) -> String {
+    format!("{} views", abbreviated_count(count))
 }
 
 pub(crate) fn creator_photo_url<'a>(
