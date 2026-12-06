@@ -3,7 +3,12 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use quick_xml::{escape::unescape, events::Event, Reader, XmlVersion};
 use reqwest::{blocking::Client, redirect::Policy};
-use std::{io::Read, thread, time::Duration};
+use std::{
+    io::Read,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
 use url::Url;
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -33,13 +38,26 @@ pub(super) fn feed_client() -> Result<Client> {
         .build()?)
 }
 
-pub(super) fn fetch_feed(client: &Client, selected: &[String]) -> FeedResult {
-    let results = selected.chunks(WORKERS).flat_map(|group| {
-        thread::scope(|scope| {
-            let workers: Vec<_> = group
-                .iter()
-                .map(|id| scope.spawn(move || fetch_channel(client, id)))
-                .collect();
+pub(super) fn fetch_feed(
+    client: &Client,
+    selected: &[String],
+    cancelled: &AtomicBool,
+) -> FeedResult {
+    fetch_grouped(selected, cancelled, |id| fetch_channel(client, id))
+}
+
+fn fetch_grouped(
+    selected: &[String],
+    cancelled: &AtomicBool,
+    fetch: impl Fn(&str) -> Result<Vec<Video>> + Sync,
+) -> FeedResult {
+    let mut results = Vec::new();
+    for group in selected.chunks(WORKERS) {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        results.extend(thread::scope(|scope| {
+            let workers: Vec<_> = group.iter().map(|id| scope.spawn(|| fetch(id))).collect();
             workers
                 .into_iter()
                 .map(|worker| {
@@ -48,17 +66,20 @@ pub(super) fn fetch_feed(client: &Client, selected: &[String]) -> FeedResult {
                         .unwrap_or_else(|_| Err(anyhow!("feed worker failed")))
                 })
                 .collect::<Vec<_>>()
-        })
-    });
-    aggregate(results.collect())
+        }));
+    }
+    aggregate(results)
+}
+
+pub(super) fn valid_channel_id(channel_id: &str) -> bool {
+    !channel_id.is_empty()
+        && channel_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn fetch_channel(client: &Client, channel_id: &str) -> Result<Vec<Video>> {
-    if channel_id.is_empty()
-        || !channel_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
+    if !valid_channel_id(channel_id) {
         return Err(anyhow!("invalid channel ID"));
     }
     let mut url = Url::parse("https://www.youtube.com/feeds/videos.xml")?;
@@ -333,6 +354,64 @@ mod tests {
 
     fn entry(id: &str, date: &str, title: &str) -> String {
         format!("<entry><yt:videoId>{id}</yt:videoId><title>{title}</title><published>{date}</published><author><name>Channel</name></author></entry>")
+    }
+
+    #[test]
+    fn grouped_fetch_skips_precancelled_and_stops_after_the_active_group() {
+        use std::sync::{atomic::AtomicUsize, Barrier};
+        let selected: Vec<_> = (0..12).map(|index| index.to_string()).collect();
+        let cancelled = AtomicBool::new(true);
+        let empty = fetch_grouped(&selected, &cancelled, |_| {
+            panic!("precancelled feed must not launch requests")
+        });
+        assert_eq!((empty.successful_channels, empty.failed_channels), (0, 0));
+
+        cancelled.store(false, Ordering::Relaxed);
+        let launches = AtomicUsize::new(0);
+        let barrier = Barrier::new(WORKERS);
+        let result = fetch_grouped(&selected, &cancelled, |_| {
+            launches.fetch_add(1, Ordering::SeqCst);
+            cancelled.store(true, Ordering::Relaxed);
+            barrier.wait();
+            Ok(Vec::new())
+        });
+        assert_eq!(launches.load(Ordering::SeqCst), WORKERS);
+        assert_eq!(result.successful_channels, WORKERS);
+        assert_eq!(result.failed_channels, 0);
+    }
+
+    #[test]
+    fn grouped_fetch_limits_concurrency_and_keeps_partial_results() {
+        use std::sync::{atomic::AtomicUsize, Barrier};
+        let selected: Vec<_> = (0..12).map(|index| index.to_string()).collect();
+        let cancelled = AtomicBool::new(false);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let barrier = Barrier::new(WORKERS);
+        let result = fetch_grouped(&selected, &cancelled, |id| {
+            let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(count, Ordering::SeqCst);
+            barrier.wait();
+            active.fetch_sub(1, Ordering::SeqCst);
+            if id == "0" {
+                Err(anyhow!("offline"))
+            } else {
+                parse_feed(
+                    &format!(
+                        "<feed>{}</feed>",
+                        entry("Abc_-012345", "2024-01-01T00:00:00Z", id)
+                    ),
+                    id,
+                )
+            }
+        });
+        assert_eq!(peak.load(Ordering::SeqCst), WORKERS);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            (result.successful_channels, result.failed_channels),
+            (11, 1)
+        );
+        assert_eq!(result.videos.len(), 1);
     }
 
     #[test]

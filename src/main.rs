@@ -227,7 +227,40 @@ enum Event {
         selected: Vec<String>,
         videos: Vec<VideoMetadata>,
     },
-    LoggedOut(Result<(), String>),
+    LoggedOut(LogoutOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveJob {
+    Login,
+    Subscriptions,
+    Feed,
+    Logout,
+}
+
+#[derive(Debug, Default)]
+struct LogoutOutcome {
+    remote_error: Option<String>,
+    cache_error: Option<String>,
+    credential_error: Option<String>,
+}
+
+impl LogoutOutcome {
+    fn cleanup_pending(&self) -> bool {
+        self.cache_error.is_some() || self.credential_error.is_some()
+    }
+
+    fn message(&self) -> Option<String> {
+        let errors: Vec<_> = [
+            self.remote_error.as_deref(),
+            self.cache_error.as_deref(),
+            self.credential_error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!errors.is_empty()).then(|| errors.join("\n"))
+    }
 }
 
 #[derive(Default)]
@@ -254,7 +287,8 @@ struct FeedlessApp {
     profile_open: bool,
     settings_open: bool,
     settings_selection: HashSet<String>,
-    busy: bool,
+    active_job: Option<ActiveJob>,
+    pending_feed_refresh: bool,
     state_path: Option<PathBuf>,
     preferences: Preferences,
     cleanup_pending: bool,
@@ -381,9 +415,27 @@ impl FeedlessApp {
             && !owner.load(Ordering::Relaxed)
     }
 
+    fn busy(&self) -> bool {
+        self.active_job.is_some()
+    }
+
+    fn reset_account(&mut self) {
+        self.session = None;
+        self.profile_rx = None;
+        self.profile = Profile::default();
+        self.subscriptions.clear();
+        self.subscriptions_imported = false;
+        self.selected_channels.clear();
+        self.settings_selection.clear();
+        self.videos.clear();
+        self.images = images::ImageCache::default();
+        self.pending_feed_refresh = false;
+    }
+
     fn cancel_feed(&mut self) {
-        if self.feed_owner.take().is_some() && self.busy {
-            self.busy = false;
+        self.feed_owner = None;
+        if self.active_job == Some(ActiveJob::Feed) {
+            self.active_job = None;
         }
     }
 
@@ -398,17 +450,11 @@ impl FeedlessApp {
         for event in events {
             match event {
                 Event::LoggedIn(result) => {
-                    self.busy = false;
+                    self.active_job = None;
                     match result {
                         Ok((session, access_token)) => {
-                            self.profile_rx = None;
-                            self.selected_channels.clear();
-                            self.settings_selection.clear();
-                            self.subscriptions.clear();
-                            self.subscriptions_imported = false;
-                            self.videos.clear();
-                            self.profile = Profile::default();
-                            self.session = Some(session.clone());
+                            self.reset_account();
+                            self.session = Some(session);
                             self.screen = Screen::Feed;
                             self.notice =
                                 Some("Connected to YouTube. Loading subscriptions…".into());
@@ -434,7 +480,8 @@ impl FeedlessApp {
                 }
                 Event::Profile { .. } => {}
                 Event::Subscriptions(result) => {
-                    self.busy = false;
+                    self.active_job = None;
+                    let refresh = std::mem::take(&mut self.pending_feed_refresh) || result.is_ok();
                     match result {
                         Ok(items) => {
                             self.subscriptions = items;
@@ -454,18 +501,20 @@ impl FeedlessApp {
                             self.notice = None;
                             self.error = None;
                             self.persist_cache();
-                            if !self.selected_channels.is_empty() {
-                                self.load_feed(ctx);
-                            }
                         }
                         Err(message) => self.error = Some(message),
+                    }
+                    if refresh {
+                        self.load_feed(ctx);
                     }
                 }
                 Event::Feed { owner, result } => {
                     if !self.owns_feed(&owner) {
                         continue;
                     }
-                    self.busy = false;
+                    if self.active_job == Some(ActiveJob::Feed) {
+                        self.active_job = None;
+                    }
                     match result {
                         Ok((mut feed, selected))
                             if same_selection(&self.selected_channels, &selected) =>
@@ -512,28 +561,19 @@ impl FeedlessApp {
                     self.persist_cache();
                 }
                 Event::Enriched { .. } => {}
-                Event::LoggedOut(result) => {
-                    self.busy = false;
-                    self.session = None;
-                    self.profile_rx = None;
-                    self.subscriptions.clear();
-                    self.subscriptions_imported = false;
-                    self.selected_channels.clear();
-                    self.settings_selection.clear();
-                    self.videos.clear();
-                    self.profile = Profile::default();
-                    self.images = images::ImageCache::default();
+                Event::LoggedOut(outcome) => {
+                    self.active_job = None;
+                    self.reset_account();
                     self.close_player();
                     self.screen = Screen::Login;
                     self.settings_open = false;
                     self.profile_open = false;
-                    self.cleanup_pending = result.is_err();
-                    match result {
-                        Ok(()) => {
-                            self.notice = Some("Signed out and cleared local app data.".into())
-                        }
-                        Err(message) => self.error = Some(message),
-                    }
+                    self.cleanup_pending = outcome.cleanup_pending();
+                    self.error = outcome.message();
+                    self.notice = self
+                        .error
+                        .is_none()
+                        .then(|| "Signed out and cleared local app data.".into());
                 }
             }
         }
@@ -547,14 +587,15 @@ impl FeedlessApp {
             self.error = Some("OAuth client configuration is unavailable.".into());
             return;
         };
-        if self.busy {
+        if self.busy() {
             return;
         }
         self.cancel_feed();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
-        self.busy = true;
+        self.active_job = Some(ActiveJob::Login);
         self.error = None;
+        self.pending_feed_refresh = false;
         self.notice = Some("Opening Google sign-in in your browser…".into());
         spawn_login(client, tx);
     }
@@ -572,7 +613,7 @@ impl FeedlessApp {
         self.cancel_feed();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
-        self.busy = true;
+        self.active_job = Some(ActiveJob::Subscriptions);
         spawn_subscriptions_with_access(access_token, tx, ctx.clone());
     }
 
@@ -581,7 +622,7 @@ impl FeedlessApp {
             self.error = Some("Sign in to refresh your subscriptions.".into());
             return;
         };
-        if self.busy {
+        if self.busy() {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -591,12 +632,16 @@ impl FeedlessApp {
         self.cancel_feed();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
-        self.busy = true;
+        self.active_job = Some(ActiveJob::Subscriptions);
         spawn_subscriptions(client, session, tx, ctx.clone());
     }
 
     fn load_feed(&mut self, ctx: &egui::Context) {
-        if self.busy {
+        if self.active_job == Some(ActiveJob::Subscriptions) {
+            self.pending_feed_refresh = true;
+            return;
+        }
+        if self.busy() {
             return;
         }
         let mut selected: Vec<String> = self.selected_channels.iter().cloned().collect();
@@ -615,7 +660,7 @@ impl FeedlessApp {
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.feed_owner = Some(owner);
-        self.busy = true;
+        self.active_job = Some(ActiveJob::Feed);
         spawn_feed(
             self.client.clone(),
             self.session.clone(),
@@ -632,7 +677,7 @@ impl FeedlessApp {
     }
 
     fn logout(&mut self) {
-        if self.busy {
+        if self.busy() {
             return;
         }
         let refresh = self
@@ -646,18 +691,10 @@ impl FeedlessApp {
         self.cancel_feed();
         self.close_player();
         self.profile_open = false;
-        self.session = None;
-        self.subscriptions.clear();
-        self.subscriptions_imported = false;
-        self.selected_channels.clear();
-        self.settings_selection.clear();
-        self.profile = Profile::default();
-        self.videos.clear();
-        self.images = images::ImageCache::default();
+        self.reset_account();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
-        self.profile_rx = None;
-        self.busy = true;
+        self.active_job = Some(ActiveJob::Logout);
         self.error = None;
         self.notice = Some("Signing out and clearing local data…".into());
         spawn_logout(refresh, self.state_path.clone().unwrap_or_default(), tx);
@@ -765,7 +802,7 @@ impl eframe::App for FeedlessApp {
         self.settings_popup(ctx);
         #[cfg(target_os = "windows")]
         self.sync_player(ctx, _frame);
-        if self.busy {
+        if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
@@ -806,7 +843,7 @@ impl FeedlessApp {
             );
             ui.label("Sign in to choose which subscribed channels appear here.");
             ui.add_space(22.0);
-            if self.busy {
+            if self.busy() {
                 ui.spinner();
                 ui.label("Waiting for Google sign-in…");
             } else if ui
@@ -818,7 +855,10 @@ impl FeedlessApp {
                 self.login();
             }
             ui.add_space(10.0);
-            if self.cleanup_pending && secondary_button(ui, "Retry clearing saved data") {
+            if self.cleanup_pending
+                && !self.busy()
+                && secondary_button(ui, "Retry clearing saved data")
+            {
                 self.cleanup_pending = false;
                 self.start_logout(None);
             }
@@ -993,7 +1033,7 @@ impl FeedlessApp {
                     ui.memory_mut(|memory| memory.close_popup());
                 }
                 ui.add(egui::Separator::default().spacing(2.0));
-                if profile_menu_button(ui, "Log out", !self.busy).clicked() {
+                if profile_menu_button(ui, "Log out", !self.busy()).clicked() {
                     self.logout();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
@@ -1024,7 +1064,7 @@ impl FeedlessApp {
             );
             return;
         }
-        if self.busy && self.videos.is_empty() {
+        if self.busy() && self.videos.is_empty() {
             centered(ui, |ui| {
                 ui.add_space(120.0);
                 ui.spinner();
@@ -1188,7 +1228,7 @@ impl FeedlessApp {
                                     "Connect Google to import subscriptions"
                                 };
                                 refresh = ui
-                                    .add_enabled_ui(!self.busy && self.client.is_some(), |ui| {
+                                    .add_enabled_ui(!self.busy() && self.client.is_some(), |ui| {
                                         settings_icon_button(ui, "⟳", label)
                                     })
                                     .inner
@@ -2109,7 +2149,7 @@ fn spawn_feed(
         let client = rss::feed_client();
         let result = client
             .as_ref()
-            .map(|client| rss::fetch_feed(client, &selected))
+            .map(|client| rss::fetch_feed(client, &selected, &cancellation))
             .map_err(|error| error.to_string());
         let feed = result.as_ref().ok().cloned();
         if tx
@@ -2186,39 +2226,48 @@ fn feed_http_client() -> Result<Client> {
         .build()?)
 }
 
+fn run_logout(
+    refresh_token: Option<&str>,
+    revoke: impl FnOnce(&str) -> Result<()>,
+    clear_cache: impl FnOnce() -> Result<()>,
+    clear_credentials: impl FnOnce() -> Result<()>,
+) -> LogoutOutcome {
+    let remote_error = refresh_token.and_then(|token| {
+        revoke(token)
+            .err()
+            .map(|error| format!("Google revocation failed: {error}"))
+    });
+    let cache_error = clear_cache()
+        .err()
+        .map(|error| format!("Could not clear local app data: {error}"));
+    let credential_error = clear_credentials()
+        .err()
+        .map(|error| format!("Could not clear saved sign-in: {error}"));
+    LogoutOutcome {
+        remote_error,
+        cache_error,
+        credential_error,
+    }
+}
+
 fn spawn_logout(refresh_token: Option<String>, state_path: PathBuf, tx: Sender<Event>) {
     thread::spawn(move || {
-        let mut revoke_error = None;
-        if let Some(token) = refresh_token {
-            let client = Client::builder().timeout(Duration::from_secs(15)).build();
-            match client {
-                Ok(client) => {
-                    let response = client
-                        .post("https://oauth2.googleapis.com/revoke")
-                        .form(&[("token", token)])
-                        .send();
-                    if let Err(error) = response.and_then(|response| response.error_for_status()) {
-                        revoke_error = Some(format!(
-                            "Local data was cleared, but Google revocation failed: {error}"
-                        ));
-                    }
-                }
-                Err(error) => {
-                    revoke_error = Some(format!(
-                        "Local data was cleared, but Google revocation failed: {error}"
-                    ))
-                }
-            }
-        }
-        let delete_result = clear_saved_feed(&state_path);
-        let credential_result = delete_credentials();
-        let result = match (delete_result, credential_result, revoke_error) {
-            (Err(error), _, _) => Err(format!("Could not clear local app data: {error}")),
-            (_, Err(error), _) => Err(format!("Could not clear saved sign-in: {error}")),
-            (Ok(()), Ok(()), Some(message)) => Err(message),
-            (Ok(()), Ok(()), None) => Ok(()),
-        };
-        let _ = tx.send(Event::LoggedOut(result));
+        let outcome = run_logout(
+            refresh_token.as_deref(),
+            |token| {
+                Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .build()?
+                    .post("https://oauth2.googleapis.com/revoke")
+                    .form(&[("token", token)])
+                    .send()?
+                    .error_for_status()?;
+                Ok(())
+            },
+            || Ok(clear_saved_feed(&state_path)?),
+            delete_credentials,
+        );
+        let _ = tx.send(Event::LoggedOut(outcome));
     });
 }
 
@@ -2478,52 +2527,172 @@ fn profile_from_response(data: &serde_json::Value) -> Profile {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionsPage {
+    #[serde(default, deserialize_with = "subscription_items")]
+    items: Option<Vec<SubscriptionItem>>,
+    page_info: Option<SubscriptionPageInfo>,
+    next_page_token: Option<String>,
+}
+
+fn subscription_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<SubscriptionItem>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionPageInfo {
+    total_results: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionResource {
+    channel_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubscriptionThumbnail {
+    url: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionSnippet {
+    resource_id: Option<SubscriptionResource>,
+    title: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    thumbnails: HashMap<String, SubscriptionThumbnail>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionItem {
+    #[serde(default)]
+    snippet: SubscriptionSnippet,
+    content_details: Option<SubscriptionResource>,
+}
+
+fn subscription_object(
+    value: &serde_json::Value,
+) -> Result<&serde_json::Map<String, serde_json::Value>> {
+    value
+        .as_object()
+        .ok_or_else(|| anyhow!("expected an object in subscriptions response"))
+}
+
+fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPage> {
+    // serde also accepts positional arrays for structs; require subscription objects.
+    let data = subscription_object(&value)?;
+    if let Some(info) = data.get("pageInfo").filter(|info| !info.is_null()) {
+        subscription_object(info)?;
+    }
+    if let Some(items) = data.get("items").and_then(serde_json::Value::as_array) {
+        for item in items {
+            let item = subscription_object(item)?;
+            if let Some(details) = item
+                .get("contentDetails")
+                .filter(|details| !details.is_null())
+            {
+                subscription_object(details)?;
+            }
+            if let Some(snippet) = item.get("snippet") {
+                let snippet = subscription_object(snippet)?;
+                if let Some(resource) = snippet
+                    .get("resourceId")
+                    .filter(|resource| !resource.is_null())
+                {
+                    subscription_object(resource)?;
+                }
+                if let Some(thumbnails) = snippet.get("thumbnails") {
+                    for thumbnail in subscription_object(thumbnails)?.values() {
+                        subscription_object(thumbnail)?;
+                    }
+                }
+            }
+        }
+    }
+    serde_json::from_value(value).context("invalid subscriptions response")
+}
+
 fn fetch_subscriptions(client: &Client, access_token: &str) -> Result<Vec<Subscription>> {
+    fetch_subscriptions_with(|params| {
+        auth_get(
+            client,
+            access_token,
+            "https://www.googleapis.com/youtube/v3/subscriptions",
+            params,
+        )
+    })
+}
+
+fn fetch_subscriptions_with(
+    mut fetch: impl FnMut(&[(&str, String)]) -> Result<serde_json::Value>,
+) -> Result<Vec<Subscription>> {
     let mut result = Vec::new();
     let mut page: Option<String> = None;
+    let mut seen = HashSet::new();
     loop {
         let mut params = vec![
             ("part", "snippet,contentDetails".into()),
             ("mine", "true".into()),
             ("maxResults", "50".into()),
+            (
+                "fields",
+                "nextPageToken,pageInfo(totalResults),items".into(),
+            ),
         ];
         if let Some(token) = &page {
             params.push(("pageToken", token.clone()));
         }
-        let data = auth_get(
-            client,
-            access_token,
-            "https://www.googleapis.com/youtube/v3/subscriptions",
-            &params,
-        )?;
-        if let Some(items) = data["items"].as_array() {
-            for item in items {
-                let id = item["snippet"]["resourceId"]["channelId"]
-                    .as_str()
-                    .or(item["contentDetails"]["channelId"].as_str());
-                if let Some(channel_id) = id {
-                    result.push(Subscription {
-                        channel_id: channel_id.to_owned(),
-                        title: item["snippet"]["title"]
-                            .as_str()
-                            .unwrap_or("Untitled channel")
-                            .to_owned(),
-                        description: item["snippet"]["description"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_owned(),
-                        thumbnail_url: item["snippet"]["thumbnails"]["default"]["url"]
-                            .as_str()
-                            .map(str::to_owned),
-                    });
-                }
+        let data = parse_subscriptions_page(fetch(&params)?)?;
+        let items = match data.items {
+            Some(items) => items,
+            None if data.page_info.and_then(|info| info.total_results) == Some(0)
+                && data.next_page_token.is_none() =>
+            {
+                Vec::new()
             }
+            None => return Err(anyhow!("subscriptions response is missing items")),
+        };
+        for item in items {
+            let resource = item.snippet.resource_id.and_then(|id| id.channel_id);
+            let content = item.content_details.and_then(|id| id.channel_id);
+            if resource
+                .iter()
+                .chain(content.iter())
+                .any(|id| !rss::valid_channel_id(id))
+            {
+                return Err(anyhow!("subscription has an invalid channel ID"));
+            }
+            let channel_id = resource
+                .or(content)
+                .ok_or_else(|| anyhow!("subscription is missing a channel ID"))?;
+            result.push(Subscription {
+                channel_id,
+                title: item
+                    .snippet
+                    .title
+                    .unwrap_or_else(|| "Untitled channel".into()),
+                description: item.snippet.description.unwrap_or_default(),
+                thumbnail_url: item
+                    .snippet
+                    .thumbnails
+                    .get("default")
+                    .and_then(|image| image.url.clone()),
+            });
         }
-        let next = data["nextPageToken"].as_str().map(str::to_owned);
-        if next.is_none() || next == page {
+        let Some(next) = data.next_page_token else {
             break;
+        };
+        if next.trim().is_empty() || !seen.insert(next.clone()) {
+            return Err(anyhow!("invalid or repeated subscriptions page token"));
         }
-        page = next;
+        page = Some(next);
     }
     Ok(result)
 }
@@ -3036,12 +3205,510 @@ mod tests {
     }
 
     #[test]
+    fn subscription_import_drains_refresh_once_using_the_latest_selection() {
+        for success in [false, true] {
+            for empty in [false, true] {
+                let ctx = egui::Context::default();
+                let path = synthetic_path("pending-feed");
+                let (tx, rx) = mpsc::channel();
+                let old_owner = FeedOwnerHandle::new();
+                let old_cancelled = old_owner.cancellation();
+                let mut app = FeedlessApp {
+                    active_job: Some(ActiveJob::Subscriptions),
+                    event_rx: Some(rx),
+                    feed_owner: Some(old_owner),
+                    selected_channels: HashSet::from(["invalid/old".into()]),
+                    videos: vec![synthetic_video("old feed")],
+                    state_path: Some(path.clone()),
+                    ..Default::default()
+                };
+                app.load_feed(&ctx);
+                app.selected_channels = if empty {
+                    HashSet::new()
+                } else {
+                    HashSet::from(["invalid/latest".into()])
+                };
+                app.cancel_feed();
+                assert!(old_cancelled.load(Ordering::Relaxed));
+                assert_eq!(app.active_job, Some(ActiveJob::Subscriptions));
+                app.load_feed(&ctx);
+                assert!(app.pending_feed_refresh);
+                let result = if success {
+                    Ok(vec![Subscription {
+                        channel_id: "invalid/latest".into(),
+                        title: "Latest".into(),
+                        description: String::new(),
+                        thumbnail_url: None,
+                    }])
+                } else {
+                    Err("synthetic import failure".into())
+                };
+                tx.send(Event::Subscriptions(result))
+                    .expect("refresh must preserve the import receiver");
+                app.poll_events(&ctx);
+                assert!(!app.pending_feed_refresh);
+                if empty {
+                    assert!(!app.busy());
+                    assert!(app.videos.is_empty());
+                    let saved = load_state(&Some(path.clone())).unwrap();
+                    assert!(saved.selected_channels.is_empty());
+                    assert!(saved.videos.is_empty());
+                    assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+                    assert_eq!(app.error.is_some(), !success);
+                } else {
+                    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+                    assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
+                    let owner = app.feed_owner.as_ref().unwrap().cancellation();
+                    app.load_feed(&ctx);
+                    assert!(app.owns_feed(&owner));
+                    let rx = app.event_rx.as_ref().unwrap();
+                    let Event::Feed {
+                        owner: received,
+                        result,
+                    } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                    else {
+                        panic!("expected one feed launch")
+                    };
+                    assert!(Arc::ptr_eq(&owner, &received));
+                    let (feed, selected) = result.unwrap();
+                    assert_eq!(selected, ["invalid/latest"]);
+                    assert_eq!((feed.successful_channels, feed.failed_channels), (0, 1));
+                    assert!(rx.recv_timeout(Duration::from_secs(5)).is_err());
+                }
+                if path.exists() {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_feed_releases_only_a_feed_job() {
+        for job in [
+            None,
+            Some(ActiveJob::Login),
+            Some(ActiveJob::Subscriptions),
+            Some(ActiveJob::Feed),
+            Some(ActiveJob::Logout),
+        ] {
+            for has_owner in [false, true] {
+                let mut app = FeedlessApp {
+                    active_job: job,
+                    feed_owner: has_owner.then(FeedOwnerHandle::new),
+                    ..Default::default()
+                };
+                let cancelled = app.feed_owner.as_ref().map(FeedOwnerHandle::cancellation);
+                app.cancel_feed();
+                assert!(app.feed_owner.is_none());
+                assert_eq!(app.active_job, job.filter(|job| *job != ActiveJob::Feed));
+                if let Some(cancelled) = cancelled {
+                    assert!(cancelled.load(Ordering::Relaxed));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failed_import_without_feed_demand_releases_job_and_keeps_cached_feed() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = FeedlessApp {
+            active_job: Some(ActiveJob::Subscriptions),
+            event_rx: Some(rx),
+            selected_channels: HashSet::from(["invalid/channel".into()]),
+            videos: vec![synthetic_video("cached")],
+            ..Default::default()
+        };
+        tx.send(Event::Subscriptions(Err("import failed".into())))
+            .unwrap();
+        app.poll_events(&egui::Context::default());
+        assert!(!app.busy());
+        assert!(!app.pending_feed_refresh);
+        assert!(app.feed_owner.is_none());
+        assert_eq!(app.videos[0].title, "cached");
+        assert_eq!(app.error.as_deref(), Some("import failed"));
+        assert!(app.event_rx.as_ref().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn successful_import_refreshes_once_without_pending_demand() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = FeedlessApp {
+            active_job: Some(ActiveJob::Subscriptions),
+            event_rx: Some(rx),
+            selected_channels: HashSet::from(["invalid/channel".into()]),
+            ..Default::default()
+        };
+        tx.send(Event::Subscriptions(Ok(vec![Subscription {
+            channel_id: "invalid/channel".into(),
+            title: "Channel".into(),
+            description: String::new(),
+            thumbnail_url: None,
+        }])))
+        .unwrap();
+        app.poll_events(&egui::Context::default());
+        assert_eq!(app.active_job, Some(ActiveJob::Feed));
+        assert!(!app.pending_feed_refresh);
+        assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
+        let rx = app.event_rx.as_ref().unwrap();
+        let Event::Feed { owner, result } = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected feed")
+        };
+        assert!(app.owns_feed(&owner));
+        assert_eq!(result.unwrap().1, ["invalid/channel"]);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
+        use std::cell::Cell;
+        for remote_failure in [false, true] {
+            for cache_failure in [false, true] {
+                for credential_failure in [false, true] {
+                    let calls = Cell::new(0);
+                    let outcome = run_logout(
+                        Some("synthetic-token"),
+                        |token| {
+                            assert_eq!(token, "synthetic-token");
+                            calls.set(calls.get() | 1);
+                            if remote_failure {
+                                Err(anyhow!("remote error"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                        || {
+                            calls.set(calls.get() | 2);
+                            if cache_failure {
+                                Err(anyhow!("cache error"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                        || {
+                            calls.set(calls.get() | 4);
+                            if credential_failure {
+                                Err(anyhow!("credential error"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    );
+                    assert_eq!(calls.get(), 7);
+                    let message = outcome.message().unwrap_or_default();
+                    for (failed, text) in [
+                        (remote_failure, "remote error"),
+                        (cache_failure, "cache error"),
+                        (credential_failure, "credential error"),
+                    ] {
+                        assert_eq!(message.contains(text), failed);
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let mut app = FeedlessApp {
+                        active_job: Some(ActiveJob::Logout),
+                        event_rx: Some(rx),
+                        notice: Some("Signing out…".into()),
+                        ..Default::default()
+                    };
+                    tx.send(Event::LoggedOut(outcome)).unwrap();
+                    app.poll_events(&egui::Context::default());
+                    assert!(!app.busy());
+                    assert_eq!(app.cleanup_pending, cache_failure || credential_failure);
+                    assert_eq!(
+                        app.error.is_some(),
+                        remote_failure || cache_failure || credential_failure
+                    );
+                    if remote_failure {
+                        assert!(!app
+                            .error
+                            .as_deref()
+                            .unwrap()
+                            .contains("Local data was cleared"));
+                        assert!(app.notice.is_none());
+                    }
+                    let retry = run_logout(
+                        None,
+                        |_| panic!("local retry must not revoke"),
+                        || Ok(()),
+                        || Ok(()),
+                    );
+                    tx.send(Event::LoggedOut(retry)).unwrap();
+                    app.poll_events(&egui::Context::default());
+                    assert!(!app.cleanup_pending);
+                    assert!(app.error.is_none());
+                    assert!(!app.notice.as_deref().unwrap().contains("revoked"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn account_reset_clears_account_fields_and_preserves_configuration() {
+        let ctx = egui::Context::default();
+        let logo = ctx.load_texture(
+            "logo",
+            egui::ColorImage::new([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let logo_id = logo.id();
+        let image = ctx.load_texture(
+            "account",
+            egui::ColorImage::new([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let image_id = image.id();
+        let (profile_tx, profile_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let mut app = settings_app(3);
+        app.session = Some(Session::new("old session".into()));
+        app.profile = Profile {
+            name: "old account".into(),
+            photo_url: Some("old photo".into()),
+        };
+        app.profile_rx = Some(profile_rx);
+        app.subscriptions_imported = true;
+        app.videos.push(synthetic_video("old video"));
+        app.images.insert_texture("account", image);
+        app.pending_feed_refresh = true;
+        app.preferences.theme = Theme::LightRose;
+        app.preference_error = Some("preference error".into());
+        app.client = Some(OAuthClient {
+            client_id: "retained client".into(),
+            client_secret: "retained secret".into(),
+        });
+        let path = synthetic_path("reset");
+        app.state_path = Some(path.clone());
+        app.header_logo = Some(logo);
+        app.event_rx = Some(rx);
+        app.active_job = Some(ActiveJob::Login);
+        app.notice = Some("transition notice".into());
+        let gate = app.metadata_gate.clone();
+        let screen = app.screen;
+        app.reset_account();
+        assert!(app.session.is_none());
+        assert!(app.profile_rx.is_none());
+        assert!(profile_tx
+            .send(Event::Profile {
+                refresh_token: "old session".into(),
+                result: Ok(Profile::default())
+            })
+            .is_err());
+        assert_eq!(app.profile.name, "YouTube");
+        assert!(app.profile.photo_url.is_none());
+        assert!(app.subscriptions.is_empty());
+        assert!(!app.subscriptions_imported);
+        assert!(app.selected_channels.is_empty());
+        assert!(app.settings_selection.is_empty());
+        assert!(app.videos.is_empty());
+        assert!(!app.pending_feed_refresh);
+        assert!(ctx.tex_manager().read().meta(image_id).is_none());
+        assert_eq!(app.header_logo.as_ref().unwrap().id(), logo_id);
+        assert_eq!(app.preferences.theme, Theme::LightRose);
+        assert_eq!(app.preference_error.as_deref(), Some("preference error"));
+        assert_eq!(app.client.as_ref().unwrap().client_id, "retained client");
+        assert_eq!(
+            app.client.as_ref().unwrap().client_secret,
+            "retained secret"
+        );
+        assert_eq!(app.state_path.as_ref(), Some(&path));
+        assert!(Arc::ptr_eq(&app.metadata_gate, &gate));
+        assert_eq!(app.active_job, Some(ActiveJob::Login));
+        assert_eq!(app.screen, screen);
+        assert_eq!(app.notice.as_deref(), Some("transition notice"));
+        tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
+    }
+
+    #[test]
+    fn subscriptions_accept_only_explicit_empty_responses() {
+        for value in [
+            serde_json::json!({"items": []}),
+            serde_json::json!({"pageInfo": {"totalResults": 0}}),
+        ] {
+            assert!(fetch_subscriptions_with(|_| Ok(value.clone()))
+                .unwrap()
+                .is_empty());
+        }
+        for value in [
+            serde_json::json!({}),
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!([[], null, null]),
+            serde_json::json!({"items": null}),
+            serde_json::json!({"items": {}}),
+            serde_json::json!({"items": "wrong"}),
+            serde_json::json!({"pageInfo": {"totalResults": 1}}),
+            serde_json::json!({"pageInfo": {"totalResults": "0"}}),
+            serde_json::json!({"pageInfo": [0]}),
+            serde_json::json!({"pageInfo": {"totalResults": 0}, "nextPageToken": "next"}),
+            serde_json::json!({"items": [], "nextPageToken": 7}),
+        ] {
+            assert!(
+                fetch_subscriptions_with(|_| Ok(value.clone())).is_err(),
+                "accepted {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn subscriptions_validate_item_shapes_ids_and_display_defaults() {
+        for item in [
+            serde_json::Value::Null,
+            serde_json::json!("wrong"),
+            serde_json::json!([{"resourceId": {"channelId": "id"}}, null]),
+            serde_json::json!({}),
+            serde_json::json!({"snippet": null}),
+            serde_json::json!({"snippet": {"resourceId": {"channelId": 7}}}),
+            serde_json::json!({"snippet": {"resourceId": {"channelId": ""}}}),
+            serde_json::json!({"snippet": {"resourceId": ["id"]}}),
+            serde_json::json!({"contentDetails": ["id"]}),
+            serde_json::json!({"snippet": [{"channelId": "id"}, null, null, {}]}),
+            serde_json::json!({"contentDetails": {"channelId": "id"}, "snippet": {"thumbnails": {"default": ["url"]}}}),
+            serde_json::json!({"contentDetails": {"channelId": " \t\n"}}),
+            serde_json::json!({"contentDetails": {"channelId": "id"}, "snippet": {"title": []}}),
+            serde_json::json!({"contentDetails": {"channelId": "id"}, "snippet": {"thumbnails": []}}),
+        ] {
+            assert!(
+                fetch_subscriptions_with(|_| Ok(serde_json::json!({"items": [item]}))).is_err(),
+                "accepted {item}"
+            );
+        }
+        for id in [
+            "", " \t\n", "bad id", " id", "id ", "bad/id", "café", "频道",
+        ] {
+            for item in [
+                serde_json::json!({"snippet": {"resourceId": {"channelId": id}}, "contentDetails": {"channelId": "valid"}}),
+                serde_json::json!({"snippet": {"resourceId": {"channelId": "valid"}}, "contentDetails": {"channelId": id}}),
+            ] {
+                assert!(
+                    fetch_subscriptions_with(|_| Ok(serde_json::json!({"items": [item]}))).is_err(),
+                    "accepted {item}"
+                );
+            }
+        }
+        for id in ["a", "Z9", "-", "_", "aB0-_"] {
+            let items = fetch_subscriptions_with(|_| {
+                Ok(serde_json::json!({"items": [{"contentDetails": {"channelId": id}}]}))
+            })
+            .unwrap();
+            assert_eq!(items[0].channel_id, id);
+        }
+        let items = fetch_subscriptions_with(|_| Ok(serde_json::json!({"items": [
+            {"contentDetails": {"channelId": "short"}},
+            {"snippet": {"resourceId": {"channelId": "primary"}, "title": "Channel", "description": "Description", "thumbnails": {"default": {"url": "default"}, "high": {"url": "high"}}}, "contentDetails": {"channelId": "fallback"}}
+        ]}))).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].channel_id, "short");
+        assert_eq!(items[0].title, "Untitled channel");
+        assert!(items[0].description.is_empty());
+        assert!(items[0].thumbnail_url.is_none());
+        assert_eq!(items[1].channel_id, "primary");
+        assert_eq!(items[1].title, "Channel");
+        assert_eq!(items[1].description, "Description");
+        assert_eq!(items[1].thumbnail_url.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
+        let mut calls = 0;
+        let result = fetch_subscriptions_with(|_| {
+            calls += 1;
+            match calls {
+                1 => Ok(
+                    serde_json::json!({"items": [{"contentDetails": {"channelId": "valid"}}], "nextPageToken": "second"}),
+                ),
+                2 => {
+                    Ok(serde_json::json!({"items": [{"contentDetails": {"channelId": "bad/id"}}]}))
+                }
+                _ => panic!("unexpected page"),
+            }
+        });
+        assert_eq!(calls, 2);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("invalid channel ID"));
+
+        let path = synthetic_path("invalid-subscription-id");
+        let (tx, rx) = mpsc::channel();
+        let mut app = settings_app(3);
+        app.subscriptions_imported = true;
+        app.settings_selection = HashSet::from(["channel-1".into()]);
+        app.videos.push(synthetic_video("cached"));
+        app.state_path = Some(path.clone());
+        app.persist_cache();
+        assert!(app.error.is_none());
+        let state = serde_json::to_value(app.local_state()).unwrap();
+        let settings = app.settings_selection.clone();
+        let saved = fs::read(&path).unwrap();
+        app.active_job = Some(ActiveJob::Subscriptions);
+        app.event_rx = Some(rx);
+        assert!(!app.pending_feed_refresh);
+        tx.send(Event::Subscriptions(Err(error.clone()))).unwrap();
+        app.poll_events(&egui::Context::default());
+        assert_eq!(serde_json::to_value(app.local_state()).unwrap(), state);
+        assert_eq!(app.settings_selection, settings);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(app.error.as_deref(), Some(error.as_str()));
+        assert!(!app.busy());
+        assert!(!app.pending_feed_refresh);
+        assert!(app.feed_owner.is_none());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn subscriptions_paginate_and_reject_later_errors_and_token_cycles() {
+        let mut calls = 0;
+        let items = fetch_subscriptions_with(|params| {
+            assert!(params.iter().any(|(key, value)| *key == "fields" && value.contains("pageInfo(totalResults)")));
+            let token = params.iter().find(|(key, _)| *key == "pageToken").map(|(_, value)| value.as_str());
+            calls += 1;
+            match calls {
+                1 => { assert_eq!(token, None); Ok(serde_json::json!({"items": [{"contentDetails": {"channelId": "a"}}], "nextPageToken": "second"})) }
+                2 => { assert_eq!(token, Some("second")); Ok(serde_json::json!({"items": [{"contentDetails": {"channelId": "b"}}]})) }
+                _ => panic!("extra page"),
+            }
+        }).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.channel_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        for malformed in [false, true] {
+            let mut calls = 0;
+            let result = fetch_subscriptions_with(|_| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(
+                        serde_json::json!({"items": [{"contentDetails": {"channelId": "a"}}], "nextPageToken": "second"}),
+                    )
+                } else if malformed {
+                    Ok(serde_json::json!({"items": [{}]}))
+                } else {
+                    Err(anyhow!("later page failed"))
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 2);
+        }
+        for tokens in [vec!["a", "a"], vec!["a", "b", "a"], vec![""]] {
+            let mut calls = 0;
+            let result = fetch_subscriptions_with(|_| {
+                let token = tokens.get(calls).expect("cycle must stop requests");
+                calls += 1;
+                Ok(serde_json::json!({"items": [], "nextPageToken": token}))
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, tokens.len());
+        }
+    }
+
+    #[test]
     fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
         let (tx, rx) = mpsc::channel();
         let mut app = FeedlessApp {
             session: Some(Session::new("synthetic-session".into())),
             profile_rx: Some(rx),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             ..Default::default()
         };
         tx.send(Event::Profile {
@@ -3058,7 +3725,7 @@ mod tests {
             app.profile.photo_url.as_deref(),
             Some("https://example.com/photo.png")
         );
-        assert!(app.busy);
+        assert!(app.busy());
         tx.send(Event::Profile {
             refresh_token: "old-session".into(),
             result: Ok(Profile::default()),
@@ -3212,7 +3879,7 @@ mod tests {
                 photo_url: Some("https://example.com/cached.png".into()),
             },
             profile_rx: Some(rx),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             ..Default::default()
         };
         tx.send(Event::Profile {
@@ -3226,16 +3893,16 @@ mod tests {
             app.profile.photo_url.as_deref(),
             Some("https://example.com/cached.png")
         );
-        assert!(app.busy);
+        assert!(app.busy());
         assert!(app.error.is_none());
 
         let mut unauthenticated = FeedlessApp {
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             ..Default::default()
         };
         unauthenticated.load_profile(&egui::Context::default());
         assert!(unauthenticated.profile_rx.is_none());
-        assert!(unauthenticated.busy);
+        assert!(unauthenticated.busy());
     }
 
     #[test]
@@ -3301,7 +3968,7 @@ mod tests {
             event_rx: Some(rx),
             feed_owner: Some(owner),
             state_path: Some(path.clone()),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             ..Default::default()
         };
         tx.send(Event::Feed {
@@ -3342,7 +4009,7 @@ mod tests {
             selected_channels: HashSet::from(["channel-a".into()]),
             videos: vec![video],
             event_rx: Some(rx),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             feed_owner: Some(owner),
             ..Default::default()
         };
@@ -3615,7 +4282,7 @@ mod tests {
         assert!(!cancellation.load(Ordering::Relaxed));
         drop(app);
         assert!(cancellation.load(Ordering::Relaxed));
-        assert!(tx.send(Event::LoggedOut(Ok(()))).is_err());
+        assert!(tx.send(Event::LoggedOut(LogoutOutcome::default())).is_err());
     }
 
     #[test]
@@ -3631,7 +4298,7 @@ mod tests {
         assert!(cancellation.load(Ordering::Relaxed));
         assert!(app.feed_owner.is_none());
         assert!(app.videos.is_empty());
-        assert!(!app.busy);
+        assert!(!app.busy());
     }
 
     #[test]
@@ -3644,7 +4311,7 @@ mod tests {
             videos: vec![synthetic_video("preserved")],
             event_rx: Some(rx),
             feed_owner: Some(old_owner),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             ..Default::default()
         };
         app.selected_channels = HashSet::from(["channel-b".into()]);
@@ -3653,7 +4320,7 @@ mod tests {
         let current_owner = FeedOwnerHandle::new();
         let current_cancellation = current_owner.cancellation();
         app.feed_owner = Some(current_owner);
-        app.busy = true;
+        app.active_job = Some(ActiveJob::Feed);
 
         tx.send(Event::Feed {
             owner: current_cancellation.clone(),
@@ -3698,7 +4365,7 @@ mod tests {
         assert_eq!(app.videos[0].duration, Some(30));
         assert_eq!(app.videos[0].view_count, Some(40));
         assert_eq!(app.error, None);
-        assert!(!app.busy);
+        assert!(!app.busy());
     }
 
     #[test]
@@ -3828,12 +4495,12 @@ mod tests {
             feed_owner: Some(owner),
             session: Some(Session::new(String::new())),
             selected_channels: HashSet::from(["example-channel".into()]),
-            busy: true,
+            active_job: Some(ActiveJob::Feed),
             notice: Some("existing work".into()),
             ..Default::default()
         };
         app.load_feed(&egui::Context::default());
-        assert!(app.busy);
+        assert!(app.busy());
         assert_eq!(app.notice.as_deref(), Some("existing work"));
         assert!(app.error.is_none());
         assert!(app.event_rx.is_none());
@@ -4567,7 +5234,7 @@ mod tests {
             app.retain_images();
             let (tx, rx) = mpsc::channel();
             app.event_rx = Some(rx);
-            tx.send(Event::LoggedOut(Ok(()))).unwrap();
+            tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
             app.poll_events(&ctx);
             assert_eq!(app.screen, Screen::Login);
             for _ in 0..2 {
@@ -5001,7 +5668,7 @@ mod tests {
                     hovered.platform_output.cursor_icon,
                     egui::CursorIcon::PointingHand
                 );
-                app.busy = true;
+                app.active_job = Some(ActiveJob::Subscriptions);
                 for pressed in [true, false] {
                     let disabled = ctx.run(
                         header_input(
@@ -5497,7 +6164,7 @@ mod tests {
                 state_path,
                 feed_owner: Some(owner),
                 event_rx: Some(rx),
-                busy: true,
+                active_job: Some(ActiveJob::Feed),
                 error: Some("previous feed error".into()),
                 ..Default::default()
             };
@@ -5535,7 +6202,7 @@ mod tests {
                 app.header(ctx);
                 app.central_panel(ctx);
             });
-            assert!(!app.busy);
+            assert!(!app.busy());
             assert_eq!(app.videos[0].title, "updated feed");
             assert_eq!(
                 load_state(&app.state_path).unwrap().videos[0].title,
@@ -5632,7 +6299,7 @@ mod tests {
         assert!(!state.with_extension("tmp").exists());
         let (tx, rx) = mpsc::channel();
         app.event_rx = Some(rx);
-        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
         app.poll_events(&ctx);
         assert_eq!(app.preferences.theme, Theme::LightRose);
         assert_eq!(fs::read(&preferences).unwrap(), saved_preferences);
@@ -5652,7 +6319,7 @@ mod tests {
             let directory = synthetic_path("theme-input").with_extension("");
             let mut app = settings_app(count);
             app.state_path = Some(directory.join("state.json"));
-            app.busy = true;
+            app.active_job = Some(ActiveJob::Feed);
             app.settings_selection.clear();
             let selection = app.selected_channels.clone();
             let owner = FeedOwnerHandle::new();
@@ -5691,7 +6358,7 @@ mod tests {
                 assert_eq!(load_preferences(&app.state_path).unwrap().theme, theme);
             }
             assert!(app.settings_open);
-            assert!(app.busy);
+            assert!(app.busy());
             assert!(!cancellation.load(Ordering::Relaxed));
             assert_eq!(app.selected_channels, selection);
             assert!(app.settings_selection.is_empty());
@@ -5753,7 +6420,7 @@ mod tests {
                 let mut app = settings_app(count);
                 app.preferences.theme = theme;
                 app.settings_selection.clear();
-                app.busy = true;
+                app.active_job = Some(ActiveJob::Subscriptions);
                 let size = Vec2::new(760.0, 624.0);
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
                 let bounds = settings_content_rect(&ctx);
@@ -5809,7 +6476,7 @@ mod tests {
                 let mut app = settings_app(count);
                 app.state_path = Some(directory.join("state.json"));
                 app.settings_selection.clear();
-                app.busy = true;
+                app.active_job = Some(ActiveJob::Subscriptions);
                 let mut output = settings_frame(&ctx, &mut app, size, vec![]);
                 let bounds = settings_content_rect(&ctx);
                 assert_near(bounds.center().x, size.x / 2.0);
@@ -6223,7 +6890,7 @@ mod tests {
         let owner = FeedOwnerHandle::new();
         let cancelled = owner.cancellation();
         app.feed_owner = Some(owner);
-        app.busy = true;
+        app.active_job = Some(ActiveJob::Feed);
         app.videos.push(synthetic_video("old feed"));
         let original = app.settings_selection.clone();
         let output = settings_frame(&ctx, &mut app, size, vec![]);
@@ -6237,7 +6904,7 @@ mod tests {
         assert_eq!(app.selected_channels.len(), 2);
         assert!(has_text(&output, "Apply selection"));
         assert!(cancelled.load(Ordering::Relaxed));
-        assert!(!app.busy);
+        assert!(!app.busy());
         assert!(app.videos.is_empty());
         assert_eq!(
             load_state(&Some(path.clone()))
@@ -6304,7 +6971,7 @@ mod tests {
         app.settings_open = false;
         app.open_settings();
         assert_eq!(app.settings_selection, app.selected_channels);
-        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
         app.poll_events(&ctx);
         assert!(app.settings_selection.is_empty());
     }
@@ -6433,7 +7100,7 @@ mod tests {
             let ctx = egui::Context::default();
             apply_theme(&ctx);
             let mut app = settings_app(0);
-            app.busy = busy;
+            app.active_job = busy.then_some(ActiveJob::Subscriptions);
             if client {
                 app.client = Some(OAuthClient {
                     client_id: "synthetic".into(),
@@ -6443,7 +7110,7 @@ mod tests {
             let output = settings_frame(&ctx, &mut app, Vec2::new(760.0, 624.0), vec![]);
             let reload = header_text(&output, "⟳");
             settings_click(&ctx, &mut app, reload.pos + reload.galley.size() / 2.0);
-            assert_eq!(app.busy, busy);
+            assert_eq!(app.busy(), busy);
             assert!(app.event_rx.is_none());
             assert!(app.error.is_none());
         }
@@ -6467,7 +7134,7 @@ mod tests {
             photo_url: Some("https://example.com/avatar.png".into()),
         };
         app.event_rx = Some(rx);
-        tx.send(Event::LoggedOut(Ok(()))).unwrap();
+        tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
         app.poll_events(&egui::Context::default());
         assert!(app.playing.is_none());
         assert!(!app.settings_open);
@@ -6591,7 +7258,7 @@ mod tests {
             event_rx: Some(rx),
             ..Default::default()
         };
-        tx.send(Event::LoggedOut(Ok(())))
+        tx.send(Event::LoggedOut(LogoutOutcome::default()))
             .expect("send logout event");
 
         app.poll_events(&egui::Context::default());
