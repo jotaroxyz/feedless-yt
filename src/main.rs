@@ -762,6 +762,7 @@ impl eframe::App for FeedlessApp {
         self.player_bounds = None;
         self.header(ctx);
         self.central_panel(ctx);
+        self.settings_popup(ctx);
         #[cfg(target_os = "windows")]
         self.sync_player(ctx, _frame);
         if self.busy {
@@ -773,14 +774,18 @@ impl eframe::App for FeedlessApp {
 impl FeedlessApp {
     fn central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(error) = &self.error {
-                alert(ui, error, true);
-            }
-            if let Some(error) = &self.preference_error {
-                alert(ui, error, true);
-            }
-            if let Some(notice) = &self.notice {
-                alert(ui, notice, false);
+            if self.settings_open {
+                ui.disable();
+            } else {
+                if let Some(error) = &self.error {
+                    alert(ui, error, true);
+                }
+                if let Some(error) = &self.preference_error {
+                    alert(ui, error, true);
+                }
+                if let Some(notice) = &self.notice {
+                    alert(ui, notice, false);
+                }
             }
             match self.screen {
                 Screen::Login => self.login_view(ui),
@@ -824,6 +829,9 @@ impl FeedlessApp {
         egui::TopBottomPanel::top("header")
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| {
+                if self.settings_open {
+                    ui.disable();
+                }
                 ui.horizontal_centered(|ui| {
                     let logo = self.header_logo.get_or_insert_with(|| {
                         let image =
@@ -894,7 +902,14 @@ impl FeedlessApp {
     }
 
     fn profile_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let (avatar, response) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::click());
+        let (avatar, response) = ui.allocate_exact_size(
+            Vec2::splat(42.0),
+            if ui.is_enabled() {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -975,10 +990,6 @@ impl FeedlessApp {
     }
 
     fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.settings_open {
-            self.settings_view(ui, ctx);
-            return;
-        }
         if let Some(video) = self.playing.clone() {
             ui.horizontal(|ui| {
                 if secondary_button(ui, "← Back to feed") {
@@ -1065,6 +1076,46 @@ impl FeedlessApp {
         }
     }
 
+    fn settings_popup(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("settings_backdrop"))
+            .order(egui::Order::Middle)
+            .constrain_to(screen)
+            .sense(egui::Sense {
+                focusable: false,
+                ..egui::Sense::click()
+            })
+            .fixed_pos(screen.min)
+            .movable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(144));
+            });
+        let frame = egui::Frame::window(&ctx.style());
+        let size = (screen.size() - Vec2::splat(24.0) - frame.total_margin().sum())
+            .min(Vec2::new(720.0, 640.0))
+            .max(Vec2::splat(1.0));
+        egui::Window::new("Settings")
+            .id(egui::Id::new("settings_popup"))
+            .order(egui::Order::Foreground)
+            .constrain(false)
+            .fixed_pos(screen.center() - (size + frame.total_margin().sum()) * 0.5)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .frame(frame)
+            .fixed_size(size)
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                self.settings_view(ui, ctx);
+            });
+    }
+
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let back = ui
             .horizontal(|ui| {
@@ -1087,13 +1138,20 @@ impl FeedlessApp {
             return;
         }
         ui.add_space(12.0);
-        let list_height =
-            (ui.available_height() - 32.0 - 40.0 - 22.0 - 98.0 - 4.0 * ui.spacing().item_spacing.y)
-                .max(48.0);
         egui::ScrollArea::vertical()
             .id_salt("settings_content")
+            .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if let Some(error) = &self.error {
+                    alert(ui, error, true);
+                }
+                if let Some(error) = &self.preference_error {
+                    alert(ui, error, true);
+                }
+                if let Some(notice) = &self.notice {
+                    alert(ui, notice, false);
+                }
                 let mut moved = None;
                 let mut refresh = false;
                 ui.columns(2, |columns| {
@@ -1125,7 +1183,7 @@ impl FeedlessApp {
                         });
                         egui::ScrollArea::vertical()
                             .id_salt(("settings_channels", selected))
-                            .max_height(list_height)
+                            .max_height(240.0)
                             .min_scrolled_height(48.0)
                             .auto_shrink([false, false])
                             .show(column, |ui| {
@@ -1724,7 +1782,11 @@ fn video_card(
     let response = ui.interact(
         rect,
         ui.make_persistent_id(("video", &video.video_id)),
-        egui::Sense::click(),
+        if ui.is_enabled() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &video.title)
@@ -4894,6 +4956,25 @@ mod tests {
         size: Vec2,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        if app.settings_open
+            && egui::containers::AreaState::load(ctx, egui::Id::new("settings_popup")).is_none()
+        {
+            // settle geometry and the native fade-in before input; never replay events.
+            let frames = (ctx.style().animation_time * 60.0).ceil() as usize + 2;
+            for _ in 0..frames {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.header(ctx);
+                        app.central_panel(ctx);
+                        app.settings_popup(ctx);
+                    },
+                );
+            }
+        }
         ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -4902,9 +4983,17 @@ mod tests {
             },
             |ctx| {
                 app.header(ctx);
-                egui::CentralPanel::default().show(ctx, |ui| app.feed_view(ui, ctx));
+                app.central_panel(ctx);
+                app.settings_popup(ctx);
             },
         )
+    }
+
+    fn settings_content_rect(ctx: &egui::Context) -> egui::Rect {
+        egui::containers::AreaState::load(ctx, egui::Id::new("settings_popup"))
+            .expect("settings popup")
+            .rect()
+            .shrink2(egui::Frame::window(&ctx.style()).total_margin().sum() * 0.5)
     }
 
     fn settings_click(
@@ -5437,6 +5526,7 @@ mod tests {
                 app.busy = true;
                 let size = Vec2::new(760.0, 624.0);
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
+                let bounds = settings_content_rect(&ctx);
                 let heading = header_text(&output, "Theme");
                 let mut previous = None;
                 for (index, option) in Theme::ALL.into_iter().enumerate() {
@@ -5446,15 +5536,15 @@ mod tests {
                         let previous: egui::Rect = previous;
                         if index % 5 == 0 {
                             assert!(rect.top() >= previous.bottom());
-                            assert_near(rect.left(), 8.0);
+                            assert_near(rect.left(), bounds.left());
                         } else {
                             assert!(rect.left() >= previous.right());
                             assert_near(rect.top(), previous.top());
                         }
                     }
-                    assert!(rect.right() <= size.x - 8.0);
+                    assert!(rect.right() <= bounds.right());
                     assert!(rect.top() >= heading.pos.y + heading.galley.size().y);
-                    assert!(rect.bottom() <= size.y - 8.0);
+                    assert!(rect.bottom() <= bounds.bottom());
                     previous = Some(rect);
                     assert!(output.shapes.iter().any(|shape| matches!(
                         &shape.shape, egui::Shape::Path(path)
@@ -5466,7 +5556,7 @@ mod tests {
                 }
                 if count > 0 {
                     let apply = header_text(&output, "Apply selection");
-                    assert!(apply.pos.y + apply.galley.size().y <= size.y - 8.0);
+                    assert!(apply.pos.y + apply.galley.size().y <= bounds.bottom());
                     for label in ["Channel 0", "Channel 1"] {
                         assert!(settings_row_rect(&output, label).bottom() < heading.pos.y);
                     }
@@ -5491,23 +5581,26 @@ mod tests {
                 app.settings_selection.clear();
                 app.busy = true;
                 let mut output = settings_frame(&ctx, &mut app, size, vec![]);
+                let bounds = settings_content_rect(&ctx);
+                assert_near(bounds.center().x, size.x / 2.0);
+                assert_near(bounds.center().y, size.y / 2.0);
                 for label in [
                     "Selected channels · click to remove",
                     "Available channels · click to add",
                     "⟳",
                 ] {
                     let text = header_text(&output, label);
-                    assert!(text.pos.x >= 8.0);
-                    assert!(text.pos.x + text.galley.size().x <= size.x - 8.0);
+                    assert!(text.pos.x >= bounds.left());
+                    assert!(text.pos.x + text.galley.size().x <= bounds.right());
                 }
                 for label in ["Channel 0", "Channel 1"].into_iter().take(count.min(2)) {
                     let row = settings_row_rect(&output, label);
                     assert_eq!(row.height(), 48.0);
-                    assert!(row.bottom() <= size.y - 8.0);
+                    assert!(row.bottom() <= bounds.bottom());
                 }
                 let scroll = |delta| {
                     vec![
-                        egui::Event::PointerMoved(egui::pos2(size.x - 20.0, size.y - 20.0)),
+                        egui::Event::PointerMoved(bounds.right_bottom() - Vec2::splat(4.0)),
                         egui::Event::MouseWheel {
                             unit: egui::MouseWheelUnit::Point,
                             delta: Vec2::new(0.0, delta),
@@ -5542,10 +5635,17 @@ mod tests {
                     assert!(app.settings_open);
                     output = settings_frame(&ctx, &mut app, size, vec![]);
                 }
-                output = settings_frame(&ctx, &mut app, size, vec![]);
+                for _ in 0..10 {
+                    output = settings_frame(&ctx, &mut app, size, scroll(-500.0));
+                }
                 if count > 0 {
                     let apply = header_text(&output, "Apply selection");
-                    assert!(apply.pos.y + apply.galley.size().y <= size.y - 8.0);
+                    assert!(
+                        apply.pos.y + apply.galley.size().y <= bounds.bottom(),
+                        "{scale} {count}: apply {:?}, initial bounds {bounds:?}, current bounds {:?}",
+                        egui::Rect::from_min_size(apply.pos, apply.galley.size()),
+                        settings_content_rect(&ctx),
+                    );
                     let center = apply.pos + apply.galley.size() / 2.0;
                     assert!(output.shapes.iter().any(|shape| matches!(
                         &shape.shape, egui::Shape::Rect(rect)
@@ -5687,6 +5787,7 @@ mod tests {
                 let mut app = settings_app(count);
                 app.settings_selection.clear();
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
+                let bounds = settings_content_rect(&ctx);
                 let title = header_text(&output, "Settings");
                 assert_near(
                     title.pos.x + title.galley.mesh_bounds.center().x,
@@ -5701,7 +5802,7 @@ mod tests {
                 assert_eq!(selected.galley.rows.len(), 1);
                 assert_eq!(available.galley.rows.len(), 1);
                 assert!(selected.pos.x + selected.galley.size().x < size.x / 2.0);
-                assert!(reload.pos.x + reload.galley.size().x < size.x - 8.0);
+                assert!(reload.pos.x + reload.galley.size().x < bounds.right());
                 assert!(ctx.fonts(|fonts| {
                     fonts.has_glyphs(&egui::FontId::proportional(22.0), "←⟳")
                 }));
@@ -5722,8 +5823,8 @@ mod tests {
                     })
                     .expect("apply button");
                 assert!(apply_rect.contains(apply.pos));
-                assert_near(apply_rect.right(), size.x - 8.0);
-                assert!(apply_rect.bottom() <= size.y);
+                assert_near(apply_rect.right(), bounds.right());
+                assert!(apply_rect.bottom() <= bounds.bottom());
                 for (index, label) in ["Channel 0", "Channel 1"].iter().enumerate() {
                     let row = settings_row_rect(&output, label);
                     assert_eq!(row.height(), 48.0);
@@ -5746,12 +5847,13 @@ mod tests {
                 }
                 if count == 100 {
                     let right = header_text(&output, "Channel 1").pos;
+                    let left = settings_row_rect(&output, "Channel 0").center();
                     let scrolled = settings_frame(
                         &ctx,
                         &mut app,
                         size,
                         vec![
-                            egui::Event::PointerMoved(egui::pos2(150.0, 250.0)),
+                            egui::Event::PointerMoved(left),
                             egui::Event::MouseWheel {
                                 unit: egui::MouseWheelUnit::Point,
                                 delta: Vec2::new(0.0, -250.0),
@@ -5766,6 +5868,118 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(1100.0, 760.0);
+        let mut app = scrolling_app(100);
+        app.error = Some("modal error".into());
+        app.preference_error = Some("modal preference error".into());
+        app.notice = Some("modal notice".into());
+        app.open_settings();
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        let feed = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        assert!(!feed.cards.is_empty());
+        let popup = egui::containers::AreaState::load(&ctx, egui::Id::new("settings_popup"))
+            .unwrap()
+            .rect();
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(popup));
+        assert_near(popup.center().x, size.x / 2.0);
+        assert_near(popup.center().y, size.y / 2.0);
+        let backdrop = output
+            .shapes
+            .iter()
+            .position(|shape| {
+                matches!(
+                    &shape.shape, egui::Shape::Rect(rect)
+                        if rect.fill == Color32::from_black_alpha(144)
+                            && rect.rect == ctx.screen_rect()
+                )
+            })
+            .expect("full-screen dim backdrop");
+        assert!(output.shapes[..backdrop].iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.job.text == "video 0"
+        )));
+        for label in [
+            "Settings",
+            "modal error",
+            "modal preference error",
+            "modal notice",
+        ] {
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, shape)| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some((index, text)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 1, "{label}");
+            assert!(texts[0].0 > backdrop);
+            assert!(popup.contains_rect(egui::Rect::from_min_size(
+                texts[0].1.pos,
+                texts[0].1.galley.size()
+            )));
+        }
+        let background = egui::pos2(40.0, 180.0);
+        assert!(!popup.contains(background));
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        settings_click(&ctx, &mut app, background);
+        let clicked = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        assert!(clicked
+            .cards
+            .iter()
+            .any(|card| card.rect.contains(background)));
+        assert!(clicked.cards.iter().all(|card| !card.clicked));
+        assert_eq!(app.error.as_deref(), Some("modal error"));
+        assert!(app.playing.is_none());
+        settings_click(
+            &ctx,
+            &mut app,
+            egui::pos2(size.x - 29.0, HEADER_HEIGHT / 2.0),
+        );
+        assert!(!app.profile_open);
+        let (scroll_id, offset, _, _) = feed.scroll.unwrap();
+        settings_frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(background),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -400.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        settings_frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(
+            egui::scroll_area::State::load(&ctx, scroll_id)
+                .unwrap()
+                .offset
+                .y,
+            offset
+        );
+        let mut reached = HashSet::new();
+        for _ in 0..20 {
+            settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
+            if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                assert!(!feed.cards.iter().any(|card| card.id == id));
+                for theme in Theme::ALL {
+                    if id == egui::Id::new(("theme", theme)) {
+                        reached.insert(theme);
+                    }
+                }
+            }
+        }
+        assert_eq!(reached.len(), 10);
+        assert!(app.settings_open);
     }
 
     #[test]
