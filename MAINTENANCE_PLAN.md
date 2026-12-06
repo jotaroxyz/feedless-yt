@@ -9,7 +9,7 @@
 - [x] batch 2: module boundaries and runtime configuration (audit 4, 10)
   - move models, authentication, youtube access, storage, theme, app coordination, and rendering to cohesive modules with their tests
   - discover the oauth client beside the executable, with a development fallback
-- [ ] batch 3: ui contracts (audit 7, 8, 9)
+- [x] batch 3: ui contracts (audit 7, 8, 9)
   - share card measurements between rendering and virtual layout
   - identify profile menu actions explicitly
   - locate test controls through recorded response identities and rectangles
@@ -20,3 +20,4 @@ each batch: implementation, formatting, locked tests, strict all-target clippy, 
 
 batch 1: approved after identifier-validation correction; 103 tests, formatting, and strict clippy passed.
 batch 2: independently approved; all 103 prior tests retained, 114 tests passed, formatting, strict clippy, and release build passed.
+batch 3: independently approved; all 114 prior tests retained, 118 tests passed, formatting, strict clippy, and release build passed.

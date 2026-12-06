@@ -12,6 +12,73 @@ use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 const CARD_GAP: f32 = 18.0;
 
+#[derive(Clone, Copy)]
+struct VideoCardMetrics {
+    title_size: f32,
+    metadata_size: f32,
+    initials_size: f32,
+    title_rows: usize,
+    metadata_rows: usize,
+    avatar_size: f32,
+    avatar_gap: f32,
+    top_gap: f32,
+    title_metadata_gap: f32,
+    bottom_padding: f32,
+    thumbnail_aspect: Vec2,
+}
+
+const VIDEO_CARD_METRICS: VideoCardMetrics = VideoCardMetrics {
+    title_size: 15.0,
+    metadata_size: 12.0,
+    initials_size: 13.0,
+    title_rows: 2,
+    metadata_rows: 1,
+    avatar_size: 36.0,
+    avatar_gap: 12.0,
+    top_gap: 8.0,
+    title_metadata_gap: 3.0,
+    bottom_padding: 5.0,
+    thumbnail_aspect: Vec2::new(16.0, 9.0),
+};
+
+impl VideoCardMetrics {
+    fn image_height(self, width: f32) -> f32 {
+        width * self.thumbnail_aspect.y / self.thumbnail_aspect.x
+    }
+
+    fn text_gutter(self) -> f32 {
+        self.avatar_size + self.avatar_gap
+    }
+
+    fn body_height(self, ctx: &egui::Context) -> f32 {
+        let text_height = ctx.fonts(|fonts| {
+            // round wrapped rows up; egui rounds a single-row galley to the nearest ui point.
+            let title_height = fonts
+                .row_height(&egui::FontId::proportional(self.title_size))
+                .ceil()
+                * self.title_rows as f32;
+            let metadata_row = fonts.row_height(&egui::FontId::proportional(self.metadata_size));
+            let metadata_height = if self.metadata_rows == 1 {
+                metadata_row.round()
+            } else {
+                metadata_row.ceil() * self.metadata_rows as f32
+            };
+            title_height + self.title_metadata_gap + metadata_height
+        });
+        self.top_gap + self.avatar_size.max(text_height) + self.bottom_padding
+    }
+
+    fn height(self, ctx: &egui::Context, width: f32) -> f32 {
+        self.image_height(width) + self.body_height(ctx)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProfileMenuAction {
+    Settings,
+    Logout,
+}
+
 impl FeedlessApp {
     pub(super) fn central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -232,12 +299,12 @@ impl FeedlessApp {
                     visuals.bg_stroke = Stroke::NONE;
                     visuals.expansion = 0.0;
                 }
-                if profile_menu_button(ui, "Settings", true).clicked() {
+                if profile_menu_button(ui, ProfileMenuAction::Settings, true).clicked() {
                     self.open_settings();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
                 ui.add(egui::Separator::default().spacing(2.0));
-                if profile_menu_button(ui, "Log out", !self.busy()).clicked() {
+                if profile_menu_button(ui, ProfileMenuAction::Logout, !self.busy()).clicked() {
                     self.logout();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
@@ -287,7 +354,7 @@ impl FeedlessApp {
         let mut clicked = None;
         let (columns, width) = grid_layout(ui.available_width());
         let rows = self.videos.len().div_ceil(columns);
-        let card_height = video_card_height(width);
+        let card_height = VIDEO_CARD_METRICS.height(ctx, width);
         let pitch = card_height + CARD_GAP;
         let height = 12.0 + rows as f32 * pitch - CARD_GAP;
         // floating scrollbars leave the available width unchanged; clamp before show_rows lays out.
@@ -335,6 +402,8 @@ impl FeedlessApp {
     }
 
     pub(super) fn settings_popup(&mut self, ctx: &egui::Context) {
+        #[cfg(test)]
+        tests::reset_settings_records();
         if !self.settings_open {
             return;
         }
@@ -521,6 +590,8 @@ fn settings_channel_row(
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    #[cfg(test)]
+    tests::record_channel(&channel.channel_id, &response, ui.clip_rect());
     let label = format!(
         "Move {} to {} channels",
         channel.title,
@@ -589,6 +660,8 @@ fn theme_swatch(ui: &mut egui::Ui, theme: Theme, selected: bool) -> egui::Respon
     let response = ui
         .interact(rect, egui::Id::new(("theme", theme)), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    #[cfg(test)]
+    tests::record_theme(theme, &response, ui.clip_rect());
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -644,14 +717,20 @@ fn theme_swatch(ui: &mut egui::Ui, theme: Theme, selected: bool) -> egui::Respon
     }
 }
 
-fn profile_menu_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+fn profile_menu_button(
+    ui: &mut egui::Ui,
+    action: ProfileMenuAction,
+    enabled: bool,
+) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         ui.spacing_mut().button_padding.x = 12.0;
-        let log_out = label == "Log out";
-        let color = if log_out {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().text_color()
+        let label = match action {
+            ProfileMenuAction::Settings => "Settings",
+            ProfileMenuAction::Logout => "Log out",
+        };
+        let color = match action {
+            ProfileMenuAction::Settings => ui.visuals().text_color(),
+            ProfileMenuAction::Logout => ui.visuals().error_fg_color,
         };
         let mut text = egui::text::LayoutJob::simple_singleline(
             label.into(),
@@ -673,34 +752,38 @@ fn profile_menu_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::R
         );
         let painter = ui.painter();
         let stroke = Stroke::new(1.5_f32, color);
-        if log_out {
-            painter.add(egui::Shape::line(
-                vec![
-                    center + Vec2::new(0.0, -7.0),
-                    center + Vec2::new(-7.0, -7.0),
-                    center + Vec2::new(-7.0, 7.0),
-                    center + Vec2::new(0.0, 7.0),
-                ],
-                stroke,
-            ));
-            painter.line_segment(
-                [center + Vec2::new(-3.0, 0.0), center + Vec2::new(8.0, 0.0)],
-                stroke,
-            );
-            painter.add(egui::Shape::line(
-                vec![
-                    center + Vec2::new(4.0, -4.0),
-                    center + Vec2::new(8.0, 0.0),
-                    center + Vec2::new(4.0, 4.0),
-                ],
-                stroke,
-            ));
-        } else {
-            painter.circle_stroke(center, 5.0, stroke);
-            painter.circle_stroke(center, 2.0, stroke);
-            for tooth in 0..8 {
-                let direction = Vec2::angled(tooth as f32 * std::f32::consts::TAU / 8.0);
-                painter.line_segment([center + direction * 5.0, center + direction * 8.0], stroke);
+        match action {
+            ProfileMenuAction::Logout => {
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + Vec2::new(0.0, -7.0),
+                        center + Vec2::new(-7.0, -7.0),
+                        center + Vec2::new(-7.0, 7.0),
+                        center + Vec2::new(0.0, 7.0),
+                    ],
+                    stroke,
+                ));
+                painter.line_segment(
+                    [center + Vec2::new(-3.0, 0.0), center + Vec2::new(8.0, 0.0)],
+                    stroke,
+                );
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + Vec2::new(4.0, -4.0),
+                        center + Vec2::new(8.0, 0.0),
+                        center + Vec2::new(4.0, 4.0),
+                    ],
+                    stroke,
+                ));
+            }
+            ProfileMenuAction::Settings => {
+                painter.circle_stroke(center, 5.0, stroke);
+                painter.circle_stroke(center, 2.0, stroke);
+                for tooth in 0..8 {
+                    let direction = Vec2::angled(tooth as f32 * std::f32::consts::TAU / 8.0);
+                    painter
+                        .line_segment([center + direction * 5.0, center + direction * 8.0], stroke);
+                }
             }
         }
         response
@@ -769,10 +852,6 @@ fn grid_layout(available: f32) -> (usize, f32) {
     )
 }
 
-fn video_card_height(width: f32) -> f32 {
-    width * 9.0 / 16.0 + 72.0
-}
-
 fn fit_player_rect(available: egui::Rect) -> egui::Rect {
     let width = available
         .width()
@@ -806,8 +885,9 @@ fn video_card(
     images: &mut images::ImageCache,
     width: f32,
 ) -> bool {
-    let image_height = width * 9.0 / 16.0;
-    let (_, rect) = ui.allocate_space(Vec2::new(width, video_card_height(width)));
+    let metrics = VIDEO_CARD_METRICS;
+    let image_height = metrics.image_height(width);
+    let (_, rect) = ui.allocate_space(Vec2::new(width, metrics.height(ui.ctx(), width)));
     let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
     let response = ui.interact(
         rect,
@@ -870,34 +950,37 @@ fn video_card(
                 .galley(badge.min + Vec2::new(4.0, 2.0), galley, Color32::WHITE);
         }
         let avatar = egui::Rect::from_min_size(
-            rect.min + Vec2::new(0.0, image_height + 8.0),
-            Vec2::splat(36.0),
+            rect.min + Vec2::new(0.0, image_height + metrics.top_gap),
+            Vec2::splat(metrics.avatar_size),
         );
         if let Some(texture) = creator_photo.and_then(|url| images.get(ui.ctx(), url)) {
             egui::Image::new(&texture)
-                .rounding(18.0)
+                .rounding(metrics.avatar_size / 2.0)
                 .paint_at(ui, avatar);
         } else {
-            ui.painter()
-                .circle_filled(avatar.center(), 18.0, ui.visuals().selection.bg_fill);
+            ui.painter().circle_filled(
+                avatar.center(),
+                metrics.avatar_size / 2.0,
+                ui.visuals().selection.bg_fill,
+            );
             ui.painter().text(
                 avatar.center(),
                 egui::Align2::CENTER_CENTER,
                 initials(&video.channel_title),
-                egui::FontId::proportional(13.0),
+                egui::FontId::proportional(metrics.initials_size),
                 ui.visuals().selection.stroke.color,
             );
         }
-        let text_width = (width - 48.0).max(0.0);
+        let text_width = (width - metrics.text_gutter()).max(0.0);
         let title = ui.painter().layout_job(card_text_job(
             &video.title,
             text_width,
-            2,
-            15.0,
+            metrics.title_rows,
+            metrics.title_size,
             ui.visuals().text_color(),
         ));
-        let title_pos = rect.min + Vec2::new(48.0, image_height + 8.0);
-        let metadata_pos = title_pos + Vec2::new(0.0, title.size().y + 3.0);
+        let title_pos = rect.min + Vec2::new(metrics.text_gutter(), image_height + metrics.top_gap);
+        let metadata_pos = title_pos + Vec2::new(0.0, title.size().y + metrics.title_metadata_gap);
         ui.painter()
             .galley(title_pos, title, ui.visuals().text_color());
 
@@ -905,13 +988,17 @@ fn video_card(
         let details = video_details(video, Utc::now());
         let suffix = ui.painter().layout_no_wrap(
             format!(" · {details}"),
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(metrics.metadata_size),
             color,
         );
         let channel_width = text_width - suffix.size().x;
         let ellipsis_width = ui
             .painter()
-            .layout_no_wrap("…".into(), egui::FontId::proportional(12.0), color)
+            .layout_no_wrap(
+                "…".into(),
+                egui::FontId::proportional(metrics.metadata_size),
+                color,
+            )
             .size()
             .x;
         let painter =
@@ -924,15 +1011,21 @@ fn video_card(
             let channel = painter.layout_job(card_text_job(
                 &video.channel_title,
                 channel_width,
-                1,
-                12.0,
+                metrics.metadata_rows,
+                metrics.metadata_size,
                 color,
             ));
             let suffix_pos = metadata_pos + Vec2::new(channel.size().x, 0.0);
             painter.galley(metadata_pos, channel, color);
             painter.galley(suffix_pos, suffix, color);
         } else {
-            let details = painter.layout_job(card_text_job(&details, text_width, 1, 12.0, color));
+            let details = painter.layout_job(card_text_job(
+                &details,
+                text_width,
+                metrics.metadata_rows,
+                metrics.metadata_size,
+                color,
+            ));
             painter.galley(metadata_pos, details, color);
         }
     }
@@ -946,7 +1039,8 @@ mod tests {
     };
     use super::{
         alert, brand, card_text_job, grid_layout, primary_button, profile_menu_button,
-        secondary_button, video_card, video_card_height, CARD_GAP,
+        secondary_button, video_card, ProfileMenuAction, VideoCardMetrics, CARD_GAP,
+        VIDEO_CARD_METRICS,
     };
     use crate::auth::OAuthClient;
     use crate::images;
@@ -984,8 +1078,60 @@ mod tests {
         scroll: Option<(egui::Id, f32, Vec2, egui::Rect)>,
     }
 
+    #[derive(Clone, Copy, Debug)]
+    struct ResponseRecord {
+        id: egui::Id,
+        rect: egui::Rect,
+        clip: egui::Rect,
+    }
+
+    #[derive(Default)]
+    struct SettingsFrame {
+        channels: HashMap<String, ResponseRecord>,
+        themes: HashMap<Theme, ResponseRecord>,
+    }
+
     thread_local! {
         static FEED_FRAME: std::cell::RefCell<Option<FeedFrame>> = const { std::cell::RefCell::new(None) };
+        static SETTINGS_FRAME: std::cell::RefCell<SettingsFrame> = std::cell::RefCell::new(SettingsFrame::default());
+    }
+
+    pub(super) fn reset_settings_records() {
+        SETTINGS_FRAME.with_borrow_mut(|frame| *frame = SettingsFrame::default());
+    }
+
+    pub(super) fn record_channel(channel_id: &str, response: &egui::Response, clip: egui::Rect) {
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.channels.insert(
+                channel_id.to_owned(),
+                ResponseRecord {
+                    id: response.id,
+                    rect: response.rect,
+                    clip,
+                },
+            );
+        });
+    }
+
+    pub(super) fn record_theme(theme: Theme, response: &egui::Response, clip: egui::Rect) {
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.themes.insert(
+                theme,
+                ResponseRecord {
+                    id: response.id,
+                    rect: response.rect,
+                    clip,
+                },
+            );
+        });
+    }
+
+    fn settings_channel(channel_id: &str) -> ResponseRecord {
+        SETTINGS_FRAME.with_borrow(|frame| frame.channels[channel_id])
+    }
+
+    fn settings_theme(theme: Theme) -> ResponseRecord {
+        SETTINGS_FRAME.with_borrow(|frame| frame.themes[&theme])
     }
 
     pub(super) fn record_card(video: &Video, response: &egui::Response, clip: egui::Rect) {
@@ -1134,7 +1280,8 @@ mod tests {
         );
         let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
         // include discarded sizing passes in the construction budget.
-        let visible_rows = (size.y / (video_card_height(frame.width) + CARD_GAP)).ceil() as usize;
+        let visible_rows =
+            (size.y / (VIDEO_CARD_METRICS.height(ctx, frame.width) + CARD_GAP)).ceil() as usize;
         assert!(constructions <= (visible_rows + 2) * frame.columns * 2);
         frame
     }
@@ -1259,43 +1406,12 @@ mod tests {
         output.unwrap()
     }
 
-    fn settings_row_rect(output: &egui::FullOutput, title: &str) -> egui::Rect {
-        let text = header_text(output, title);
-        output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect)
-                    if rect.rect.height() == 48.0 && rect.rect.contains(text.pos) =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .expect("channel row")
-    }
-
     fn has_text(output: &egui::FullOutput, label: &str) -> bool {
         output.shapes.iter().any(|shape| {
             matches!(
                 &shape.shape, egui::Shape::Text(text) if text.galley.job.text == label
             )
         })
-    }
-
-    fn swatch_center(output: &egui::FullOutput, theme: Theme) -> egui::Pos2 {
-        output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Circle(circle)
-                    if circle.radius == 16.0 && circle.fill == theme.palette().background =>
-                {
-                    Some(circle.center)
-                }
-                _ => None,
-            })
-            .expect("theme swatch")
     }
 
     fn key_press(key: egui::Key) -> Vec<egui::Event> {
@@ -1321,7 +1437,7 @@ mod tests {
                 let top = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
                 let (_, _, extent, viewport) = top.scroll.unwrap();
                 assert_eq!(top.columns, columns);
-                let pitch = video_card_height(top.width) + CARD_GAP;
+                let pitch = VIDEO_CARD_METRICS.height(&ctx, top.width) + CARD_GAP;
                 let max_offset = (extent.y - viewport.height()).max(0.0);
                 // include row transitions: the inset must not hide an intersecting previous card.
                 assert!(CARD_GAP - 12.0 > ctx.style().visuals.clip_rect_margin);
@@ -1379,7 +1495,7 @@ mod tests {
                                     (index % columns) as f32 * (frame.width + CARD_GAP),
                                     12.0 + (index / columns) as f32 * pitch - offset,
                                 ),
-                            Vec2::new(frame.width, video_card_height(frame.width)),
+                            Vec2::new(frame.width, VIDEO_CARD_METRICS.height(&ctx, frame.width)),
                         );
                         let constructed = (first * columns..last * columns).contains(&index);
                         assert!(
@@ -1424,7 +1540,7 @@ mod tests {
             let (_, offset, extent, viewport) = frame.scroll.unwrap();
             assert_near(offset, (extent.y - viewport.height()).max(0.0));
             assert!(frame.cards.iter().any(|card| card.visible));
-            let pitch = video_card_height(frame.width) + CARD_GAP;
+            let pitch = VIDEO_CARD_METRICS.height(&ctx, frame.width) + CARD_GAP;
             for (index, card) in frame.cards.iter().enumerate() {
                 assert_near(
                     card.rect.top(),
@@ -1646,6 +1762,140 @@ mod tests {
                 assert!(bounds.bottom() <= content.bottom());
                 assert!((bounds.width() / bounds.height() - 16.0 / 9.0).abs() < 0.001);
                 assert!(bounds.left() >= 0.0 && bounds.right() <= size.x);
+            });
+        }
+    }
+
+    #[test]
+    fn video_card_metrics_bound_real_galleys_at_each_zoom() {
+        for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            ctx.set_zoom_factor(zoom);
+            let _ = ctx.run(header_input(760.0, vec![]), |_| {});
+            let mut app = FeedlessApp::default();
+            let mut video = synthetic_video("short");
+            for (label, rows) in [("short".to_owned(), 1), ("long title ".repeat(40), 2)] {
+                video.title = label;
+                let output = ctx.run(header_input(760.0, vec![]), |ctx| {
+                    app.header(ctx);
+                    FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        video_card(ui, &video, None, &mut app.images, 260.0);
+                    });
+                });
+                let card = FEED_FRAME
+                    .with_borrow_mut(Option::take)
+                    .unwrap()
+                    .cards
+                    .remove(0);
+                let metrics = VIDEO_CARD_METRICS;
+                assert_eq!(card.rect.height(), 260.0 * 9.0 / 16.0 + 72.0);
+                assert_eq!(metrics.body_height(&ctx), 72.0);
+                ctx.fonts(|fonts| {
+                    assert_eq!(
+                        fonts
+                            .row_height(&egui::FontId::proportional(metrics.title_size))
+                            .ceil(),
+                        20.0
+                    );
+                    assert_eq!(
+                        fonts
+                            .row_height(&egui::FontId::proportional(metrics.metadata_size))
+                            .round(),
+                        16.0
+                    );
+                });
+                let title = header_text(&output, &video.title);
+                assert_eq!(title.galley.rows.len(), rows);
+                let metadata = header_text(&output, &video.channel_title);
+                assert_near(
+                    metadata.pos.y,
+                    title.pos.y + title.galley.size().y + metrics.title_metadata_gap,
+                );
+                assert!(
+                    metadata.pos.y + metadata.galley.size().y
+                        <= card.rect.bottom() - metrics.bottom_padding
+                );
+                assert_eq!(
+                    title.galley.job.sections[0].format.font_id.size,
+                    metrics.title_size
+                );
+                assert_eq!(
+                    metadata.galley.job.sections[0].format.font_id.size,
+                    metrics.metadata_size
+                );
+            }
+            let _ = ctx.run(header_input(760.0, vec![]), |ctx| {
+                for metrics in [
+                    VIDEO_CARD_METRICS,
+                    VideoCardMetrics {
+                        title_size: 17.0,
+                        metadata_size: 13.0,
+                        title_rows: 3,
+                        metadata_rows: 2,
+                        title_metadata_gap: 7.0,
+                        top_gap: 11.0,
+                        bottom_padding: 9.0,
+                        avatar_size: 42.0,
+                        avatar_gap: 15.0,
+                        thumbnail_aspect: Vec2::new(4.0, 3.0),
+                        ..VIDEO_CARD_METRICS
+                    },
+                    VideoCardMetrics {
+                        avatar_size: 100.0,
+                        ..VIDEO_CARD_METRICS
+                    },
+                ] {
+                    let title_row = ctx.fonts(|fonts| {
+                        fonts.row_height(&egui::FontId::proportional(metrics.title_size))
+                    });
+                    assert!(
+                        metrics.body_height(ctx)
+                            >= metrics.top_gap + metrics.avatar_size + metrics.bottom_padding
+                    );
+                    assert_eq!(
+                        metrics.text_gutter(),
+                        metrics.avatar_size + metrics.avatar_gap
+                    );
+                    for width in [100.0, 260.0, 700.0] {
+                        assert_eq!(
+                            metrics.height(ctx, width),
+                            metrics.image_height(width) + metrics.body_height(ctx)
+                        );
+                        for rows in 1..=metrics.title_rows {
+                            let title = ctx.fonts(|fonts| {
+                                fonts.layout_job(card_text_job(
+                                    &"title ".repeat(100),
+                                    (width - metrics.text_gutter()).max(1.0),
+                                    rows,
+                                    metrics.title_size,
+                                    Color32::WHITE,
+                                ))
+                            });
+                            let metadata = ctx.fonts(|fonts| {
+                                fonts.layout_job(card_text_job(
+                                    &"metadata ".repeat(100),
+                                    (width - metrics.text_gutter()).max(1.0),
+                                    metrics.metadata_rows,
+                                    metrics.metadata_size,
+                                    Color32::WHITE,
+                                ))
+                            });
+                            assert_eq!(title.rows.len(), rows);
+                            assert_eq!(metadata.rows.len(), metrics.metadata_rows);
+                            assert!(title.size().y <= title_row.ceil() * rows as f32);
+                            assert!(
+                                metrics.top_gap
+                                    + title.size().y
+                                    + metrics.title_metadata_gap
+                                    + metadata.size().y
+                                    + metrics.bottom_padding
+                                    <= metrics.body_height(ctx)
+                            );
+                        }
+                    }
+                }
             });
         }
     }
@@ -2739,7 +2989,7 @@ mod tests {
             apply_theme(&ctx);
             let _ = ctx.run(header_input(760.0, vec![]), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    profile_menu_button(ui, "Log out", enabled).request_focus();
+                    profile_menu_button(ui, ProfileMenuAction::Logout, enabled).request_focus();
                 });
             });
             let output = ctx.run(
@@ -2755,7 +3005,7 @@ mod tests {
                 ),
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let response = profile_menu_button(ui, "Log out", enabled);
+                        let response = profile_menu_button(ui, ProfileMenuAction::Logout, enabled);
                         assert_eq!(response.enabled(), enabled);
                         assert_eq!(response.clicked(), enabled);
                     });
@@ -2919,8 +3169,8 @@ mod tests {
             let cancellation = owner.cancellation();
             app.feed_owner = Some(owner);
             let size = Vec2::new(760.0, 624.0);
-            let output = settings_frame(&ctx, &mut app, size, vec![]);
-            let center = swatch_center(&output, Theme::LightTeal);
+            settings_frame(&ctx, &mut app, size, vec![]);
+            let center = settings_theme(Theme::LightTeal).rect.center();
             settings_click(&ctx, &mut app, center);
             assert_eq!(app.preferences.theme, Theme::LightTeal);
             assert_eq!(
@@ -2933,7 +3183,7 @@ mod tests {
                 Theme::LightTeal.palette().background
             );
             assert_eq!(has_text(&output, "Apply selection"), count > 0);
-            let id = egui::Id::new(("theme", Theme::DarkAmber));
+            let id = settings_theme(Theme::DarkAmber).id;
             ctx.memory_mut(|memory| memory.request_focus(id));
             let focused = settings_frame(&ctx, &mut app, size, vec![]);
             assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
@@ -2944,7 +3194,7 @@ mod tests {
                 (egui::Key::Enter, Theme::DarkAmber),
                 (egui::Key::Space, Theme::DarkRose),
             ] {
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(("theme", theme))));
+                ctx.memory_mut(|memory| memory.request_focus(settings_theme(theme).id));
                 settings_frame(&ctx, &mut app, size, vec![]);
                 settings_frame(&ctx, &mut app, size, key_press(key));
                 assert_eq!(app.preferences.theme, theme);
@@ -2973,7 +3223,7 @@ mod tests {
         for _ in 0..15 {
             let output = settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
             for theme in Theme::ALL {
-                if ctx.memory(|memory| memory.focused()) == Some(egui::Id::new(("theme", theme))) {
+                if ctx.memory(|memory| memory.focused()) == Some(settings_theme(theme).id) {
                     reached.insert(theme);
                     assert!(output.platform_output.events.iter().any(|event| matches!(
                         event, egui::output::OutputEvent::FocusGained(info)
@@ -2985,8 +3235,8 @@ mod tests {
         }
         assert_eq!(reached.len(), 10);
         ctx.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap()));
-        let output = settings_frame(&ctx, &mut app, size, vec![]);
-        let center = swatch_center(&output, Theme::DarkViolet);
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let center = settings_theme(Theme::DarkViolet).rect.center();
         for _ in 0..3 {
             settings_frame(
                 &ctx,
@@ -3020,8 +3270,13 @@ mod tests {
                 let heading = header_text(&output, "Theme");
                 let mut previous = None;
                 for (index, option) in Theme::ALL.into_iter().enumerate() {
-                    let center = swatch_center(&output, option);
-                    let rect = egui::Rect::from_center_size(center, Vec2::splat(44.0));
+                    let rect = settings_theme(option).rect;
+                    assert_eq!(rect.size(), Vec2::splat(44.0));
+                    assert!(output.shapes.iter().any(|shape| matches!(
+                        &shape.shape, egui::Shape::Circle(circle)
+                            if circle.center == rect.center() && circle.radius == 16.0
+                                && circle.fill == option.palette().background
+                    )));
                     if let Some(previous) = previous {
                         let previous: egui::Rect = previous;
                         if index % 5 == 0 {
@@ -3047,8 +3302,8 @@ mod tests {
                 if count > 0 {
                     let apply = header_text(&output, "Apply selection");
                     assert!(apply.pos.y + apply.galley.size().y <= bounds.bottom());
-                    for label in ["Channel 0", "Channel 1"] {
-                        assert!(settings_row_rect(&output, label).bottom() < heading.pos.y);
+                    for channel_id in ["channel-0", "channel-1"] {
+                        assert!(settings_channel(channel_id).rect.bottom() < heading.pos.y);
                     }
                 }
             }
@@ -3083,8 +3338,8 @@ mod tests {
                     assert!(text.pos.x >= bounds.left());
                     assert!(text.pos.x + text.galley.size().x <= bounds.right());
                 }
-                for label in ["Channel 0", "Channel 1"].into_iter().take(count.min(2)) {
-                    let row = settings_row_rect(&output, label);
+                for channel_id in ["channel-0", "channel-1"].into_iter().take(count.min(2)) {
+                    let row = settings_channel(channel_id).rect;
                     assert_eq!(row.height(), 48.0);
                     assert!(row.bottom() <= bounds.bottom());
                 }
@@ -3102,20 +3357,10 @@ mod tests {
                     output = settings_frame(&ctx, &mut app, size, scroll(-500.0));
                 }
                 for theme in Theme::ALL {
-                    let center = swatch_center(&output, theme);
-                    let rect = egui::Rect::from_center_size(center, Vec2::splat(44.0));
-                    let clip = output
-                        .shapes
-                        .iter()
-                        .find_map(|shape| match &shape.shape {
-                            egui::Shape::Circle(circle)
-                                if circle.radius == 16.0 && circle.center == center =>
-                            {
-                                Some(shape.clip_rect)
-                            }
-                            _ => None,
-                        })
-                        .unwrap();
+                    let swatch = settings_theme(theme);
+                    let rect = swatch.rect;
+                    let center = rect.center();
+                    let clip = swatch.clip;
                     assert!(
                         clip.contains_rect(rect),
                         "{scale} {count} {theme:?}: {rect:?} in {clip:?}"
@@ -3157,16 +3402,15 @@ mod tests {
                         output = settings_frame(&ctx, &mut app, size, vec![]);
                     }
                     for theme in Theme::ALL {
-                        if ctx.memory(|memory| memory.focused())
-                            == Some(egui::Id::new(("theme", theme)))
-                        {
-                            let center = swatch_center(&output, theme);
-                            let rect = egui::Rect::from_center_size(center, Vec2::splat(44.0));
+                        let swatch = settings_theme(theme);
+                        if ctx.memory(|memory| memory.focused()) == Some(swatch.id) {
+                            let rect = swatch.rect;
+                            let center = rect.center();
+                            assert!(swatch.clip.contains_rect(rect));
                             assert!(
                                 output.shapes.iter().any(|shape| matches!(
                                     &shape.shape, egui::Shape::Circle(circle)
                                         if circle.center == center && circle.radius == 21.0
-                                            && shape.clip_rect.contains_rect(rect)
                                 )),
                                 "focused swatch clipped at {scale}: {theme:?}"
                             );
@@ -3316,8 +3560,11 @@ mod tests {
                 assert_near(apply_rect.right(), bounds.right());
                 assert!(apply_rect.bottom() <= bounds.bottom());
                 for (index, label) in ["Channel 0", "Channel 1"].iter().enumerate() {
-                    let row = settings_row_rect(&output, label);
+                    let row = settings_channel(&format!("channel-{index}")).rect;
                     assert_eq!(row.height(), 48.0);
+                    assert!(output.shapes.iter().any(|shape| matches!(
+                        &shape.shape, egui::Shape::Rect(paint) if paint.rect == row
+                    )));
                     assert_eq!(row.center().x < size.x / 2.0, index == 0);
                     assert!(row.top() > selected.pos.y);
                     assert!(row.bottom() < apply_rect.top());
@@ -3337,7 +3584,7 @@ mod tests {
                 }
                 if count == 100 {
                     let right = header_text(&output, "Channel 1").pos;
-                    let left = settings_row_rect(&output, "Channel 0").center();
+                    let left = settings_channel("channel-0").rect.center();
                     let scrolled = settings_frame(
                         &ctx,
                         &mut app,
@@ -3462,7 +3709,7 @@ mod tests {
             if let Some(id) = ctx.memory(|memory| memory.focused()) {
                 assert!(!feed.cards.iter().any(|card| card.id == id));
                 for theme in Theme::ALL {
-                    if id == egui::Id::new(("theme", theme)) {
+                    if id == settings_theme(theme).id {
                         reached.insert(theme);
                     }
                 }
@@ -3488,7 +3735,7 @@ mod tests {
         let original = app.settings_selection.clone();
         let output = settings_frame(&ctx, &mut app, size, vec![]);
         assert!(!has_text(&output, "Apply selection"));
-        let row = settings_row_rect(&output, "Channel 1");
+        let row = settings_channel("channel-1").rect;
         let output = settings_click(
             &ctx,
             &mut app,
@@ -3508,9 +3755,9 @@ mod tests {
         );
         app.open_settings();
         assert_eq!(app.settings_selection, original);
-        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        settings_frame(&ctx, &mut app, size, vec![]);
         assert_eq!(app.selected_channels.len(), 2);
-        let row = settings_row_rect(&output, "Channel 1");
+        let row = settings_channel("channel-1").rect;
         assert!(row.center().x < size.x / 2.0);
         let output = settings_click(
             &ctx,
@@ -3519,8 +3766,8 @@ mod tests {
         );
         assert_eq!(app.selected_channels, original);
         assert!(!has_text(&output, "Apply selection"));
-        let output = settings_frame(&ctx, &mut app, size, vec![]);
-        let row = settings_row_rect(&output, "Channel 0");
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let row = settings_channel("channel-0").rect;
         let output = settings_click(&ctx, &mut app, row.center());
         let apply = header_text(&output, "Apply selection");
         settings_click(&ctx, &mut app, apply.pos + apply.galley.size() / 2.0);
@@ -3563,16 +3810,19 @@ mod tests {
         app.retain_images();
         let output = settings_frame(&ctx, &mut app, size, vec![]);
         for (index, texture_id) in ids.iter().enumerate() {
-            let row = settings_row_rect(&output, &format!("Channel {index}"));
+            let row = settings_channel(&format!("channel-{index}")).rect;
             assert!(output.shapes.iter().any(|shape| matches!(
                 &shape.shape, egui::Shape::Rect(rect) if rect.fill_texture_id == *texture_id && row.contains_rect(rect.rect) && rect.rounding == egui::Rounding::same(16.0)
             )));
         }
-        let id = egui::Id::new(("settings_channel", "channel-1"));
+        let id = settings_channel("channel-1").id;
         ctx.memory_mut(|memory| memory.request_focus(id));
         let focused = settings_frame(&ctx, &mut app, size, vec![]);
+        let row = settings_channel("channel-1");
+        assert_eq!(row.id, id);
+        assert!(row.clip.contains_rect(row.rect));
         assert!(focused.shapes.iter().any(|shape| matches!(
-            &shape.shape, egui::Shape::Rect(rect) if rect.rect.height() == 48.0 && rect.stroke == Stroke::new(1.0_f32, VIOLET)
+            &shape.shape, egui::Shape::Rect(rect) if rect.rect == row.rect && rect.rect.height() == 48.0 && rect.stroke == Stroke::new(1.0_f32, VIOLET)
         )));
         let output = settings_frame(
             &ctx,
@@ -3610,16 +3860,14 @@ mod tests {
         ctx.style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
         let size = Vec2::new(760.0, 624.0);
         let mut app = settings_app(100);
-        let ids: HashMap<_, _> = app
-            .subscriptions
-            .iter()
-            .map(|channel| {
-                (
-                    egui::Id::new(("settings_channel", &channel.channel_id)),
-                    channel.title.clone(),
-                )
-            })
-            .collect();
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let ids: HashMap<_, _> = SETTINGS_FRAME.with_borrow(|frame| {
+            frame
+                .channels
+                .iter()
+                .map(|(channel_id, record)| (record.id, channel_id.clone()))
+                .collect()
+        });
         let key = |key| {
             [true, false]
                 .map(|pressed| egui::Event::Key {
@@ -3636,13 +3884,15 @@ mod tests {
         for _ in 0..110 {
             settings_frame(&ctx, &mut app, size, key(egui::Key::Tab));
             settings_frame(&ctx, &mut app, size, vec![]);
-            let output = settings_frame(&ctx, &mut app, size, vec![]);
-            if let Some(title) = ctx
+            settings_frame(&ctx, &mut app, size, vec![]);
+            if let Some(channel_id) = ctx
                 .memory(|memory| memory.focused())
                 .and_then(|id| ids.get(&id))
             {
-                reached.insert(title.clone());
-                let row = settings_row_rect(&output, title);
+                reached.insert(channel_id.clone());
+                let response = settings_channel(channel_id);
+                let row = response.rect;
+                assert!(response.clip.contains_rect(row));
                 assert!(row.top() >= HEADER_HEIGHT);
                 assert!(row.bottom() <= size.y);
                 if reached.len() == ids.len() {
@@ -3653,11 +3903,145 @@ mod tests {
         assert_eq!(reached.len(), ids.len(), "reached={reached:?}");
         assert_eq!(
             ctx.memory(|memory| memory.focused()),
-            Some(egui::Id::new(("settings_channel", "channel-99"))),
+            Some(settings_channel("channel-99").id),
         );
         settings_frame(&ctx, &mut app, size, key(egui::Key::Enter));
         assert!(app.selected_channels.contains("channel-99"));
         assert_eq!(app.selected_channels.len(), 51);
+    }
+
+    #[test]
+    fn settings_recordings_distinguish_duplicate_titles_and_follow_channel_identity() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(760.0, 624.0);
+        let mut app = settings_app(3);
+        for channel in &mut app.subscriptions {
+            channel.title = "same title".into();
+        }
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let before: Vec<_> = (0..3)
+            .map(|index| settings_channel(&format!("channel-{index}")))
+            .collect();
+        assert_ne!(before[0].id, before[1].id);
+        assert_ne!(before[0].id, before[2].id);
+        assert_ne!(before[1].id, before[2].id);
+        settings_click(&ctx, &mut app, before[2].rect.center());
+        assert_eq!(app.selected_channels, HashSet::from(["channel-0".into()]));
+        app.subscriptions[2].title = "renamed channel".into();
+        app.subscriptions.swap(0, 2);
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        for (index, previous) in before.iter().enumerate() {
+            assert_eq!(
+                settings_channel(&format!("channel-{index}")).id,
+                previous.id
+            );
+        }
+        let moved = settings_channel("channel-2");
+        assert!(before[2].rect.center().x < size.x / 2.0);
+        assert!(moved.rect.center().x > size.x / 2.0);
+        assert!(moved.clip.contains_rect(moved.rect));
+        assert!(has_text(&output, "renamed channel"));
+        settings_click(&ctx, &mut app, moved.rect.center());
+        assert_eq!(
+            app.selected_channels,
+            HashSet::from(["channel-0".into(), "channel-2".into()])
+        );
+    }
+
+    #[test]
+    fn settings_recordings_reset_when_closed_and_between_discarded_passes() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(760.0, 624.0);
+        let mut app = settings_app(3);
+        settings_frame(&ctx, &mut app, size, vec![]);
+        SETTINGS_FRAME.with_borrow(|frame| {
+            assert_eq!(frame.channels.len(), 3);
+            assert_eq!(frame.themes.len(), 10);
+        });
+        app.settings_open = false;
+        settings_frame(&ctx, &mut app, size, vec![]);
+        SETTINGS_FRAME.with_borrow(|frame| {
+            assert!(frame.channels.is_empty());
+            assert!(frame.themes.is_empty());
+        });
+        let mut passes = 0;
+        let output = ctx.run(header_input(760.0, vec![]), |ctx| {
+            passes += 1;
+            app.settings_open = true;
+            app.header(ctx);
+            app.central_panel(ctx);
+            app.settings_popup(ctx);
+            if passes == 1 {
+                SETTINGS_FRAME.with_borrow(|frame| assert_eq!(frame.channels.len(), 3));
+                app.subscriptions.truncate(1);
+                ctx.request_discard("verify settings recordings use the latest pass");
+            }
+        });
+        assert_eq!(output.platform_output.num_completed_passes, 2);
+        SETTINGS_FRAME.with_borrow(|frame| {
+            assert_eq!(frame.channels.len(), 1);
+            assert!(frame.channels.contains_key("channel-0"));
+            assert_eq!(frame.themes.len(), 10);
+        });
+    }
+
+    #[test]
+    fn settings_recordings_capture_real_clips_for_offscreen_disabled_and_sizing_rows() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = settings_app(100);
+        settings_frame(&ctx, &mut app, Vec2::new(760.0, 624.0), vec![]);
+        let offscreen = settings_channel("channel-98");
+        assert!(!offscreen.clip.intersects(offscreen.rect));
+        assert!(settings_channel("channel-0")
+            .clip
+            .contains_rect(settings_channel("channel-0").rect));
+        for sizing in [false, true] {
+            let _ = ctx.run(header_input(760.0, vec![]), |ctx| {
+                // use the same per-pass reset as the app before exercising isolated widgets.
+                app.settings_open = false;
+                app.settings_popup(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut builder = egui::UiBuilder::new();
+                    if sizing {
+                        builder = builder.sizing_pass().invisible();
+                    }
+                    ui.scope_builder(builder, |ui| {
+                        ui.disable();
+                        let clip = egui::Rect::from_min_size(
+                            ui.next_widget_position(),
+                            Vec2::new(80.0, 20.0),
+                        );
+                        ui.set_clip_rect(clip);
+                        let row = super::settings_channel_row(
+                            ui,
+                            &app.subscriptions[0],
+                            &mut app.images,
+                            true,
+                        );
+                        let swatch = super::theme_swatch(ui, Theme::DarkViolet, true);
+                        assert!(!row.enabled());
+                        assert!(!swatch.enabled());
+                        assert_eq!(ui.is_sizing_pass(), sizing);
+                        for (record, response) in [
+                            (settings_channel("channel-0"), row),
+                            (settings_theme(Theme::DarkViolet), swatch),
+                        ] {
+                            assert_eq!(record.id, response.id);
+                            assert_eq!(record.rect, response.rect);
+                            assert_eq!(record.clip, ui.clip_rect());
+                            assert!(!record.clip.contains_rect(record.rect));
+                        }
+                    });
+                });
+            });
+            SETTINGS_FRAME.with_borrow(|frame| {
+                assert_eq!(frame.channels.len(), 1);
+                assert_eq!(frame.themes.len(), 1);
+            });
+        }
     }
 
     #[test]
