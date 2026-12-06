@@ -306,6 +306,12 @@ impl FeedlessApp {
                         egui::FontId::new(24.0, egui::FontFamily::Name("Signika".into())),
                         ui.visuals().text_color(),
                     );
+                    let version = ui.painter().layout_no_wrap(
+                        concat!("v", env!("CARGO_PKG_VERSION")).into(),
+                        egui::FontId::proportional(12.0),
+                        ui.visuals().weak_text_color(),
+                    );
+                    let version_width = version.mesh_bounds.width() + ui.spacing().item_spacing.x;
                     let logo_size = Vec2::new(27.0 * logo.aspect_ratio(), 27.0);
                     let gap = 4.0;
                     let reserved = if self.screen == Screen::Feed {
@@ -313,18 +319,33 @@ impl FeedlessApp {
                     } else {
                         0.0
                     };
-                    let width = (logo_size.x + gap + title.mesh_bounds.width())
+                    let width = (version_width + logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
                     let (brand, response) = ui.allocate_exact_size(
                         Vec2::new(width, title.size().y.max(logo_size.y)),
                         egui::Sense::hover(),
                     );
                     response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Feedless")
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            concat!("Feedless, version ", env!("CARGO_PKG_VERSION")),
+                        )
                     });
                     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(brand));
+                    painter.galley(
+                        egui::pos2(
+                            brand.left() - version.mesh_bounds.left(),
+                            brand.center().y - version.mesh_bounds.center().y,
+                        ),
+                        version,
+                        ui.visuals().weak_text_color(),
+                    );
                     let logo_rect = egui::Rect::from_min_size(
-                        egui::pos2(brand.left(), brand.center().y - logo_size.y / 2.0),
+                        egui::pos2(
+                            brand.left() + version_width,
+                            brand.center().y - logo_size.y / 2.0,
+                        ),
                         logo_size,
                     );
                     painter.image(
@@ -3436,7 +3457,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_header_has_only_brand_and_avatar_with_equal_side_insets() {
+    fn shared_header_has_only_version_brand_and_avatar_with_equal_side_insets() {
         for screen in [Screen::Login, Screen::Feed] {
             for (settings_open, with_photo) in [false, true]
                 .into_iter()
@@ -3479,6 +3500,14 @@ mod tests {
                             assert_near(ctx.available_rect().bottom(), 760.0);
                         });
                         let brand = header_text(&output, "Feedless");
+                        let version = header_text(&output, concat!("v", env!("CARGO_PKG_VERSION")));
+                        let rendered_version =
+                            version.galley.mesh_bounds.translate(version.pos.to_vec2());
+                        assert_eq!(version.galley.rows.len(), 1);
+                        assert_eq!(
+                            version.galley.job.sections[0].format.font_id,
+                            egui::FontId::proportional(12.0)
+                        );
                         let (logo, clip) = header_logo_shape(&output, &app);
                         let logo_rect = logo.calc_bounds();
                         let rendered_title =
@@ -3492,7 +3521,15 @@ mod tests {
                         assert_near(logo_rect.center().y, rendered_title.center().y);
                         assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
                         assert_near(rendered_title.left() - logo_rect.right(), 4.0);
-                        assert!(clip.contains_rect(logo_rect));
+                        assert_near(
+                            logo_rect.left() - rendered_version.right(),
+                            ctx.style().spacing.item_spacing.x,
+                        );
+                        assert_near(rendered_version.center().y, logo_rect.center().y);
+                        assert!(clip.contains_rect(rendered_version));
+                        if width >= 300.0 {
+                            assert!(clip.contains_rect(logo_rect));
+                        }
                         assert!(logo.vertices.iter().all(|vertex| {
                             (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
                         }));
@@ -3524,7 +3561,7 @@ mod tests {
                         assert!(avatar.right() <= width);
                         assert!(avatar.top() >= 0.0);
                         assert!(avatar.bottom() <= HEADER_HEIGHT);
-                        assert_near(logo_rect.left(), width - avatar.right());
+                        assert_near(rendered_version.left(), width - avatar.right());
                         assert_near(avatar.center().y, HEADER_HEIGHT / 2.0);
                         let avatar_left = avatar.left();
                         assert!(clip.right() <= avatar_left - 10.0 + 0.001);
@@ -3536,6 +3573,7 @@ mod tests {
                             &shape.shape,
                             egui::Shape::Text(text)
                                 if text.galley.job.text != "Feedless"
+                                    && text.galley.job.text != concat!("v", env!("CARGO_PKG_VERSION"))
                                     && text.galley.job.text != initials(&app.profile.name)
                         )));
                         assert!(!output.shapes.iter().any(|shape| matches!(
@@ -3595,8 +3633,12 @@ mod tests {
                         _ => None,
                     })
                     .expect("profile avatar");
-                let (logo, clip) = header_logo_shape(&output, &app);
-                assert_near(logo.calc_bounds().left(), width - avatar.right());
+                let (_, clip) = header_logo_shape(&output, &app);
+                let version = header_text(&output, concat!("v", env!("CARGO_PKG_VERSION")));
+                assert_near(
+                    version.pos.x + version.galley.mesh_bounds.left(),
+                    width - avatar.right(),
+                );
                 assert!(clip.right() <= avatar.left() - 10.0 + 0.001);
                 let center = avatar.center();
                 assert!(center.x > width / 2.0 && center.y < HEADER_HEIGHT);
@@ -4544,6 +4586,10 @@ mod tests {
             assert_eq!(visuals.dark_mode, palette.dark);
             for (label, color) in [
                 ("Feedless", visuals.text_color()),
+                (
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                    visuals.weak_text_color(),
+                ),
                 ("FEEDLESS", palette.accent),
                 ("Theme error", visuals.error_fg_color),
                 ("Theme notice", palette.accent),
