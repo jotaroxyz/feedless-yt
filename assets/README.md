@@ -1,8 +1,10 @@
 # logo assets
 
-source: [`../logo.svg`](../logo.svg), unchanged. `header-logo.png` keeps the 634:443
-canvas; `icon.png` fits it inside a transparent 256×256 square. `icon.ico` contains
-16, 24, 32, 48, 64, 128 and 256 px frames.
+sources, unchanged: [`../logo.svg`](../logo.svg) for `header-logo.png` in light
+themes and the icons; [`../logo_white.svg`](../logo_white.svg) for
+`header-logo-dark.png` in dark themes. both header images keep the 634:443 canvas;
+`icon.png` fits the original logo inside a transparent 256×256 square. `icon.ico`
+contains 16, 24, 32, 48, 64, 128 and 256 px frames.
 
 normal builds use the checked-in assets; no image converters are needed.
 `icon.rc` adds only icons, leaving the toolchain's Windows manifest intact.
@@ -19,6 +21,7 @@ node <<'JS'
 const sharp = require('../feedless-asset-tools/node_modules/sharp');
 (async () => {
   await sharp('logo.svg').resize(634, 443).png().toFile('assets/header-logo.png');
+  await sharp('logo_white.svg').resize(634, 443).png().toFile('assets/header-logo-dark.png');
   await sharp('logo.svg').resize(256, 256, {
     fit: 'contain', background: '#00000000'
   }).png().toFile('assets/icon.png');

@@ -833,13 +833,30 @@ impl FeedlessApp {
                     ui.disable();
                 }
                 ui.horizontal_centered(|ui| {
-                    let logo = self.header_logo.get_or_insert_with(|| {
-                        let image =
-                            image::load_from_memory(include_bytes!("../assets/header-logo.png"))
-                                .expect("bundled header logo")
-                                .into_rgba8();
-                        ctx.load_texture(
+                    let (logo_name, logo_bytes) = if ui.visuals().dark_mode {
+                        (
+                            "header logo dark",
+                            include_bytes!("../assets/header-logo-dark.png").as_slice(),
+                        )
+                    } else {
+                        (
                             "header logo",
+                            include_bytes!("../assets/header-logo.png").as_slice(),
+                        )
+                    };
+                    if self
+                        .header_logo
+                        .as_ref()
+                        .is_some_and(|logo| logo.name() != logo_name)
+                    {
+                        self.header_logo = None;
+                    }
+                    let logo = self.header_logo.get_or_insert_with(|| {
+                        let image = image::load_from_memory(logo_bytes)
+                            .expect("bundled header logo")
+                            .into_rgba8();
+                        ctx.load_texture(
+                            logo_name,
                             egui::ColorImage::from_rgba_unmultiplied(
                                 [image.width() as usize, image.height() as usize],
                                 image.as_raw(),
@@ -4281,12 +4298,20 @@ mod tests {
         let header = image::load_from_memory(include_bytes!("../assets/header-logo.png"))
             .unwrap()
             .into_rgba8();
+        let header_dark = image::load_from_memory(include_bytes!("../assets/header-logo-dark.png"))
+            .unwrap()
+            .into_rgba8();
         let icon_bytes = include_bytes!("../assets/icon.png");
         let icon = image::load_from_memory(icon_bytes).unwrap().into_rgba8();
         assert_eq!(header.dimensions(), (634, 443));
+        assert_eq!(header_dark.dimensions(), (634, 443));
         assert_eq!(icon.dimensions(), (256, 256));
-        for image in [&header, &icon] {
-            assert_eq!(image.get_pixel(0, 0).0[3], 0);
+        for image in [&header, &header_dark, &icon] {
+            for x in [0, image.width() - 1] {
+                for y in [0, image.height() - 1] {
+                    assert_eq!(image.get_pixel(x, y).0[3], 0);
+                }
+            }
             let opaque: Vec<_> = image
                 .enumerate_pixels()
                 .filter(|(_, _, pixel)| pixel.0[3] > 128)
@@ -4332,28 +4357,107 @@ mod tests {
     }
 
     #[test]
+    fn header_logo_follows_active_theme_and_reuses_texture() {
+        let logos = [
+            include_bytes!("../assets/header-logo.png").as_slice(),
+            include_bytes!("../assets/header-logo-dark.png").as_slice(),
+        ]
+        .map(|bytes| {
+            let image = image::load_from_memory(bytes).unwrap().into_rgba8();
+            egui::ColorImage::from_rgba_unmultiplied(
+                [image.width() as usize, image.height() as usize],
+                image.as_raw(),
+            )
+        });
+        assert_ne!(logos[0], logos[1]);
+        for screen in [Screen::Login, Screen::Feed] {
+            let ctx = egui::Context::default();
+            configure_ui(&ctx);
+            let mut app = FeedlessApp {
+                screen,
+                ..Default::default()
+            };
+            let mut previous = None;
+            for theme in Theme::ALL.into_iter().chain([Theme::LightViolet]) {
+                super::apply_theme(&ctx, theme);
+                let dark = theme.palette().dark;
+                assert_eq!(app.preferences.theme, Theme::default());
+                for _ in 0..2 {
+                    let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+                    let logo = app.header_logo.as_ref().unwrap();
+                    let upload = output
+                        .textures_delta
+                        .set
+                        .iter()
+                        .find(|(id, _)| *id == logo.id());
+                    if let Some((was_dark, id)) = previous {
+                        if was_dark == dark {
+                            assert_eq!(logo.id(), id);
+                            assert!(upload.is_none());
+                            assert!(!output.textures_delta.free.contains(&id));
+                        } else {
+                            assert_ne!(logo.id(), id);
+                            assert!(output.textures_delta.free.contains(&id));
+                        }
+                    }
+                    if previous.is_none_or(|(was_dark, _)| was_dark != dark) {
+                        let (_, delta) = upload.expect("logo uploaded on category change");
+                        assert_eq!(delta.pos, None);
+                        assert_eq!(delta.options, egui::TextureOptions::LINEAR);
+                        match &delta.image {
+                            egui::ImageData::Color(image) => {
+                                assert_eq!(image.as_ref(), &logos[usize::from(dark)]);
+                            }
+                            _ => panic!("logo must upload color pixels"),
+                        }
+                    }
+                    assert_eq!(
+                        logo.name(),
+                        if dark {
+                            "header logo dark"
+                        } else {
+                            "header logo"
+                        }
+                    );
+                    let (mesh, clip) = header_logo_shape(&output, &app);
+                    assert!(clip.contains_rect(mesh.calc_bounds()));
+                    assert_near(mesh.calc_bounds().aspect_ratio(), 634.0 / 443.0);
+                    previous = Some((dark, logo.id()));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn header_logo_survives_image_retention_and_logout_reset() {
-        let ctx = egui::Context::default();
-        apply_theme(&ctx);
-        let mut app = FeedlessApp::default();
-        assert!(app.header_logo.is_none());
-        let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
-        let id = app.header_logo.as_ref().unwrap().id();
-        app.retain_images();
-        let (tx, rx) = mpsc::channel();
-        app.event_rx = Some(rx);
-        tx.send(Event::LoggedOut(Ok(()))).unwrap();
-        app.poll_events(&ctx);
-        for _ in 0..2 {
-            let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
-            assert_eq!(app.header_logo.as_ref().unwrap().id(), id);
-            assert!(output
-                .textures_delta
-                .set
-                .iter()
-                .all(|(texture, _)| *texture != id));
-            assert!(!output.textures_delta.free.contains(&id));
-            header_logo_shape(&output, &app);
+        for theme in [Theme::LightViolet, Theme::DarkViolet] {
+            let ctx = egui::Context::default();
+            configure_ui(&ctx);
+            super::apply_theme(&ctx, theme);
+            let mut app = FeedlessApp {
+                screen: Screen::Feed,
+                ..Default::default()
+            };
+            assert!(app.header_logo.is_none());
+            let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+            let id = app.header_logo.as_ref().unwrap().id();
+            app.retain_images();
+            let (tx, rx) = mpsc::channel();
+            app.event_rx = Some(rx);
+            tx.send(Event::LoggedOut(Ok(()))).unwrap();
+            app.poll_events(&ctx);
+            assert_eq!(app.screen, Screen::Login);
+            for _ in 0..2 {
+                let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+                assert_eq!(app.header_logo.as_ref().unwrap().id(), id);
+                assert!(output
+                    .textures_delta
+                    .set
+                    .iter()
+                    .all(|(texture, _)| *texture != id));
+                assert!(!output.textures_delta.free.contains(&id));
+                header_logo_shape(&output, &app);
+            }
         }
     }
 
