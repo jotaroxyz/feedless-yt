@@ -103,11 +103,27 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     };
     visuals.window_rounding = egui::Rounding::same(14.0);
     visuals.panel_fill = palette.background;
-    visuals.window_fill = if palette.dark {
-        Color32::from_rgb(25, 25, 25)
-    } else {
+    visuals.window_fill = palette.background.lerp_to_gamma(palette.accent, 0.06);
+    let neutral = if palette.dark {
         Color32::WHITE
+    } else {
+        Color32::BLACK
     };
+    let border = visuals.window_fill.lerp_to_gamma(neutral, 0.22);
+    visuals.window_stroke.color = border;
+    visuals.widgets.noninteractive.bg_fill = visuals.window_fill;
+    visuals.widgets.noninteractive.bg_stroke.color = border;
+    for (widget, amount) in [
+        (&mut visuals.widgets.inactive, 0.04),
+        (&mut visuals.widgets.hovered, 0.08),
+        (&mut visuals.widgets.active, 0.10),
+        (&mut visuals.widgets.open, 0.06),
+    ] {
+        let fill = visuals.window_fill.lerp_to_gamma(neutral, amount);
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke.color = border;
+    }
     visuals.extreme_bg_color = palette.background;
     visuals.faint_bg_color = palette.background.lerp_to_gamma(palette.accent, 0.08);
     visuals.code_bg_color = palette.background;
@@ -122,11 +138,15 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
             },
         ),
     };
+    // egui derives weak text by blending toward this fill.
+    visuals.widgets.noninteractive.weak_bg_fill = if palette.dark {
+        visuals.window_fill
+    } else {
+        visuals.window_fill.lerp_to_gamma(Color32::BLACK, 0.30)
+    };
     visuals.widgets.noninteractive.fg_stroke.color = if palette.dark {
         Color32::WHITE
     } else {
-        // egui derives weak text by blending toward this fill.
-        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_gray(190);
         Color32::from_gray(32)
     };
     visuals.error_fg_color = if palette.dark {
@@ -172,6 +192,9 @@ mod tests {
     fn ten_unique_palettes_have_readable_text_accents_and_buttons() {
         let mut ids = HashSet::new();
         let mut colors = HashSet::new();
+        let mut surfaces = Vec::<Color32>::new();
+        let mut control_colors = HashSet::new();
+        let mut borders = HashSet::new();
         let mut dark = 0;
         let ctx = egui::Context::default();
         configure_ui(&ctx);
@@ -186,6 +209,25 @@ mod tests {
             assert_eq!(visuals.dark_mode, palette.dark);
             assert_eq!(visuals.panel_fill, palette.background);
             assert_eq!(visuals.selection.bg_fill, palette.accent);
+            for previous in &surfaces {
+                let distance: u16 = [previous.r(), previous.g(), previous.b()]
+                    .into_iter()
+                    .zip([
+                        visuals.window_fill.r(),
+                        visuals.window_fill.g(),
+                        visuals.window_fill.b(),
+                    ])
+                    .map(|(a, b)| u16::from(a.abs_diff(b)))
+                    .sum();
+                assert!(distance >= 8, "popup surfaces must distinguish palettes");
+            }
+            surfaces.push(visuals.window_fill);
+            assert_ne!(visuals.window_fill, palette.background);
+            assert!(borders.insert(visuals.window_stroke.color));
+            assert_eq!(
+                visuals.window_stroke.color,
+                visuals.widgets.noninteractive.bg_stroke.color
+            );
             for (foreground, background) in [
                 (visuals.text_color(), palette.background),
                 (visuals.strong_text_color(), palette.background),
@@ -194,6 +236,9 @@ mod tests {
                 (palette.accent, visuals.faint_bg_color),
                 (visuals.error_fg_color, palette.background),
                 (visuals.error_fg_color, visuals.window_fill),
+                (visuals.text_color(), visuals.window_fill),
+                (visuals.strong_text_color(), visuals.window_fill),
+                (visuals.weak_text_color(), visuals.window_fill),
                 (visuals.selection.stroke.color, palette.accent),
                 (
                     visuals.widgets.inactive.text_color(),
@@ -213,6 +258,35 @@ mod tests {
                     "{}: {foreground:?} on {background:?}",
                     palette.name
                 );
+            }
+            for (state, widget) in [
+                visuals.widgets.inactive,
+                visuals.widgets.hovered,
+                visuals.widgets.active,
+                visuals.widgets.open,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(control_colors.insert((state, widget.weak_bg_fill)));
+                assert_eq!(widget.bg_fill, widget.weak_bg_fill);
+                assert_ne!(widget.weak_bg_fill, visuals.window_fill);
+                let row_fill = widget
+                    .weak_bg_fill
+                    .lerp_to_gamma(Color32::BLACK, if palette.dark { 0.45 } else { 0.08 });
+                for (foreground, background) in [
+                    (widget.text_color(), widget.bg_fill),
+                    (visuals.text_color(), widget.weak_bg_fill),
+                    (visuals.error_fg_color, widget.weak_bg_fill),
+                    (visuals.text_color(), row_fill),
+                    (widget.text_color(), row_fill),
+                ] {
+                    assert!(
+                        contrast(foreground, background) >= 4.5,
+                        "{}: {foreground:?} on {background:?}",
+                        palette.name
+                    );
+                }
             }
         }
         assert_eq!(ids.len(), 10);

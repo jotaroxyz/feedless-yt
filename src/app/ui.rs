@@ -434,18 +434,12 @@ impl FeedlessApp {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
                 ui.set_width((200.0_f32.min(ctx.screen_rect().width() - 8.0) - margin).max(0.0));
-                let dark = ui.visuals().dark_mode;
                 let widgets = &mut ui.style_mut().visuals.widgets;
                 widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_fill = Color32::TRANSPARENT;
                 widgets.inactive.bg_stroke = Stroke::NONE;
                 widgets.inactive.expansion = 0.0;
-                for (visuals, gray) in [
-                    (&mut widgets.hovered, if dark { 40 } else { 230 }),
-                    (&mut widgets.active, if dark { 55 } else { 215 }),
-                ] {
-                    visuals.weak_bg_fill = Color32::from_gray(gray);
-                    visuals.bg_fill = Color32::from_gray(gray);
+                for visuals in [&mut widgets.hovered, &mut widgets.active] {
                     visuals.bg_stroke = Stroke::NONE;
                     visuals.expansion = 0.0;
                 }
@@ -799,17 +793,18 @@ fn settings_close_button(ui: &mut egui::Ui) -> egui::Response {
         return response;
     }
     let amount = hover_amount(ui, response.id, response.hovered());
-    let amount = if response.is_pointer_button_down_on() {
-        1.0
-    } else {
-        amount
-    };
+    let pressed = response.is_pointer_button_down_on();
+    let amount = if pressed { 1.0 } else { amount };
     if amount > 0.0 {
-        let fill = Color32::from_gray(if ui.visuals().dark_mode { 40 } else { 240 });
+        let visuals = if pressed {
+            &ui.visuals().widgets.active
+        } else {
+            &ui.visuals().widgets.hovered
+        };
         ui.painter().rect(
             rect,
             6.0,
-            fill.gamma_multiply(amount),
+            visuals.weak_bg_fill.gamma_multiply(amount),
             Stroke::new(
                 1.0_f32,
                 ui.visuals().text_color().gamma_multiply(0.15 * amount),
@@ -3516,7 +3511,10 @@ mod tests {
                     egui::CursorIcon::PointingHand
                 );
                 let settings_rect = item_rect(&hovered, settings_center);
-                assert_eq!(settings_rect.fill, Color32::from_gray(40));
+                assert_eq!(
+                    settings_rect.fill,
+                    ctx.style().visuals.widgets.hovered.weak_bg_fill
+                );
                 assert_eq!(settings_rect.stroke, Stroke::NONE);
                 let pressed = ctx.run(
                     header_input(
@@ -3532,7 +3530,7 @@ mod tests {
                 );
                 assert_eq!(
                     item_rect(&pressed, settings_center).fill,
-                    Color32::from_gray(55)
+                    ctx.style().visuals.widgets.active.weak_bg_fill
                 );
                 assert_eq!(item_rect(&pressed, settings_center).stroke, Stroke::NONE);
                 let _ = ctx.run(
@@ -3692,7 +3690,7 @@ mod tests {
         assert!(focused.shapes.iter().any(|shape| matches!(
             &shape.shape,
             egui::Shape::Rect(rect)
-                if rect.rect.contains(center) && rect.fill == Color32::from_gray(55)
+                if rect.rect.contains(center) && rect.fill == ctx.style().visuals.widgets.active.weak_bg_fill
                     && rect.stroke == Stroke::NONE
         )));
         let _ = ctx.run(header_input(760.0, key(egui::Key::Enter)), |ctx| {
@@ -4040,6 +4038,74 @@ mod tests {
     }
 
     #[test]
+    fn open_settings_repaints_popup_rows_and_focus_when_palette_changes() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let directory = synthetic_path("popup-palette").with_extension("");
+        let mut app = settings_app(&ctx, 4);
+        app.state_path = Some(directory.join("state.json"));
+        let size = Vec2::new(760.0, 624.0);
+        settings_frame(&ctx, &mut app, size, vec![]);
+        for theme in [
+            Theme::DarkBlue,
+            Theme::DarkTeal,
+            Theme::LightTeal,
+            Theme::LightRose,
+        ] {
+            settings_click(&ctx, &mut app, settings_theme(theme).rect.center());
+            assert_eq!(app.preferences.theme, theme);
+            assert!(app.settings_open);
+            assert!(app.preference_error.is_none());
+            let hovered = settings_channel("channel-0");
+            let focused = settings_channel("channel-1");
+            ctx.memory_mut(|memory| memory.request_focus(focused.id));
+            settings_frame(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::PointerMoved(hovered.rect.center())],
+            );
+            let output = settings_frame(&ctx, &mut app, size, vec![]);
+            let visuals = &ctx.style().visuals;
+            let rects = settings_rect_shapes(&output);
+            let frame = rects
+                .iter()
+                .find(|rect| rect.fill == visuals.window_fill)
+                .expect("themed settings surface");
+            assert_eq!(frame.stroke, visuals.window_stroke);
+            assert!(frame.rect.contains_rect(focused.rect));
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(focused.id));
+            for (channel, widget, focus) in [
+                ("channel-0", visuals.widgets.hovered, false),
+                ("channel-1", visuals.widgets.active, true),
+                ("channel-2", visuals.widgets.inactive, false),
+            ] {
+                let row = settings_channel(channel).rect;
+                let paint = rects
+                    .iter()
+                    .find(|rect| rect.rect == row)
+                    .expect("channel fill");
+                assert_eq!(
+                    paint.fill,
+                    widget.weak_bg_fill.lerp_to_gamma(
+                        Color32::BLACK,
+                        if theme.palette().dark { 0.45 } else { 0.08 },
+                    )
+                );
+                assert_eq!(
+                    paint.stroke,
+                    if focus {
+                        Stroke::new(1.0_f32, theme.palette().accent)
+                    } else {
+                        widget.bg_stroke
+                    }
+                );
+            }
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
         for scale in [1.5, 2.0] {
             for count in [0, 100] {
@@ -4294,7 +4360,7 @@ mod tests {
                 let hovered = settings_frame(&ctx, &mut app, size, vec![]);
                 assert!(hovered.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Rect(rect) if rect.rect == close.rect
-                        && rect.fill == Color32::from_gray(if theme.palette().dark { 40 } else { 240 })
+                        && rect.fill == ctx.style().visuals.widgets.hovered.weak_bg_fill
                         && rect.stroke == Stroke::new(1.0_f32, ctx.style().visuals.text_color().gamma_multiply(0.15))
                         && rect.rounding == egui::Rounding::same(6.0)
                 )));
