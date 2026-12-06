@@ -14,6 +14,9 @@
 - preserve accessible labels, selected/focus states, and explicit `ProfileMenuAction` identities.
 - channel moves save immediately; apply/back invokes the parent refresh rather than committing staged selections.
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
+- render the header logo at 27 pt high with proportional width.
+- keep profile menu item-to-divider gaps at roughly 6 pt on each side.
+- reserve a solid, always-visible right scrollbar gutter in the feed; calculate cards from the remaining width and restore local scroll style and item spacing.
 
 ## Work Guidance
 

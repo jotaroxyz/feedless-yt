@@ -181,7 +181,7 @@ impl FeedlessApp {
                         egui::FontId::new(24.0, egui::FontFamily::Name("Signika".into())),
                         ui.visuals().text_color(),
                     );
-                    let logo_size = Vec2::new(36.0 * logo.aspect_ratio(), 36.0);
+                    let logo_size = Vec2::new(27.0 * logo.aspect_ratio(), 27.0);
                     let gap = 4.0;
                     let reserved = if self.screen == Screen::Feed {
                         42.0 + ui.spacing().item_spacing.x
@@ -304,7 +304,7 @@ impl FeedlessApp {
                     self.open_settings();
                     ui.memory_mut(|memory| memory.close_popup());
                 }
-                ui.add(egui::Separator::default().spacing(2.0));
+                ui.add(egui::Separator::default().spacing(8.0));
                 if profile_menu_button(ui, ProfileMenuAction::Logout, !self.busy()).clicked() {
                     self.logout();
                     ui.memory_mut(|memory| memory.close_popup());
@@ -353,13 +353,27 @@ impl FeedlessApp {
             return;
         }
         let mut clicked = None;
-        let (columns, width) = grid_layout(ui.available_width());
+        let scroll_style = ui.spacing().scroll;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let available_width =
+            (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
+        let (columns, width) = grid_layout(available_width);
         let rows = self.videos.len().div_ceil(columns);
         let card_height = VIDEO_CARD_METRICS.height(ctx, width);
         let pitch = card_height + CARD_GAP;
         let height = 12.0 + rows as f32 * pitch - CARD_GAP;
-        // floating scrollbars leave the available width unchanged; clamp before show_rows lays out.
+        // clamp before show_rows lays out the visible rows.
         let scroll_id = ui.make_persistent_id(egui::Id::new("scroll_area"));
+        let card_size = Vec2::new(width, card_height);
+        let resized = ui.data_mut(|data| {
+            let previous =
+                data.get_temp_mut_or_insert_with(scroll_id.with("card_size"), || card_size);
+            std::mem::replace(previous, card_size) != card_size
+        });
+        if resized {
+            // grid cells use the previous pass's sizes; settle them before painting a resize.
+            ctx.request_discard("feed card size changed");
+        }
         if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_id) {
             state.offset.y = state
                 .offset
@@ -369,33 +383,37 @@ impl FeedlessApp {
         }
         let spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = CARD_GAP;
-        let _scroll = egui::ScrollArea::vertical().show_rows(ui, card_height, rows, |ui, range| {
-            // retain the scroll-away inset and full extent without constructing the remaining rows.
-            ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
-            ui.add_space(12.0);
-            #[cfg(test)]
-            tests::record_rows(ui, range.clone(), columns, width);
-            egui::Grid::new("video_grid")
-                .num_columns(columns)
-                .start_row(range.start)
-                .spacing(Vec2::splat(CARD_GAP))
-                .show(ui, |ui| {
-                    let end = (range.end * columns).min(self.videos.len());
-                    for (index, video) in self.videos[range.start * columns..end].iter().enumerate()
-                    {
-                        let creator_photo = creator_photo_url(video, &self.subscriptions);
-                        if video_card(ui, video, creator_photo, &mut self.images, width) {
-                            clicked = Some(video.clone());
+        let _scroll = egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show_rows(ui, card_height, rows, |ui, range| {
+                // retain the scroll-away inset and full extent without constructing the remaining rows.
+                ui.set_min_height(12.0 + (rows - range.start) as f32 * pitch - CARD_GAP);
+                ui.add_space(12.0);
+                #[cfg(test)]
+                tests::record_rows(ui, range.clone(), columns, width);
+                egui::Grid::new("video_grid")
+                    .num_columns(columns)
+                    .start_row(range.start)
+                    .spacing(Vec2::splat(CARD_GAP))
+                    .show(ui, |ui| {
+                        let end = (range.end * columns).min(self.videos.len());
+                        for (index, video) in
+                            self.videos[range.start * columns..end].iter().enumerate()
+                        {
+                            let creator_photo = creator_photo_url(video, &self.subscriptions);
+                            if video_card(ui, video, creator_photo, &mut self.images, width) {
+                                clicked = Some(video.clone());
+                            }
+                            if (index + 1) % columns == 0 {
+                                ui.end_row();
+                            }
                         }
-                        if (index + 1) % columns == 0 {
-                            ui.end_row();
-                        }
-                    }
-                });
-        });
+                    });
+            });
+        ui.spacing_mut().scroll = scroll_style;
         ui.spacing_mut().item_spacing.y = spacing;
         #[cfg(test)]
-        tests::record_scroll(&_scroll);
+        tests::record_scroll(ctx, &_scroll);
         if let Some(video) = clicked {
             self.open_video(&video);
             ctx.request_repaint();
@@ -1075,6 +1093,9 @@ mod tests {
         rows: std::ops::Range<usize>,
         columns: usize,
         width: f32,
+        available: Option<egui::Rect>,
+        inner_width: f32,
+        scrollbar: Option<egui::Rect>,
         grid_id: Option<egui::Id>,
         scroll: Option<(egui::Id, f32, Vec2, egui::Rect)>,
     }
@@ -1160,14 +1181,21 @@ mod tests {
                 frame.rows = rows;
                 frame.columns = columns;
                 frame.width = width;
+                frame.inner_width = ui.available_width();
                 frame.grid_id = Some(ui.make_persistent_id("video_grid"));
             }
         });
     }
 
-    pub(super) fn record_scroll(scroll: &egui::scroll_area::ScrollAreaOutput<()>) {
+    pub(super) fn record_scroll(
+        ctx: &egui::Context,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+    ) {
         FEED_FRAME.with_borrow_mut(|frame| {
             if let Some(frame) = frame {
+                frame.scrollbar = ctx
+                    .read_response(scroll.id.with(1))
+                    .map(|response| response.rect);
                 frame.scroll = Some((
                     scroll.id,
                     scroll.state.offset.y,
@@ -1270,9 +1298,14 @@ mod tests {
                         state.offset.y = offset;
                         state.store(ctx, id);
                     }
+                    FEED_FRAME.with_borrow_mut(|frame| {
+                        frame.as_mut().unwrap().available = Some(ui.available_rect_before_wrap());
+                    });
                     let spacing = ui.spacing().item_spacing;
+                    let scroll_style = ui.spacing().scroll;
                     app.feed_view(ui, ctx);
                     assert_eq!(ui.spacing().item_spacing, spacing);
+                    assert_eq!(ui.spacing().scroll, scroll_style);
                 });
                 FEED_FRAME.with_borrow(|frame| {
                     constructions += frame.as_ref().unwrap().cards.len();
@@ -1429,8 +1462,16 @@ mod tests {
 
     #[test]
     fn virtual_feed_geometry_and_actual_card_constructions() {
-        for count in [2, 3, 100, 1000, 101] {
-            for (columns, screen_width) in [(1, 300.0), (2, 600.0), (3, 900.0), (4, 1200.0)] {
+        for count in [1, 2, 3, 100, 1000, 101] {
+            for (columns, screen_width) in [
+                (1, 300.0),
+                (1, 563.0),
+                (2, 564.0),
+                (2, 565.0),
+                (2, 600.0),
+                (3, 900.0),
+                (4, 1200.0),
+            ] {
                 let size = Vec2::new(screen_width, 760.0);
                 let ctx = egui::Context::default();
                 apply_theme(&ctx);
@@ -1456,6 +1497,26 @@ mod tests {
                     assert_eq!(scroll_id, top.scroll.unwrap().0);
                     assert_eq!(frame.grid_id, top.grid_id);
                     assert_near(actual_offset, offset);
+                    assert_near(frame.inner_width, viewport.width());
+                    let scroll_style = egui::style::ScrollStyle::solid();
+                    let available = frame.available.unwrap();
+                    assert_near(
+                        frame.inner_width,
+                        (available.width() - scroll_style.allocated_width()).max(0.0),
+                    );
+                    let (actual_columns, actual_width) = grid_layout(frame.inner_width);
+                    assert_eq!(columns, actual_columns);
+                    assert_near(frame.width, actual_width);
+                    let scrollbar = frame.scrollbar.expect("reserved scrollbar");
+                    assert_near(scrollbar.width(), scroll_style.bar_width);
+                    assert!(scrollbar.right() <= available.right() + 0.1);
+                    for card in &frame.cards {
+                        assert!(
+                            card.rect.right()
+                                <= scrollbar.left() - scroll_style.bar_inner_margin + 0.1
+                        );
+                        assert!(!card.rect.intersects(scrollbar));
+                    }
                     let used_columns = columns.min(count);
                     assert_near(
                         extent.x,
@@ -1519,6 +1580,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn virtual_feed_scrollbar_click_and_drag_update_cards_without_activation() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        ctx.style_mut(|style| style.spacing.scroll = egui::style::ScrollStyle::thin());
+        let original_scroll_style = ctx.style().spacing.scroll;
+        let mut app = scrolling_app(100);
+        let size = Vec2::new(564.0, 760.0);
+        let top = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let scrollbar = top.scrollbar.unwrap();
+        let pos = scrollbar.center();
+        feed_frame(
+            &ctx,
+            &mut app,
+            size,
+            None,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let pressed = feed_frame(
+            &ctx,
+            &mut app,
+            size,
+            None,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(pressed.scroll.unwrap().1 > top.scroll.unwrap().1);
+        let after_click = feed_frame(&ctx, &mut app, size, None, vec![]);
+        assert_near(after_click.scroll.unwrap().1, pressed.scroll.unwrap().1);
+        assert!(after_click.rows.start > top.rows.start);
+        assert_ne!(after_click.cards[0].video_id, top.cards[0].video_id);
+        assert!(after_click.cards.iter().any(|card| card.visible));
+
+        let pos = egui::pos2(
+            scrollbar.center().x,
+            scrollbar.bottom() - scrollbar.height() / 4.0,
+        );
+        let dragged = feed_frame(
+            &ctx,
+            &mut app,
+            size,
+            None,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        assert!(dragged.scroll.unwrap().1 > after_click.scroll.unwrap().1);
+        let after_drag = feed_frame(&ctx, &mut app, size, None, vec![]);
+        assert_near(after_drag.scroll.unwrap().1, dragged.scroll.unwrap().1);
+        assert!(after_drag.rows.start > after_click.rows.start);
+        assert_ne!(after_drag.cards[0].video_id, after_click.cards[0].video_id);
+        assert!(after_drag.cards.iter().any(|card| card.visible));
+        let released = feed_frame(
+            &ctx,
+            &mut app,
+            size,
+            None,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for frame in [&pressed, &after_click, &dragged, &after_drag, &released] {
+            assert!(frame.cards.iter().all(|card| !card.clicked));
+        }
+        assert!(app.playing.is_none());
+        assert!(app.error.is_none());
+        assert_eq!(ctx.style().spacing.scroll, original_scroll_style);
     }
 
     #[test]
@@ -2458,7 +2593,7 @@ mod tests {
                     );
                     let (mesh, clip) = header_logo_shape(&output, &app);
                     assert!(clip.contains_rect(mesh.calc_bounds()));
-                    assert_near(mesh.calc_bounds().height(), 36.0);
+                    assert_near(mesh.calc_bounds().height(), 27.0);
                     assert_near(mesh.calc_bounds().aspect_ratio(), 634.0 / 443.0);
                     previous = Some((dark, logo.id()));
                 }
@@ -2547,7 +2682,7 @@ mod tests {
                         let logo_rect = logo.calc_bounds();
                         let rendered_title =
                             brand.galley.mesh_bounds.translate(brand.pos.to_vec2());
-                        assert_near(logo_rect.height(), 36.0);
+                        assert_near(logo_rect.height(), 27.0);
                         assert!(
                             app.header_logo.as_ref().unwrap().size()[1] as f32
                                 >= rendered_title.height() * 3.0
@@ -2865,8 +3000,8 @@ mod tests {
                 let above = separator_y - settings_row.bottom();
                 let below = logout_row.top() - separator_y;
                 let tolerance = 1.0 / ctx.pixels_per_point() + 0.001;
-                assert!((above - 3.0).abs() <= tolerance, "gap above: {above}");
-                assert!((below - 3.0).abs() <= tolerance, "gap below: {below}");
+                assert!((above - 6.0).abs() <= tolerance, "gap above: {above}");
+                assert!((below - 6.0).abs() <= tolerance, "gap below: {below}");
                 assert!((above - below).abs() <= tolerance);
                 assert_eq!(ctx.style().spacing.item_spacing.y, 10.0);
                 let hovered = ctx.run(
