@@ -471,6 +471,22 @@ impl FeedlessApp {
                 return;
             }
         }
+        let available = ui.available_rect_before_wrap();
+        let width = ctx
+            .input(|input| input.viewport().monitor_size)
+            .map_or(available.width(), |monitor| monitor.x * 0.8)
+            .min(available.width());
+        let rect =
+            egui::Rect::from_center_size(available.center(), Vec2::new(width, available.height()));
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("feed").max_rect(rect),
+            |ui| {
+                self.feed_grid(ui, ctx);
+            },
+        );
+    }
+
+    fn feed_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut clicked = None;
         let scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -1618,7 +1634,9 @@ mod tests {
                 app.header(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if let Some(offset) = offset {
-                        let id = ui.make_persistent_id(egui::Id::new("scroll_area"));
+                        let id = ui
+                            .make_persistent_id(egui::Id::new("feed"))
+                            .with(egui::Id::new("scroll_area"));
                         let mut state = egui::scroll_area::State::load(ctx, id).unwrap_or_default();
                         state.offset.y = offset;
                         state.store(ctx, id);
@@ -2131,6 +2149,80 @@ mod tests {
                         "No videos found yet."
                     };
                     assert!(has_text(&output, message));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn feed_width_tracks_the_monitor_without_changing_height_or_identity() {
+        for (zoom, native_scale) in [(1.0, 1.0), (1.25, 2.0)] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            ctx.set_zoom_factor(zoom);
+            let _ = ctx.run(egui::RawInput::default(), |_| {});
+            let mut app = scrolling_app(1000);
+            let mut identity = None;
+            for (window_width, monitor_width, expected_width) in [
+                (760.0, Some(1600.0), 744.0),
+                (1400.0, Some(1600.0), 1280.0),
+                (1400.0, Some(1200.0), 960.0),
+                (1400.0, None, 1384.0),
+                (1400.0, Some(1600.0), 1280.0),
+            ] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(window_width, 1000.0),
+                    )),
+                    ..Default::default()
+                };
+                let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                viewport.monitor_size = monitor_width.map(|width| Vec2::new(width, 1200.0));
+                viewport.native_pixels_per_point = Some(native_scale);
+                let _ = ctx.run(input, |ctx| {
+                    FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+                    app.header(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        FEED_FRAME.with_borrow_mut(|frame| {
+                            frame.as_mut().unwrap().available =
+                                Some(ui.available_rect_before_wrap());
+                        });
+                        app.feed_view(ui, ctx);
+                    });
+                });
+                let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+                let available = frame.available.unwrap();
+                let (scroll_id, offset, _, inner) = frame.scroll.unwrap();
+                let scrollbar = frame.scrollbar.unwrap();
+                let scroll_style = egui::style::ScrollStyle::solid();
+                assert_near(ctx.pixels_per_point(), zoom * native_scale);
+                assert_near(
+                    inner.width() + scroll_style.allocated_width(),
+                    expected_width,
+                );
+                assert_near(
+                    inner.left() - available.left(),
+                    available.right() - scrollbar.right(),
+                );
+                assert_near(inner.top(), available.top());
+                assert_near(inner.bottom(), available.bottom());
+                assert_near(offset, 0.0);
+                assert_near(scrollbar.width(), scroll_style.bar_width);
+                let first = &frame.cards[0];
+                let ids = (scroll_id, frame.grid_id, first.id);
+                assert_eq!(*identity.get_or_insert(ids), ids);
+                assert_eq!(first.video_id, "test-0");
+                assert!(frame.cards.iter().any(|card| card.visible));
+                for card in &frame.cards {
+                    assert_near(card.rect.width(), frame.width);
+                    assert_near(
+                        card.rect.height() - VIDEO_CARD_METRICS.body_height(&ctx),
+                        card.rect.width() * 9.0 / 16.0,
+                    );
+                    assert!(
+                        card.rect.right() <= scrollbar.left() - scroll_style.bar_inner_margin + 0.1
+                    );
                 }
             }
         }

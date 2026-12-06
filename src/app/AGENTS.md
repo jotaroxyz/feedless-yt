@@ -23,6 +23,7 @@
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
 - render the header logo at 27 pt high with proportional width.
 - keep profile menu item-to-divider gaps at roughly 6 pt on each side.
+- center the feed at up to 80% of the current monitor width in egui points, including the scrollbar gutter; use full available width below the cap or without monitor size, and preserve the full viewport height.
 - reserve a solid, always-visible right scrollbar gutter in the feed; calculate cards from the remaining width and restore local scroll style and item spacing.
 
 ## Work Guidance
