@@ -333,19 +333,8 @@ impl FeedlessApp {
                         )
                     });
                     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(brand));
-                    painter.galley(
-                        egui::pos2(
-                            brand.left() - version.mesh_bounds.left(),
-                            brand.center().y - version.mesh_bounds.center().y,
-                        ),
-                        version,
-                        ui.visuals().weak_text_color(),
-                    );
                     let logo_rect = egui::Rect::from_min_size(
-                        egui::pos2(
-                            brand.left() + version_width,
-                            brand.center().y - logo_size.y / 2.0,
-                        ),
+                        egui::pos2(brand.left(), brand.center().y - logo_size.y / 2.0),
                         logo_size,
                     );
                     painter.image(
@@ -354,13 +343,20 @@ impl FeedlessApp {
                         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    let title_pos = egui::pos2(
+                        logo_rect.right() + gap - title.mesh_bounds.left(),
+                        brand.center().y - title.mesh_bounds.center().y,
+                    );
+                    let title_bounds = title.mesh_bounds.translate(title_pos.to_vec2());
+                    painter.galley(title_pos, title, ui.visuals().text_color());
                     painter.galley(
                         egui::pos2(
-                            logo_rect.right() + gap - title.mesh_bounds.left(),
-                            brand.center().y - title.mesh_bounds.center().y,
+                            title_bounds.right() + ui.spacing().item_spacing.x
+                                - version.mesh_bounds.left(),
+                            title_bounds.bottom() - version.mesh_bounds.bottom(),
                         ),
-                        title,
-                        ui.visuals().text_color(),
+                        version,
+                        ui.visuals().weak_text_color(),
                     );
                     if self.screen != Screen::Feed {
                         self.profile_open = false;
@@ -3457,7 +3453,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_header_has_only_version_brand_and_avatar_with_equal_side_insets() {
+    fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
         for screen in [Screen::Login, Screen::Feed] {
             for (settings_open, with_photo) in [false, true]
                 .into_iter()
@@ -3522,13 +3518,13 @@ mod tests {
                         assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
                         assert_near(rendered_title.left() - logo_rect.right(), 4.0);
                         assert_near(
-                            logo_rect.left() - rendered_version.right(),
+                            rendered_version.left() - rendered_title.right(),
                             ctx.style().spacing.item_spacing.x,
                         );
-                        assert_near(rendered_version.center().y, logo_rect.center().y);
-                        assert!(clip.contains_rect(rendered_version));
+                        assert_near(rendered_version.bottom(), rendered_title.bottom());
+                        assert!(clip.contains_rect(logo_rect));
                         if width >= 300.0 {
-                            assert!(clip.contains_rect(logo_rect));
+                            assert!(clip.contains_rect(rendered_version));
                         }
                         assert!(logo.vertices.iter().all(|vertex| {
                             (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
@@ -3561,7 +3557,7 @@ mod tests {
                         assert!(avatar.right() <= width);
                         assert!(avatar.top() >= 0.0);
                         assert!(avatar.bottom() <= HEADER_HEIGHT);
-                        assert_near(rendered_version.left(), width - avatar.right());
+                        assert_near(logo_rect.left(), width - avatar.right());
                         assert_near(avatar.center().y, HEADER_HEIGHT / 2.0);
                         let avatar_left = avatar.left();
                         assert!(clip.right() <= avatar_left - 10.0 + 0.001);
@@ -3633,12 +3629,8 @@ mod tests {
                         _ => None,
                     })
                     .expect("profile avatar");
-                let (_, clip) = header_logo_shape(&output, &app);
-                let version = header_text(&output, concat!("v", env!("CARGO_PKG_VERSION")));
-                assert_near(
-                    version.pos.x + version.galley.mesh_bounds.left(),
-                    width - avatar.right(),
-                );
+                let (logo, clip) = header_logo_shape(&output, &app);
+                assert_near(logo.calc_bounds().left(), width - avatar.right());
                 assert!(clip.right() <= avatar.left() - 10.0 + 0.001);
                 let center = avatar.center();
                 assert!(center.x > width / 2.0 && center.y < HEADER_HEIGHT);
