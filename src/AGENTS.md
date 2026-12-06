@@ -21,7 +21,10 @@
 - validate channel/video IDs at request and player boundaries. retain bounded RSS HTTP handling and HTTPS-only image redirects, bounded download, and bounded decode.
 - keep one memory-only `ImageCache` per egui context; reject stale results by request identity and retain image fallbacks.
 - theme changes remain independent of feed, selection, and error state; bundled fonts retain egui fallbacks.
-- Windows playback uses validated watch IDs, incognito mode, and bounds scaled by egui zoom without applying OS scaling again. accept only the fixed F5 IPC message; the profile menu hides playback, settings/logout close it, and F5 refreshes only the feed outside settings.
+- settings selections are live: row moves save immediately and invalidate the feed; there is no opening snapshot or apply step. closing settings persists and requests a feed refresh once; active login or subscription work retains that demand for the latest selection, including after failure.
+- each closed-to-open settings transition closes playback/profile and starts a subscription import, or login without a session, when OAuth configuration exists. preserve active login/import receivers; logout blocks opening. cached settings remain usable without OAuth configuration. keep cached videos until a row edit or catalog pruning; retain interrupted feed demand and row-edit demand through import completion or failure.
+- the UI updates `settings_visibility` through `settings_animation(ctx)` before shortcuts/header and when rendering the popup directly. `settings_visible()` includes the closing animation; modal input blocking and F5 use that visibility.
+- Windows playback uses validated watch IDs, incognito mode, and bounds scaled by egui zoom without applying OS scaling again. accept only the fixed F5 IPC message; the profile menu hides playback, settings/logout close it, and F5 refreshes only the feed while settings are fully hidden.
 
 ## Work Guidance
 

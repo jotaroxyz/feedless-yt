@@ -10,9 +10,12 @@
 
 - share `VideoCardMetrics` between virtualized and rendered geometry; use stable video/channel identities and clamp scrolling after resize or feed shrink.
 - preserve equal card geometry, fixed text rows, 16:9 image slots, and full-aspect images.
-- keep the feed visible but disabled behind modals. settings lists scroll independently and remain keyboard/focus reachable.
+- keep the feed visible but disabled and header/F5 blocked through the settings opening and closing fade. fade the backdrop, window/shadow, and content together over roughly 200 ms without movement, disabled-color tint, or native overlapping fades; disable popup controls while closing.
+- settings lists scroll independently inside an outer overflow area; preserve centered viewport-bounded geometry through resize/zoom and keyboard/focus reachability.
 - preserve accessible labels, selected/focus states, and explicit `ProfileMenuAction` identities.
-- channel moves save immediately; apply/back invokes the parent refresh rather than committing staged selections.
+- channel moves save immediately; the right-aligned X closes settings through the parent once. keep the centered Settings title; no back, apply, or manual subscription refresh controls.
+- draw the Close settings X with lines in a 32 pt keyboard/focus target; idle fill/border are transparent, hover has a lighter fill and subtle rounded border.
+- use a darker settings backdrop and theme-aware darker channel fills without altering global button contrast. keep Theme heading/swatches in the left half, wrapping up to five per row; reserve the right half empty.
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
 - render the header logo at 27 pt high with proportional width.
 - keep profile menu item-to-divider gaps at roughly 6 pt on each side.
