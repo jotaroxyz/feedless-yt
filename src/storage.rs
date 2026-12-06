@@ -1,0 +1,487 @@
+use crate::{
+    auth::{Credentials, OAuthClient},
+    model::LocalState,
+    theme::Theme,
+};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Preferences {
+    pub(crate) theme: Theme,
+}
+
+const CREDENTIAL_SERVICE: &str = "feedless-yt";
+const CREDENTIAL_USER: &str = "google-session";
+
+fn parse_client(input: &str) -> Result<OAuthClient> {
+    #[derive(Deserialize)]
+    struct File {
+        installed: Option<Installed>,
+        web: Option<Installed>,
+    }
+    #[derive(Deserialize)]
+    struct Installed {
+        client_id: String,
+        client_secret: String,
+    }
+    let file: File =
+        serde_json::from_str(input).map_err(|_| anyhow!("OAuth client JSON is not valid JSON"))?;
+    let value = file
+        .installed
+        .or(file.web)
+        .ok_or_else(|| anyhow!("JSON must contain an installed or web client"))?;
+    if value.client_id.contains("YOUR_CLIENT") || value.client_secret.contains("YOUR_CLIENT") {
+        return Err(anyhow!(
+            "Replace the placeholder client id and secret in the OAuth client JSON"
+        ));
+    }
+    if value.client_id.trim().is_empty() || value.client_secret.trim().is_empty() {
+        return Err(anyhow!("OAuth client id and secret are required"));
+    }
+    Ok(OAuthClient {
+        client_id: value.client_id,
+        client_secret: value.client_secret,
+    })
+}
+
+pub(crate) fn discover_client() -> Result<Option<OAuthClient>> {
+    #[cfg(debug_assertions)]
+    let development = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("google_secret.json"));
+    #[cfg(not(debug_assertions))]
+    let development: Option<PathBuf> = None;
+    load_client_from(std::env::current_exe, development.as_deref())
+}
+
+fn load_client_from(
+    executable: impl FnOnce() -> std::io::Result<PathBuf>,
+    development: Option<&Path>,
+) -> Result<Option<OAuthClient>> {
+    let executable = executable().map_err(|error| {
+        anyhow!("Could not resolve executable path for OAuth client configuration: {error}")
+    })?;
+    let runtime = executable
+        .parent()
+        .ok_or_else(|| {
+            anyhow!(
+                "Could not find executable directory for {}",
+                executable.display()
+            )
+        })?
+        .join("google_secret.json");
+    match load_client(&runtime)? {
+        Some(client) => Ok(Some(client)),
+        None => development.map(load_client).unwrap_or(Ok(None)),
+    }
+}
+
+pub(crate) fn load_client(path: &Path) -> Result<Option<OAuthClient>> {
+    let input = match fs::read_to_string(path) {
+        Ok(input) => input,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(anyhow!(
+                "Could not read OAuth client at {}: {error}",
+                path.display()
+            ))
+        }
+    };
+    parse_client(&input).map(Some).map_err(|error| {
+        anyhow!(
+            "Could not parse OAuth client at {}: {error}",
+            path.display()
+        )
+    })
+}
+
+pub(crate) fn state_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("com", "Feedless", "FeedlessYt")
+        .map(|dirs| dirs.data_local_dir().join("state.json"))
+}
+
+pub(crate) fn load_state(path: &Option<PathBuf>) -> Result<LocalState> {
+    let Some(path) = path else {
+        return Ok(LocalState::default());
+    };
+    if !path.exists() {
+        return Ok(LocalState::default());
+    }
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+pub(crate) fn preferences_path(state_path: &Option<PathBuf>) -> Option<PathBuf> {
+    state_path
+        .as_ref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.with_file_name("preferences.json"))
+}
+
+pub(crate) fn load_preferences(state_path: &Option<PathBuf>) -> Result<Preferences> {
+    let Some(path) = preferences_path(state_path) else {
+        return Ok(Preferences::default());
+    };
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn save_json(path: &Path, state: &impl Serialize) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(anyhow!("app data directory is unavailable"));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, serde_json::to_vec_pretty(state)?)?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn credential_entry() -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_USER)?)
+}
+
+pub(crate) fn load_credentials() -> Result<Option<Credentials>> {
+    match credential_entry()?.get_password() {
+        Ok(value) => Ok(Some(serde_json::from_str(&value)?)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(anyhow!(error.to_string())),
+    }
+}
+
+pub(crate) fn save_credentials(credentials: &Credentials) -> Result<()> {
+    credential_entry()?.set_password(&serde_json::to_string(credentials)?)?;
+    Ok(())
+}
+
+pub(crate) fn delete_credentials() -> Result<()> {
+    match credential_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(anyhow!(error.to_string())),
+    }
+}
+
+pub(crate) fn clear_saved_feed(path: &Path) -> std::io::Result<()> {
+    if !path.as_os_str().is_empty() {
+        remove_if_exists(path)?;
+        remove_if_exists(&path.with_extension("tmp"))?;
+    }
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_client, load_client_from, load_state, parse_client, save_json};
+    use crate::model::{LocalState, Profile, Subscription, Video};
+    use chrono::{DateTime, Utc};
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+    };
+
+    fn synthetic_path(name: &str) -> PathBuf {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "feedless-yt-{name}-{}-{timestamp}.json",
+            std::process::id()
+        ))
+    }
+
+    fn config_paths(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let directory = synthetic_path(name).with_extension("");
+        let executable = directory.join("runtime").join("feedless.exe");
+        let development = directory.join("development").join("google_secret.json");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::create_dir_all(development.parent().unwrap()).unwrap();
+        (directory, executable, development)
+    }
+
+    fn write_client(path: &Path, id: &str) {
+        fs::write(
+            path,
+            serde_json::json!({
+                "installed": {"client_id": id, "client_secret": "synthetic-secret"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn runtime_client_precedes_development_config() {
+        let (directory, executable, development) = config_paths("runtime-precedence");
+        let runtime = executable.with_file_name("google_secret.json");
+        write_client(&runtime, "runtime-client");
+        write_client(&development, "development-client");
+        for unreadable_development in [false, true] {
+            if unreadable_development {
+                fs::remove_file(&development).unwrap();
+                fs::create_dir(&development).unwrap();
+            }
+            let client = load_client_from(|| Ok(executable.clone()), Some(&development))
+                .unwrap()
+                .unwrap();
+            assert_eq!(client.client_id, "runtime-client");
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn missing_runtime_client_uses_only_an_explicit_development_fallback() {
+        let (directory, executable, development) = config_paths("development-fallback");
+        write_client(&development, "development-client");
+        let client = load_client_from(|| Ok(executable.clone()), Some(&development))
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.client_id, "development-client");
+        assert!(load_client_from(|| Ok(executable), None).unwrap().is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn invalid_runtime_client_is_authoritative_without_leaking_contents() {
+        let (directory, executable, development) = config_paths("invalid-runtime");
+        let runtime = executable.with_file_name("google_secret.json");
+        write_client(&development, "development-client");
+        let secret = "synthetic-secret-that-must-not-leak";
+        for input in [
+            format!(r#"{{"installed":{{"client_secret":"{secret}"}}"#),
+            format!(r#"{{"installed":"{secret}"}}"#),
+            format!(
+                r#"{{"installed":{{"client_id":"YOUR_CLIENT_ID","client_secret":"{secret}"}}}}"#
+            ),
+            format!(r#"{{"installed":{{"client_id":" ","client_secret":"{secret}"}}}}"#),
+            "{}".into(),
+        ] {
+            fs::write(&runtime, input).unwrap();
+            let error =
+                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains(runtime.to_string_lossy().as_ref()));
+            assert!(message.contains("Could not parse OAuth client"));
+            assert!(!message.contains(secret));
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn runtime_client_read_failures_do_not_use_development_config() {
+        let (directory, executable, development) = config_paths("runtime-read-error");
+        let runtime = executable.with_file_name("google_secret.json");
+        write_client(&development, "development-client");
+        fs::create_dir(&runtime).unwrap();
+        for invalid_utf8 in [false, true] {
+            if invalid_utf8 {
+                fs::remove_dir(&runtime).unwrap();
+                fs::write(&runtime, [0xff, 0xfe]).unwrap();
+            }
+            let error =
+                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("Could not read OAuth client"));
+            assert!(message.contains(runtime.to_string_lossy().as_ref()));
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn locked_runtime_client_does_not_use_development_config() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (directory, executable, development) = config_paths("runtime-locked");
+        let runtime = executable.with_file_name("google_secret.json");
+        write_client(&runtime, "runtime-client");
+        write_client(&development, "development-client");
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&runtime)
+            .unwrap();
+        let error = load_client_from(|| Ok(executable), Some(&development)).unwrap_err();
+        assert!(error.to_string().contains("Could not read OAuth client"));
+        assert!(error
+            .to_string()
+            .contains(runtime.to_string_lossy().as_ref()));
+        drop(locked);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn development_client_errors_are_reported_after_missing_runtime() {
+        let (directory, executable, development) = config_paths("development-errors");
+        for contents in [b"{".as_slice(), b"\xff"] {
+            fs::write(&development, contents).unwrap();
+            let error =
+                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains(development.to_string_lossy().as_ref()));
+        }
+        fs::remove_file(&development).unwrap();
+        fs::create_dir(&development).unwrap();
+        let error = load_client_from(|| Ok(executable), Some(&development)).unwrap_err();
+        assert!(error.to_string().contains("Could not read OAuth client"));
+        assert!(error
+            .to_string()
+            .contains(development.to_string_lossy().as_ref()));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn missing_client_config_is_optional() {
+        let (directory, executable, development) = config_paths("optional-config");
+        for fallback in [None, Some(development.as_path())] {
+            assert!(load_client_from(|| Ok(executable.clone()), fallback)
+                .unwrap()
+                .is_none());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn executable_resolution_errors_do_not_use_development_config() {
+        let (directory, _, development) = config_paths("executable-error");
+        write_client(&development, "development-client");
+        let error = load_client_from(
+            || {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "synthetic executable failure",
+                ))
+            },
+            Some(&development),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("Could not resolve executable path"));
+        assert!(message.contains("synthetic executable failure"));
+        let error = load_client_from(|| Ok(PathBuf::new()), Some(&development)).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Could not find executable directory"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn synthetic_video(title: &str) -> Video {
+        Video {
+            video_id: "Abc_-012345".into(),
+            channel_id: "channel-a".into(),
+            title: title.into(),
+            channel_title: "Example channel".into(),
+            published_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            thumbnail_url: None,
+            duration: None,
+            view_count: None,
+        }
+    }
+
+    #[test]
+    fn cached_catalog_and_feed_round_trip_without_credentials() {
+        let path = synthetic_path("cache-roundtrip");
+        let state = LocalState {
+            selected_channels: vec!["channel-a".into()],
+            subscriptions: Some(vec![Subscription {
+                channel_id: "channel-a".into(),
+                title: "Example".into(),
+                description: "description".into(),
+                thumbnail_url: None,
+            }]),
+            profile: Some(Profile {
+                name: "Viewer".into(),
+                photo_url: None,
+            }),
+            videos: vec![synthetic_video("cached video")],
+        };
+        save_json(&path, &state).unwrap();
+        let serialized = fs::read_to_string(&path).unwrap();
+        assert!(!serialized.contains("refresh_token"));
+        assert!(!serialized.contains("client_secret"));
+        let loaded = load_state(&Some(path.clone())).unwrap();
+        assert_eq!(loaded.selected_channels, state.selected_channels);
+        assert_eq!(loaded.subscriptions.unwrap()[0].channel_id, "channel-a");
+        assert_eq!(loaded.profile.unwrap().name, "Viewer");
+        assert_eq!(loaded.videos[0].video_id, "Abc_-012345");
+        assert_eq!(loaded.videos[0].channel_id, "channel-a");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn placeholder_client_is_rejected() {
+        let placeholder = r#"{
+          "installed": {
+            "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+            "client_secret": "YOUR_CLIENT_SECRET"
+          }
+        }"#;
+        let error = parse_client(placeholder).expect_err("placeholder must not be accepted");
+        assert!(error.to_string().contains("Replace the placeholder"));
+    }
+
+    #[test]
+    fn client_loader_reads_a_valid_synthetic_file() {
+        let path = synthetic_path("valid");
+        fs::write(
+            &path,
+            r#"{
+                "installed": {
+                    "client_id": "test.apps.googleusercontent.com",
+                    "client_secret": "test-secret"
+                }
+            }"#,
+        )
+        .expect("write synthetic client");
+
+        let client = load_client(&path)
+            .expect("valid client loads")
+            .expect("client present");
+        assert_eq!(client.client_id, "test.apps.googleusercontent.com");
+        assert_eq!(client.client_secret, "test-secret");
+        fs::remove_file(path).expect("remove synthetic client");
+    }
+
+    #[test]
+    fn client_loader_reports_a_missing_path() {
+        let path = synthetic_path("missing");
+        assert!(load_client(&path)
+            .expect("missing config is optional")
+            .is_none());
+    }
+
+    #[test]
+    fn client_loader_reports_invalid_json_without_content() {
+        let path = synthetic_path("invalid");
+        let secret = "synthetic-secret-that-must-not-leak";
+        fs::write(
+            &path,
+            format!(r#"{{"installed":{{"client_secret":"{secret}"}}"#),
+        )
+        .expect("write synthetic client");
+
+        let error = load_client(&path).expect_err("invalid client must fail");
+        let message = error.to_string();
+        assert!(message.contains(path.to_string_lossy().as_ref()));
+        assert!(!message.contains(secret));
+        fs::remove_file(path).expect("remove synthetic client");
+    }
+}

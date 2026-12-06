@@ -18,7 +18,7 @@ native rust desktop app for a focused youtube feed. it uses google desktop oauth
 - toolchain: stable rust, tested target `x86_64-pc-windows-gnu`
 - run with `cargo run`, or build with `cargo build --release --locked`
 - checks: `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`
-- place a user-owned Google Desktop OAuth client JSON at the package-root `google_secret.json`
+- place a user-owned google desktop oauth client json at `google_secret.json` beside the executable; debug builds fall back to the package root only when that file is missing
 - enable YouTube Data API v3 for that Google Cloud project and configure the OAuth consent screen before live testing
 - Windows playback requires the Microsoft Edge WebView2 Runtime; Google OAuth always uses the external browser
 - Windows GNU distributions also need `WebView2Loader.dll` beside the executable; copy the matching architecture from the `webview2-com-sys` build output

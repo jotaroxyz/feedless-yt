@@ -1,4 +1,4 @@
-use crate::{validate_video_id, Video};
+use crate::model::{sort_videos, valid_channel_id, validate_video_id, Video};
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use quick_xml::{escape::unescape, events::Event, Reader, XmlVersion};
@@ -71,13 +71,6 @@ fn fetch_grouped(
     aggregate(results)
 }
 
-pub(super) fn valid_channel_id(channel_id: &str) -> bool {
-    !channel_id.is_empty()
-        && channel_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
 fn fetch_channel(client: &Client, channel_id: &str) -> Result<Vec<Video>> {
     if !valid_channel_id(channel_id) {
         return Err(anyhow!("invalid channel ID"));
@@ -126,7 +119,7 @@ fn aggregate(results: Vec<Result<Vec<Video>>>) -> FeedResult {
         }
     }
     let mut videos: Vec<_> = videos.into_values().collect();
-    crate::sort_videos(&mut videos);
+    sort_videos(&mut videos);
     FeedResult {
         videos,
         successful_channels,

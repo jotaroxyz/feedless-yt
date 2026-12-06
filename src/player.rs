@@ -1,4 +1,4 @@
-use crate::{validate_video_id, Palette};
+use crate::{model::validate_video_id, theme::Palette};
 use anyhow::Result;
 use egui::Rect;
 use std::sync::{
