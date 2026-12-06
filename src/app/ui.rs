@@ -696,14 +696,33 @@ impl FeedlessApp {
                                     let selected = index == 0;
                                     column.horizontal_wrapped(|ui| {
                                         ui.set_min_height(32.0);
-                                        ui.label(
-                                            RichText::new(if selected {
-                                                "Selected channels · click to remove"
-                                            } else {
-                                                "Available channels · click to add"
-                                            })
-                                            .strong(),
-                                        );
+                                        let mut heading = egui::text::LayoutJob::default();
+                                        for (text, size) in [
+                                            (
+                                                if selected {
+                                                    "Selected channels"
+                                                } else {
+                                                    "Available channels"
+                                                },
+                                                18.0,
+                                            ),
+                                            (
+                                                if selected {
+                                                    " · click to remove"
+                                                } else {
+                                                    " · click to add"
+                                                },
+                                                egui::TextStyle::Body.resolve(ui.style()).size,
+                                            ),
+                                        ] {
+                                            RichText::new(text).size(size).strong().append_to(
+                                                &mut heading,
+                                                ui.style(),
+                                                egui::FontSelection::Default,
+                                                egui::Align::Center,
+                                            );
+                                        }
+                                        ui.label(heading);
                                     });
                                     with_scroll_hover(
                                         column,
@@ -747,11 +766,7 @@ impl FeedlessApp {
                             }
                             ui.columns(2, |columns| {
                                 let ui = &mut columns[0];
-                                ui.add_sized(
-                                    [ui.available_width(), 22.0],
-                                    egui::Label::new(RichText::new("Theme").size(18.0).strong())
-                                        .halign(egui::Align::Min),
-                                );
+                                ui.label(RichText::new("Theme").size(18.0).strong());
                                 for row in Theme::ALL.chunks(5) {
                                     ui.horizontal_wrapped(|ui| {
                                         for &theme in row {
@@ -865,11 +880,7 @@ fn settings_channel_row(
                 Color32::BLACK,
                 if ui.visuals().dark_mode { 0.45 } else { 0.08 },
             ),
-            if response.has_focus() {
-                Stroke::new(1.0_f32, ui.visuals().hyperlink_color)
-            } else {
-                visuals.bg_stroke
-            },
+            Stroke::NONE,
         );
         let avatar = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 24.0, rect.center().y),
@@ -894,13 +905,17 @@ fn settings_channel_row(
                 ui.visuals().selection.stroke.color,
             );
         }
-        let text = ui.painter().layout_job(card_text_job(
+        let mut text = card_text_job(
             &channel.title,
             (rect.width() - 56.0).max(0.0),
             1,
             15.0,
             ui.visuals().text_color(),
-        ));
+        );
+        if response.has_focus() {
+            text.sections[0].format.underline = Stroke::new(1.0_f32, ui.visuals().text_color());
+        }
+        let text = ui.painter().layout_job(text);
         ui.painter().galley(
             egui::pos2(rect.left() + 48.0, rect.center().y - text.size().y / 2.0),
             text,
@@ -3984,6 +3999,18 @@ mod tests {
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
                 let bounds = settings_content_rect(&ctx);
                 let heading = header_text(&output, "Theme");
+                assert_near(heading.pos.x, bounds.left());
+                for label in [
+                    "Selected channels · click to remove",
+                    "Available channels · click to add",
+                ] {
+                    let text = header_text(&output, label);
+                    assert_eq!(text.galley.job.sections[0].format.font_id.size, 18.0);
+                    assert_eq!(
+                        text.galley.job.sections[1].format.font_id.size,
+                        egui::TextStyle::Body.resolve(&ctx.style()).size,
+                    );
+                }
                 let mut previous = None;
                 for (index, option) in Theme::ALL.into_iter().enumerate() {
                     let rect = settings_theme(option).rect;
@@ -4092,13 +4119,11 @@ mod tests {
                         if theme.palette().dark { 0.45 } else { 0.08 },
                     )
                 );
+                assert_eq!(paint.stroke, Stroke::NONE);
+                let title = header_text(&output, &format!("Channel {}", &channel[8..]));
                 assert_eq!(
-                    paint.stroke,
-                    if focus {
-                        Stroke::new(1.0_f32, theme.palette().accent)
-                    } else {
-                        widget.bg_stroke
-                    }
+                    title.galley.job.sections[0].format.underline.width > 0.0,
+                    focus
                 );
             }
         }
@@ -4964,8 +4989,15 @@ mod tests {
         assert_eq!(row.id, id);
         assert!(row.clip.contains_rect(row.rect));
         assert!(focused.shapes.iter().any(|shape| matches!(
-            &shape.shape, egui::Shape::Rect(rect) if rect.rect == row.rect && rect.rect.height() == 48.0 && rect.stroke == Stroke::new(1.0_f32, VIOLET)
+            &shape.shape, egui::Shape::Rect(rect) if rect.rect == row.rect && rect.rect.height() == 48.0 && rect.stroke == Stroke::NONE
         )));
+        assert!(
+            header_text(&focused, "Channel 1").galley.job.sections[0]
+                .format
+                .underline
+                .width
+                > 0.0
+        );
         let output = settings_frame(
             &ctx,
             &mut app,

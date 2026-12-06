@@ -17,7 +17,7 @@
 - retain native button responses and scrollbars. scope scrollbar color/opacity interpolation to each area and restore the original style for its content and parent, including nested areas; preserve native floating-bar width animation.
 - channel moves save immediately; the right-aligned X closes settings through the parent once. keep the centered Settings title; no back, apply, or manual subscription refresh controls.
 - draw the Close settings X with lines in a 32 pt keyboard/focus target; idle fill/border are transparent, hover has a lighter fill and subtle rounded border.
-- use a darker settings backdrop and theme-aware darker channel fills without altering global button contrast. keep Theme heading/swatches in the left half, wrapping up to five per row; reserve the right half empty.
+- use a darker settings backdrop and theme-aware darker, borderless channel fills without altering global button contrast; underline the channel title for keyboard focus. align Theme to the left and match channel headings to its 18 pt size, retaining smaller click tips. keep Theme heading/swatches in the left half, wrapping up to five per row; reserve the right half empty.
 - consume shared theme visuals for popup surfaces and control states; profile menu rows stay transparent at rest and borderless in all states.
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
 - render the header logo at 27 pt high with proportional width.
