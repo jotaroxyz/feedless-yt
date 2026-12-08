@@ -4,9 +4,12 @@ const HOST = "com.feedless_yt.cookies";
 const RECONNECT_ALARM = "feedless-reconnect";
 const COOKIE_LIMIT = 1024;
 const MESSAGE_LIMIT = 512 * 1024;
+const SESSION_PREFLIGHT_TIMEOUT_MS = 5000;
 let port = null;
 let busy = null;
 let pending = null;
+const sessionInitializations = new WeakMap();
+const sessionInitializationAbort = new WeakMap();
 
 function youtubeDomain(domain) {
     if (typeof domain !== "string") return false;
@@ -40,6 +43,46 @@ function snapshot(cookies) {
     return result;
 }
 
+function initializeSession(connection) {
+    const existing = sessionInitializations.get(connection);
+    if (existing) return existing;
+
+    let resolveInitialization;
+    const initialization = new Promise(resolve => { resolveInitialization = resolve; });
+    let timeout = null;
+    let controller = null;
+    const finish = () => {
+        if (timeout !== null) clearTimeout(timeout);
+        sessionInitializationAbort.delete(connection);
+        resolveInitialization();
+    };
+    sessionInitializations.set(connection, initialization);
+    sessionInitializationAbort.set(connection, () => {
+        if (controller) controller.abort();
+        finish();
+    });
+
+    try {
+        controller = new AbortController();
+        timeout = setTimeout(() => {
+            controller.abort();
+            finish();
+        }, SESSION_PREFLIGHT_TIMEOUT_MS);
+        void fetch("https://www.youtube.com/", {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            redirect: "error",
+            signal: controller.signal,
+        }).then(response => {
+            if (response.body) void response.body.cancel().catch(() => {});
+        }).catch(() => {}).finally(finish);
+    } catch {
+        finish();
+    }
+    return initialization;
+}
+
 async function receive(connection, message) {
     if (connection !== port || !message || message.type !== "cookies"
         || Object.keys(message).length !== 2 || !Number.isSafeInteger(message.id)
@@ -51,6 +94,8 @@ async function receive(connection, message) {
     busy = connection;
     let reply;
     try {
+        await initializeSession(connection);
+        if (connection !== port) return;
         const cookies = snapshot(await chrome.cookies.getAll({ domain: "youtube.com" }));
         reply = { type: "cookies", id: message.id, cookies };
         if (new TextEncoder().encode(JSON.stringify(reply)).byteLength > MESSAGE_LIMIT) {
@@ -81,6 +126,8 @@ function connect() {
             // reading lastError consumes the browser's diagnostic without logging it.
             void chrome.runtime.lastError;
             if (port === connection) port = null;
+            const cancelInitialization = sessionInitializationAbort.get(connection);
+            if (cancelInitialization) cancelInitialization();
             if (pending && pending.connection === connection) pending = null;
         });
         connection.onMessage.addListener(message => { void receive(connection, message); });

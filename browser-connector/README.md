@@ -7,9 +7,9 @@ requests fresh YouTube cookies from your signed-in browser before each video. th
 1. in Feedless Settings, choose **Connected browser** under **YouTube cookies**, then click **Connect browser…**. this registers the current Feedless executable and opens the extension folder.
 2. in the browser profile you use for YouTube, open `edge://extensions` (Edge), `chrome://extensions` (Chrome), or `brave://extensions` (Brave).
 3. enable **Developer mode**, click **Load unpacked**, and select the opened `extension` folder containing `manifest.json` and `worker.js`. if using the repository source directly, select `browser-connector` instead.
-4. accept the YouTube cookie permission, sign in at `https://www.youtube.com` in that profile, and retry playback in Feedless.
+4. the connector makes one best-effort background request to YouTube's home endpoint before its first cookie snapshot on each native connection, then reads the current profile cookies. no YouTube tab is opened, browser UI is not navigated, no video is played, and no watch/history event is created. this may initialize existing cookies but does not sign in or guarantee YouTube accepts the session. sign in to YouTube in that profile yourself if needed, then retry playback in Feedless.
 
-keep the extension enabled in one browser profile. the connector reconnects automatically while that browser runs. after restarting the browser, connection recovery can take up to 30 seconds. cookies are requested on demand and are not saved by the extension.
+keep the extension enabled in one browser profile. the connector reconnects automatically while that browser runs. after restarting the browser, connection recovery can take up to 30 seconds. cookies are requested on demand and are not saved by the extension. on each native connection, the first cookie request triggers a single invisible, best-effort GET to YouTube home with credentials included, cache disabled, redirects blocked, and a five-second abort; its body is discarded. a failed or slow request does not prevent the cookie read. this can initialize existing browser cookies, but cannot sign in or guarantee YouTube accepts the session.
 
 ## Repair or remove
 
@@ -24,6 +24,6 @@ keep the extension enabled in one browser profile. the connector reconnects auto
 
 ## Data flow
 
-only `youtube.com` cookies from the selected profile's regular cookie store are requested. partitioned cookies are excluded because a Netscape cookie file cannot represent their partition. cookie values travel through native messaging and a private local connection, then into a temporary current-user-only file for yt-dlp. the file is deleted after extraction. cookies are never placed in the feed cache, preferences, player page, or logs.
+only `youtube.com` cookies from the selected profile's regular cookie store are requested. before the first snapshot on a native connection, Feedless makes one best-effort background request to YouTube's home endpoint to initialize existing session cookies; it opens no tab, navigates no browser UI, plays no video, and creates no watch/history event. redirects are blocked, the request aborts after five seconds, and any failure proceeds to the regular cookie read. the preflight cannot authenticate an unsigned profile or guarantee YouTube accepts its session. partitioned cookies are excluded because a Netscape cookie file cannot represent their partition. cookie values travel through native messaging and a private local connection, then into a temporary current-user-only file for yt-dlp. the file is deleted after extraction. cookies are never placed in the feed cache, preferences, player page, or logs.
 
-this removes Chromium database locks and external cookie decryption from playback authentication. it cannot guarantee that YouTube accepts every session or video.
+this avoids Chromium database locks and external cookie decryption during extraction and may initialize existing session cookies. it cannot guarantee that YouTube accepts every session or video, replace manual sign-in for an unauthenticated profile, or remove the one-time manual unpacked-extension load.
