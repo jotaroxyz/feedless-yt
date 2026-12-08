@@ -13,7 +13,6 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Result};
-use rand::{distributions::Alphanumeric, Rng};
 use reqwest::{
     cookie::Jar,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -23,6 +22,8 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use tiny_http::{HTTPVersion, Header, Response, StatusCode};
 use url::Url;
+
+use crate::private::{protect_directory, random_token};
 
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const ERROR_LIMIT: usize = 64 * 1024;
@@ -35,12 +36,28 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum CookieSource {
     #[default]
     DefaultBrowser,
+    ConnectedBrowser,
     Chrome,
     Edge,
     Firefox,
     Brave,
     File(PathBuf),
     None,
+}
+
+#[cfg(windows)]
+impl CookieSource {
+    pub(crate) fn uses_connector(&self) -> bool {
+        matches!(self, Self::ConnectedBrowser)
+    }
+
+    pub(crate) fn supports_connector_setup(&self) -> bool {
+        self.uses_connector()
+            || matches!(
+                self,
+                Self::DefaultBrowser | Self::Chrome | Self::Edge | Self::Brave
+            )
+    }
 }
 
 pub(crate) struct Media {
@@ -74,6 +91,12 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
                 let bytes = read_cookie_file(original)?;
                 parse_cookies(&bytes)?;
                 bytes
+            }
+            #[cfg(windows)]
+            source if source.uses_connector() => crate::cookie_bridge::snapshot(&cancel)?,
+            #[cfg(not(windows))]
+            CookieSource::ConnectedBrowser => {
+                bail!("Connected browser cookies are available on Windows; select a browser or file in Cookies settings")
             }
             _ => b"# Netscape HTTP Cookie File\n".to_vec(),
         };
@@ -109,16 +132,7 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
     if let Some(path) = &jar_path {
         command.arg("--cookies").arg(path);
     }
-    let browser = match source {
-        CookieSource::Chrome => Some("chrome"),
-        CookieSource::Edge => Some("edge"),
-        CookieSource::Firefox => Some("firefox"),
-        CookieSource::Brave => Some("brave"),
-        _ => None,
-    };
-    if let Some(browser) = browser {
-        command.args(["--cookies-from-browser", browser]);
-    }
+    command.args(browser_cookie_args(&source));
     command
         .arg("--")
         .arg(format!("https://www.youtube.com/watch?v={id}"));
@@ -165,6 +179,16 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
         subscriber_count: info.channel_follower_count,
         server,
     })
+}
+
+fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
+    match source {
+        CookieSource::Chrome => &["--cookies-from-browser", "chrome"],
+        CookieSource::Edge => &["--cookies-from-browser", "edge"],
+        CookieSource::Brave => &["--cookies-from-browser", "brave"],
+        CookieSource::Firefox => &["--cookies-from-browser", "firefox"],
+        _ => &[],
+    }
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -318,14 +342,31 @@ fn capture(
 
 fn extraction_error(stderr: &[u8], cookies: bool) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if text.contains("cookie") || text.contains("decrypt") || text.contains("database is locked") {
-        "Cannot read browser cookies; close the browser or select an exported Netscape file in Cookies settings"
+    if text.contains("could not copy chrome cookie database")
+        || text.contains("could not copy edge cookie database")
+        || text.contains("database is locked")
+        || (text.contains("failed to decrypt") || text.contains("unable to decrypt"))
+            && (text.contains("cookie") || text.contains("dpapi") || text.contains("keyring"))
+        || text.contains("failed to access cookie")
+        || text.contains("could not find") && (text.contains("cookie") || text.contains("profile"))
+        || text.contains("permission denied")
+            && (text.contains("cookie") || text.contains("profile"))
+        || text.contains("access is denied")
+            && (text.contains("cookie") || text.contains("profile"))
+    {
+        "Cannot read the selected browser cookies; choose Connected browser and use Connect browser for Chromium browsers, or select a fresh Netscape file in Cookies settings"
     } else if text.contains("sign in")
+        || text.contains("sign-in")
+        || text.contains("not a bot")
         || text.contains("private video")
         || text.contains("members-only")
         || text.contains("age-restricted")
     {
-        "YouTube requires an eligible signed-in account; select its browser or exported file in Cookies settings"
+        "YouTube requires an eligible signed-in account; sign in to YouTube in the connected browser profile or select its fresh Netscape file in Cookies settings"
+    } else if text.contains("javascript runtime") || text.contains("js runtime") {
+        "yt-dlp needs a supported JavaScript runtime; install one supported by your yt-dlp version, then retry playback"
+    } else if text.contains("challenge") {
+        "yt-dlp could not solve YouTube's playback challenge; update yt-dlp and its supported JavaScript runtime, then retry playback"
     } else if text.contains("not available")
         || text.contains("unavailable")
         || text.contains("removed")
@@ -339,11 +380,20 @@ fn extraction_error(stderr: &[u8], cookies: bool) -> &'static str {
 }
 
 #[cfg(windows)]
-fn system_command(name: &str) -> Result<Command> {
+pub(crate) fn system_command(name: &str) -> Result<Command> {
     let root = std::env::var_os("SystemRoot")
         .ok_or_else(|| anyhow!("Cannot locate Windows system tools"))?;
     let path = PathBuf::from(root).join("System32").join(name);
     Ok(Command::new(path))
+}
+
+#[cfg(windows)]
+pub(crate) fn run_system_command(command: &mut Command, cancel: &AtomicBool) -> Result<()> {
+    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
+    if !output.success {
+        bail!("Windows could not register the browser connector for the current user");
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -409,36 +459,7 @@ impl PrivateDirectory {
         #[cfg(not(unix))]
         fs::create_dir(&path).map_err(|_| anyhow!("Cannot create a private playback directory"))?;
         let directory = Self(path);
-        #[cfg(windows)]
-        {
-            let mut whoami = system_command("whoami.exe")?;
-            whoami.args(["/user", "/fo", "csv", "/nh"]);
-            let output = capture(&mut whoami, cancel, Duration::from_secs(5), 8192, 8192)?;
-            let text = String::from_utf8_lossy(&output.stdout);
-            let sid = text
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .find(|word| {
-                    word.starts_with("S-1-")
-                        && word.len() < 192
-                        && word
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'))
-                })
-                .filter(|_| output.success)
-                .ok_or_else(|| {
-                    anyhow!("Cannot identify the current Windows account for private cookies")
-                })?;
-            let mut acl = system_command("icacls.exe")?;
-            acl.arg(&directory.0).args([
-                "/inheritance:r",
-                "/grant:r",
-                &format!("*{sid}:(OI)(CI)F"),
-            ]);
-            let output = capture(&mut acl, cancel, Duration::from_secs(5), 8192, 8192)?;
-            if !output.success {
-                bail!("Cannot protect playback cookies with a private Windows ACL");
-            }
-        }
+        protect_directory(&directory.0, cancel)?;
         Ok(directory)
     }
 }
@@ -453,14 +474,6 @@ impl Drop for PrivateDirectory {
             }
         }
     }
-}
-
-fn random_token() -> String {
-    rand::thread_rng()
-        .sample_iter(&Alphanumeric)
-        .take(40)
-        .map(char::from)
-        .collect()
 }
 
 fn read_cookie_file(path: &Path) -> Result<Vec<u8>> {
@@ -1688,6 +1701,87 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<Media>();
         assert_eq!(CookieSource::default(), CookieSource::DefaultBrowser);
+    }
+
+    #[test]
+    fn authentication_advice_is_not_misreported_as_a_cookie_database_error() {
+        let auth = extraction_error(
+            b"ERROR: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for authentication.",
+            true,
+        );
+        assert!(auth.contains("eligible signed-in account"));
+        for message in [
+            "Could not copy Chrome cookie database",
+            "sqlite3: database is locked",
+            "Failed to decrypt with DPAPI",
+            "Permission denied: browser/Cookies",
+            "Could not find Firefox cookies database in selected profile",
+        ] {
+            let error = extraction_error(message.as_bytes(), true);
+            assert!(error.starts_with("Cannot read the selected browser cookies"));
+            assert!(error.contains("choose Connected browser"));
+        }
+        assert!(extraction_error(b"ERROR: cookie advice only", true)
+            .starts_with("Cannot resolve playback"));
+        assert!(
+            extraction_error(b"No supported JavaScript runtime could be found", true)
+                .contains("supported JavaScript runtime")
+        );
+        assert!(
+            extraction_error(b"n challenge solving failed", true).contains("playback challenge")
+        );
+    }
+
+    #[test]
+    fn named_and_default_browsers_keep_their_cookie_sources() {
+        for (progid, source, browser) in [
+            ("ChromeHTML", CookieSource::Chrome, "chrome"),
+            ("MSEdgeHTM", CookieSource::Edge, "edge"),
+            ("BraveHTML", CookieSource::Brave, "brave"),
+            ("FirefoxURL-1234", CookieSource::Firefox, "firefox"),
+        ] {
+            let resolved_default = browser_progid(progid).unwrap();
+            assert_eq!(resolved_default, source);
+            for selected in [&source, &resolved_default] {
+                let mut command = Command::new("synthetic-yt-dlp");
+                command.args(browser_cookie_args(selected));
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    ["--cookies-from-browser", browser]
+                );
+                #[cfg(windows)]
+                assert!(!selected.uses_connector());
+            }
+        }
+        for source in [
+            CookieSource::ConnectedBrowser,
+            CookieSource::File(PathBuf::new()),
+            CookieSource::None,
+        ] {
+            assert!(browser_cookie_args(&source).is_empty());
+        }
+        #[cfg(windows)]
+        {
+            assert!(!CookieSource::default().uses_connector());
+            assert!(CookieSource::ConnectedBrowser.uses_connector());
+            for source in [
+                CookieSource::ConnectedBrowser,
+                CookieSource::DefaultBrowser,
+                CookieSource::Chrome,
+                CookieSource::Edge,
+                CookieSource::Brave,
+            ] {
+                assert!(source.supports_connector_setup());
+            }
+            for source in [
+                CookieSource::Firefox,
+                CookieSource::File(PathBuf::new()),
+                CookieSource::None,
+            ] {
+                assert!(!source.uses_connector());
+                assert!(!source.supports_connector_setup());
+            }
+        }
     }
 
     fn test_server() -> Server {

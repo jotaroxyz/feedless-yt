@@ -2,5 +2,6 @@
 .env
 *.secret
 *.json
+!/browser-connector/manifest.json
 /google_secret.json
 !Cargo.lock

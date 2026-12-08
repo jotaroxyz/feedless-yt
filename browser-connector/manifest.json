@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Feedless YouTube connector",
+  "version": "1.0.0",
+  "description": "Shares fresh YouTube cookies with Feedless for playback.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA46+byfw/WR/7AOFjdY6Xx5GkLUeB7k9xE0A40IU32bI6o6NE+I33UfZwHFkgwSoGTeyLjdvdcrTRphZ/Tj1U3I7D+9d5az154W8/9gJlFPu81NG7oUuor5mDYe6bqy+WySBSLGb2ALMPUPdLCtFnqaixn/311YQ210i9nwhvWA1YIulfCXQndpE/fPT1CB+c7SitiquhwLxJRMS5/p3uThTQHMZFjDuwgw+qScGCwjd80vO38Scxvt8ZKs9xtViC4Q3Edx/L8IoKH+DbfnS68Zrxj5S/FO2Dn2ju1N7mRVd319tmeS3nOOGvmK42ML9U5092o5A7kLu2cbDO4ZXx9wIDAQAB",
+  "permissions": ["cookies", "nativeMessaging", "alarms"],
+  "host_permissions": ["https://*.youtube.com/*"],
+  "background": { "service_worker": "worker.js" },
+  "minimum_chrome_version": "120"
+}

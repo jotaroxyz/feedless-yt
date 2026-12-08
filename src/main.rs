@@ -5,11 +5,14 @@ use eframe::egui;
 
 mod app;
 mod auth;
+#[cfg(any(windows, test))]
+mod cookie_bridge;
 mod images;
 mod model;
 mod playback;
 #[cfg(target_os = "windows")]
 mod player;
+mod private;
 mod process;
 mod rss;
 mod storage;
@@ -18,6 +21,13 @@ mod theme;
 mod youtube;
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if let Some(result) = cookie_bridge::startup() {
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
     let playback = if std::env::args_os()
         .nth(1)

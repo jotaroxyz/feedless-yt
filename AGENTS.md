@@ -84,13 +84,14 @@ When the user requests a durable behavior change, record it here or in the relev
 - native Rust `eframe`/`egui` desktop YouTube feed for selected subscribed channels; runtime contracts belong to [src/AGENTS.md](src/AGENTS.md).
 - root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, `.gitignore`, and original logo sources `logo.svg`, `logo_dark.svg`, `logo_light.svg`; raster regeneration belongs to [assets/AGENTS.md](assets/AGENTS.md).
 - use stable Rust; the current tested target is `x86_64-pc-windows-gnu`. start with `cargo run`.
-- repository checks: `cargo fmt --check`, `cargo test --locked`, `node --test src/player.test.cjs`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`.
+- repository checks: `cargo fmt --check`, `cargo test --locked`, `node --test src/player.test.cjs browser-connector/worker.test.cjs`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`.
 - never commit credentials, OAuth configuration, or account data; use synthetic fixtures.
 - live OAuth requires a user-owned Google desktop OAuth client, enabled YouTube Data API v3, and consent configuration.
-- native Windows playback requires `yt-dlp` beside the executable or on PATH, its supported JavaScript runtime when extraction needs one, and Edge WebView2 Runtime. select browser cookies or a Netscape cookies file in Settings; Google OAuth does not supply browser cookies. GNU distributions need architecture-matched `WebView2Loader.dll` beside the executable, from the `webview2-com-sys` build output. other platforms open the browser.
+- native Windows playback requires `yt-dlp` beside the executable or on PATH, its supported JavaScript runtime when extraction needs one, and Edge WebView2 Runtime. Connected browser uses the [browser connector](browser-connector/README.md) to request fresh YouTube cookies before each extraction while Chromium stays open; one-time unpacked extension loading is required. named/default browsers keep yt-dlp extraction from that browser; Netscape files and anonymous mode remain available. Google OAuth does not supply browser cookies. GNU distributions need architecture-matched `WebView2Loader.dll` beside the executable, from the `webview2-com-sys` build output. other platforms open the browser.
 - [build.rs](build.rs) compiles `assets/icon.rc` only on Windows. automated checks do not cover live OAuth or interactive playback; verify those manually when relevant.
 
 ## Child DOX Index
 
 - [src/AGENTS.md](src/AGENTS.md): runtime contracts and application coordination.
+- [browser-connector/AGENTS.md](browser-connector/AGENTS.md): Chromium extension, native messaging client, and browser setup.
 - [assets/AGENTS.md](assets/AGENTS.md): visual assets and delegated font assets.

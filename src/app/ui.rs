@@ -1005,6 +1005,8 @@ impl FeedlessApp {
                                 .show_ui(ui, |ui| {
                                     for source in [
                                         CookieSource::DefaultBrowser,
+                                        #[cfg(windows)]
+                                        CookieSource::ConnectedBrowser,
                                         CookieSource::Chrome,
                                         CookieSource::Edge,
                                         CookieSource::Firefox,
@@ -1037,6 +1039,20 @@ impl FeedlessApp {
                                     *path = text.into();
                                 }
                             }
+                            #[cfg(windows)]
+                            if self.preferences.cookies.supports_connector_setup() {
+                                let connect = ui
+                                    .add_enabled_ui(self.cookie_setup.is_none(), |ui| {
+                                        animated_button(ui, egui::Button::new("Connect browser…"))
+                                    })
+                                    .inner;
+                                if connect.gained_focus() {
+                                    connect.scroll_to_me(None);
+                                }
+                                if connect.clicked() {
+                                    self.connect_browser(ctx);
+                                }
+                            }
                             if self.preferences.cookies != before {
                                 self.save_preferences();
                             }
@@ -1050,6 +1066,7 @@ impl FeedlessApp {
 fn cookie_label(source: &CookieSource) -> &'static str {
     match source {
         CookieSource::DefaultBrowser => "Default browser",
+        CookieSource::ConnectedBrowser => "Connected browser",
         CookieSource::Chrome => "Chrome",
         CookieSource::Edge => "Edge",
         CookieSource::Firefox => "Firefox",
@@ -4525,7 +4542,11 @@ mod tests {
             }
         }
         assert_eq!(reached.len(), 10);
-        ctx.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap()));
+        ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
         settings_frame(&ctx, &mut app, size, vec![]);
         let center = settings_theme(Theme::DarkViolet).rect.center();
         for _ in 0..3 {

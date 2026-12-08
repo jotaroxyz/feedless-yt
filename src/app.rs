@@ -141,6 +141,19 @@ impl Drop for PlaybackState {
     }
 }
 
+#[cfg(windows)]
+struct CookieSetup {
+    cancel: Arc<AtomicBool>,
+    result: Receiver<Result<String, String>>,
+}
+
+#[cfg(windows)]
+impl Drop for CookieSetup {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FeedlessApp {
     client: Option<OAuthClient>,
@@ -175,6 +188,8 @@ pub(crate) struct FeedlessApp {
     pending_feed_refresh: bool,
     state_path: Option<PathBuf>,
     preferences: Preferences,
+    #[cfg(windows)]
+    cookie_setup: Option<CookieSetup>,
     cleanup_pending: bool,
     feed_owner: Option<FeedOwnerHandle>,
     metadata_gate: Arc<Mutex<()>>,
@@ -474,6 +489,56 @@ impl FeedlessApp {
             .and_then(|path| save_json(&path, &self.preferences))
             .err()
             .map(|error| format!("Could not save preferences: {error}"));
+    }
+
+    #[cfg(windows)]
+    fn connect_browser(&mut self, ctx: &egui::Context) {
+        if self.cookie_setup.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result =
+                crate::cookie_bridge::install_and_open(&flag).map_err(|error| error.to_string());
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.cookie_setup = Some(CookieSetup { cancel, result });
+    }
+
+    #[cfg(windows)]
+    fn poll_cookie_setup(&mut self) {
+        let result = self
+            .cookie_setup
+            .as_ref()
+            .and_then(|setup| match setup.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                    "Browser connector setup stopped; use Connect browser to retry".into(),
+                )),
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(result) = result {
+            let cancelled = self
+                .cookie_setup
+                .as_ref()
+                .is_some_and(|setup| setup.cancel.load(Ordering::Acquire));
+            self.cookie_setup = None;
+            if cancelled {
+                return;
+            }
+            match result {
+                Ok(status) => {
+                    self.preferences.cookies = stream::CookieSource::ConnectedBrowser;
+                    self.save_preferences();
+                    self.notice = Some(status);
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
     }
 
     fn owns_feed(&self, owner: &Arc<AtomicBool>) -> bool {
@@ -944,6 +1009,10 @@ impl FeedlessApp {
 
 impl eframe::App for FeedlessApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        {
+            self.cookie_setup = None;
+        }
         if let Some(host) = &mut self.playback_host {
             host.shutdown();
         }
@@ -958,6 +1027,8 @@ impl eframe::App for FeedlessApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        #[cfg(windows)]
+        self.poll_cookie_setup();
         self.poll_playback(ctx);
         self.images.poll(ctx);
         self.settings_animation(ctx);
@@ -2425,16 +2496,109 @@ mod tests {
             state_path: Some(directory.join("state.json")),
             ..Default::default()
         };
-        app.preferences.cookies =
-            crate::stream::CookieSource::File(directory.join("external-cookies.txt"));
+        for source in [
+            crate::stream::CookieSource::ConnectedBrowser,
+            crate::stream::CookieSource::File(directory.join("external-cookies.txt")),
+        ] {
+            app.preferences.cookies = source;
+            app.save_preferences();
+            assert!(app.preference_error.is_none());
+            assert_eq!(
+                load_preferences(&app.state_path).unwrap().cookies,
+                app.preferences.cookies
+            );
+        }
+        let cache = serde_json::to_value(app.local_state()).unwrap();
+        assert!(cache.get("cookies").is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
+        let directory = synthetic_path("cookie-setup").with_extension("");
+        let (tx, result) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut app = FeedlessApp {
+            state_path: Some(directory.join("state.json")),
+            preferences: Preferences {
+                cookies: crate::stream::CookieSource::Edge,
+                ..Default::default()
+            },
+            active_job: Some(ActiveJob::Feed),
+            cookie_setup: Some(super::CookieSetup {
+                cancel: cancel.clone(),
+                result,
+            }),
+            ..Default::default()
+        };
         app.save_preferences();
+        app.poll_cookie_setup();
+        assert!(app.cookie_setup.is_some());
+        assert_eq!(app.preferences.cookies, crate::stream::CookieSource::Edge);
+        tx.send(Ok(
+            "Load the connector from the opened folder in edge://extensions, then retry playback."
+                .into(),
+        ))
+        .unwrap();
+        app.poll_cookie_setup();
+        assert_eq!(app.active_job, Some(ActiveJob::Feed));
+        assert!(app.cookie_setup.is_none());
+        assert!(app
+            .notice
+            .as_deref()
+            .unwrap()
+            .starts_with("Load the connector"));
+        assert!(cancel.load(Ordering::Acquire));
+        assert_eq!(
+            app.preferences.cookies,
+            crate::stream::CookieSource::ConnectedBrowser
+        );
         assert!(app.preference_error.is_none());
         assert_eq!(
             load_preferences(&app.state_path).unwrap().cookies,
             app.preferences.cookies
         );
-        let cache = serde_json::to_value(app.local_state()).unwrap();
-        assert!(cache.get("cookies").is_none());
+
+        app.preferences.cookies = crate::stream::CookieSource::Edge;
+        app.save_preferences();
+        let saved = fs::read(preferences_path(&app.state_path).unwrap()).unwrap();
+        let (tx, result) = mpsc::channel();
+        app.cookie_setup = Some(super::CookieSetup {
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        tx.send(Err("synthetic setup failure".into())).unwrap();
+        app.poll_cookie_setup();
+        assert_eq!(app.error.as_deref(), Some("synthetic setup failure"));
+        assert_eq!(app.active_job, Some(ActiveJob::Feed));
+        assert_eq!(app.preferences.cookies, crate::stream::CookieSource::Edge);
+        assert_eq!(
+            fs::read(preferences_path(&app.state_path).unwrap()).unwrap(),
+            saved
+        );
+
+        let (tx, result) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.cookie_setup = Some(super::CookieSetup {
+            cancel: cancel.clone(),
+            result,
+        });
+        cancel.store(true, Ordering::Release);
+        tx.send(Ok("synthetic late success".into())).unwrap();
+        app.poll_cookie_setup();
+        assert!(app.cookie_setup.is_none());
+        assert_eq!(app.active_job, Some(ActiveJob::Feed));
+        assert_eq!(app.preferences.cookies, crate::stream::CookieSource::Edge);
+        assert_eq!(
+            fs::read(preferences_path(&app.state_path).unwrap()).unwrap(),
+            saved
+        );
+        assert!(!app
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("synthetic late success"));
         fs::remove_dir_all(directory).unwrap();
     }
 
