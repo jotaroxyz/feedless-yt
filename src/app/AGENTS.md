@@ -12,7 +12,7 @@
 - place Watch history above For you in the shared feed scroll area; reserve one card row beneath Watch history without history data, controls, or persistence. account for both section headings and reserved space when virtualizing the feed.
 - preserve equal card geometry, fixed text rows, 16:9 image slots, and full-aspect images.
 - keep the feed visible but disabled and header/F5 blocked through the settings opening and closing fade. fade the backdrop, window/shadow, and content together over roughly 200 ms without movement, disabled-color tint, or native overlapping fades; disable popup controls while closing.
-- settings lists scroll independently inside an outer overflow area; preserve centered viewport-bounded geometry through resize/zoom and keyboard/focus reachability.
+- settings lists scroll independently inside an outer overflow area with solid reserved gutters; restore local and parent scroll styles, and preserve centered viewport-bounded geometry through resize/zoom and keyboard/focus reachability. the popup uses three times the window margin and auto-sizes to its content height within the viewport.
 - preserve accessible labels, selected/focus states, and explicit `ProfileMenuAction` identities.
 - interpolate hover paint on every interactive surface with shared easing on enter and leave, including continuous reversal. keep activation, press, keyboard focus, and selection immediate; preserve layout, stable identities, thumbnail-only hover cursor, and full-card activation. allocate hover animation state only for enabled, visible controls and constructed feed rows.
 - retain native button responses and scrollbars. scope scrollbar color/opacity interpolation to each area and restore the original style for its content and parent, including nested areas; preserve native floating-bar width animation.
@@ -23,10 +23,10 @@
 - use semantic colors and theme-aware logos; keep bundled logo textures separate from account images and use linear mipmaps for header minification.
 - render the package version to the right of the Feedless title in 12 pt proportional weak text, with a small gap and their visible bottom edges aligned; keep the logo at 27 pt high with proportional width and preserve header height and profile reachability through clipping.
 - keep profile menu item-to-divider gaps at roughly 6 pt on each side.
-- center the feed at up to 80% of the current monitor width in egui points, including the scrollbar gutter; use full available width below the cap or without monitor size, and preserve the full viewport height.
+- center the feed at up to 80% of the current monitor width in egui points, including the scrollbar gutter; use full available width below the cap or without monitor size, and preserve the full viewport height. apply 24 pt content padding on all sides while keeping the solid scrollbar at the app window's right edge.
 - settings includes the playback cookie source and, for file mode, its Netscape path; edits save preferences immediately. Windows offers Connected browser and shows Connect browser… for connector/default/Chromium choices, backed by the parent's setup worker; successful setup selects and saves Connected browser, while failure/cancellation preserves the selection. show its actionable result through existing status alerts. OAuth remains independent of playback cookies.
 - player content shares the feed's monitor-width cap and header. allocate roughly 70% to 16:9 media, title, then avatar/name/abbreviated subscribers; allocate the remaining column to Want more? followed by For you. reuse feed cards, exclude the playing video, identify channels by ID, grow the same-channel count from two to five with height, and fill remaining space from other channels. short windows scroll the sidebar to keep both sections reachable; omit unavailable candidates. recommendation clicks replace playback in the current window; no back-to-feed control.
-- reserve a solid, always-visible right scrollbar gutter in the feed; calculate cards from the remaining width and restore local scroll style and item spacing.
+- feed and player section headings use the bundled Signika face; keep the feed and player title-to-card gap at 9 pt, and bottom-align dimmed channel-picker click tips with their headings.
 
 ## Work Guidance
 

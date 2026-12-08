@@ -12,6 +12,21 @@ use chrono::Utc;
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 const CARD_GAP: f32 = 18.0;
+const FEED_PADDING: f32 = 24.0;
+const FEED_HEADING_GAP: f32 = 9.0;
+const TITLE_CARD_GAP: f32 = 9.0;
+
+fn section_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("Signika".into()))
+}
+
+fn section_title(text: &str, size: f32) -> RichText {
+    RichText::new(text).font(section_font(size)).strong()
+}
+
+fn settings_window_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::window(style).inner_margin(style.spacing.window_margin * 3.0)
+}
 
 fn hover_amount(ui: &egui::Ui, id: egui::Id, hovered: bool) -> f32 {
     if !ui.is_enabled() {
@@ -207,7 +222,12 @@ enum ProfileMenuAction {
 
 impl FeedlessApp {
     pub(super) fn central_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let feed = self.screen == Screen::Feed && self.playing.is_none();
+        let mut frame = egui::Frame::central_panel(&ctx.style());
+        if feed {
+            frame.inner_margin = egui::Margin::ZERO;
+        }
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             if self.settings_visible() {
                 ui.disable();
             } else {
@@ -480,7 +500,7 @@ impl FeedlessApp {
             self.player_page(ui, ctx, &video);
             return;
         }
-        let rect = content_rect(ui.available_rect_before_wrap(), ctx);
+        let rect = ui.available_rect_before_wrap();
         ui.scope_builder(
             egui::UiBuilder::new().id_salt("feed").max_rect(rect),
             |ui| {
@@ -604,13 +624,13 @@ impl FeedlessApp {
                     .painter()
                     .layout_no_wrap(
                         "Want more?".into(),
-                        egui::FontId::proportional(22.0),
-                        ui.visuals().text_color(),
+                        section_font(22.0),
+                        ui.visuals().strong_text_color(),
                     )
                     .size()
                     .y;
                 let (same_count, other_count) = recommendation_counts(
-                    right.height() - 2.0 * heading_height - 3.0 * CARD_GAP,
+                    right.height() - 2.0 * heading_height - 2.0 * TITLE_CARD_GAP - CARD_GAP,
                     card_height,
                     same.len(),
                     others.len(),
@@ -630,7 +650,9 @@ impl FeedlessApp {
                                 ("Want more?", &same, same_count),
                                 ("For you", &others, other_count),
                             ] {
-                                ui.label(RichText::new(heading).size(22.0).strong());
+                                ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
+                                ui.label(section_title(heading, 22.0));
+                                ui.spacing_mut().item_spacing.y = CARD_GAP;
                                 for other in videos.iter().take(count) {
                                     let photo = creator_photo_url(other, &self.subscriptions);
                                     if video_card(ui, other, photo, &mut self.images, width) {
@@ -654,8 +676,11 @@ impl FeedlessApp {
         let mut clicked = None;
         let scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let available = ui.available_rect_before_wrap();
+        let content = content_rect(available, ctx);
         let available_width =
-            (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
+            (content.width() - ui.spacing().scroll.allocated_width() - 2.0 * FEED_PADDING).max(0.0);
+        let left_padding = content.left() - available.left() + FEED_PADDING;
         let (columns, width) = grid_layout(available_width);
         let rows = if self.selected_channels.is_empty() {
             0
@@ -666,15 +691,17 @@ impl FeedlessApp {
         let headings = ["Watch history", "For you"].map(|title| {
             ui.painter().layout_no_wrap(
                 title.into(),
-                egui::FontId::proportional(22.0),
+                section_font(22.0),
                 ui.visuals().strong_text_color(),
             )
         });
-        let prefix = headings.iter().map(|heading| heading.size().y).sum::<f32>()
+        let prefix = FEED_PADDING
+            + headings.iter().map(|heading| heading.size().y).sum::<f32>()
             + card_height
-            + CARD_GAP * 3.0;
+            + CARD_GAP * 2.0
+            + FEED_HEADING_GAP;
         let pitch = card_height + CARD_GAP;
-        let height = prefix + (12.0 + rows as f32 * pitch - CARD_GAP).max(0.0);
+        let height = prefix + (rows as f32 * pitch - CARD_GAP).max(0.0) + FEED_PADDING;
         // clamp before laying out the visible rows.
         let scroll_id = ui.make_persistent_id(egui::Id::new("scroll_area"));
         let card_size = Vec2::new(width, card_height);
@@ -702,65 +729,93 @@ impl FeedlessApp {
         let scroll = with_scroll_hover(ui, egui::Id::new("scroll_area"), |ui, style| {
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .auto_shrink([false, false])
                 .show_viewport(ui, |ui, viewport| {
                     layout_offset = viewport.min.y;
                     ui.set_style(style.clone());
                     ui.set_min_height(height);
-                    ui.label(headings[0].clone());
-                    ui.add_space(card_height + CARD_GAP);
-                    ui.label(headings[1].clone());
-                    if self.selected_channels.is_empty() {
-                        empty_state(
-                            ui,
-                            "Choose channels to shape your feed.",
-                            "Open Settings from your profile to get started.",
-                        );
-                        return;
-                    }
-                    if self.busy() && self.videos.is_empty() {
-                        centered(ui, |ui| {
-                            ui.add_space(120.0);
-                            ui.spinner();
-                            ui.label("Loading your selected channels…");
-                        });
-                        return;
-                    }
-                    if self.videos.is_empty() {
-                        empty_state(
-                            ui,
-                            "No videos found yet.",
-                            "Press F5 or select another channel.",
-                        );
-                        return;
-                    }
-                    let mut first = ((viewport.min.y - prefix).max(0.0) / pitch).floor() as usize;
-                    let mut last = ((viewport.max.y - prefix).max(0.0) / pitch).ceil() as usize + 1;
-                    if last > rows {
-                        first = rows.saturating_sub(last - first);
-                        last = rows;
-                    }
-                    let range = first..last;
-                    ui.add_space(12.0 + first as f32 * pitch);
-                    #[cfg(test)]
-                    tests::record_rows(ui, range.clone(), columns, width, prefix);
-                    egui::Grid::new("video_grid")
-                        .num_columns(columns)
-                        .start_row(range.start)
-                        .spacing(Vec2::splat(CARD_GAP))
-                        .show(ui, |ui| {
-                            let end = (range.end * columns).min(self.videos.len());
-                            for (index, video) in
-                                self.videos[range.start * columns..end].iter().enumerate()
-                            {
-                                let creator_photo = creator_photo_url(video, &self.subscriptions);
-                                if video_card(ui, video, creator_photo, &mut self.images, width) {
-                                    clicked = Some(video.clone());
-                                }
-                                if (index + 1) % columns == 0 {
-                                    ui.end_row();
-                                }
+                    let content = egui::Rect::from_min_size(
+                        ui.max_rect().min + Vec2::new(left_padding, FEED_PADDING),
+                        Vec2::new(available_width, (height - 2.0 * FEED_PADDING).max(0.0)),
+                    );
+                    let body = ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt("feed_content")
+                            .max_rect(content),
+                        |ui| {
+                            ui.label(headings[0].clone());
+                            ui.add_space(card_height + CARD_GAP);
+                            ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
+                            ui.label(headings[1].clone());
+                            ui.spacing_mut().item_spacing.y = CARD_GAP;
+                            if self.selected_channels.is_empty() {
+                                empty_state(
+                                    ui,
+                                    "Choose channels to shape your feed.",
+                                    "Open Settings from your profile to get started.",
+                                );
+                                return;
                             }
-                        });
+                            if self.busy() && self.videos.is_empty() {
+                                centered(ui, |ui| {
+                                    ui.add_space(120.0);
+                                    ui.spinner();
+                                    ui.label("Loading your selected channels…");
+                                });
+                                return;
+                            }
+                            if self.videos.is_empty() {
+                                empty_state(
+                                    ui,
+                                    "No videos found yet.",
+                                    "Press F5 or select another channel.",
+                                );
+                                return;
+                            }
+                            let clip_margin = ui.visuals().clip_rect_margin;
+                            let mut first = ((viewport.min.y - clip_margin - prefix).max(0.0)
+                                / pitch)
+                                .floor() as usize;
+                            let mut last = ((viewport.max.y + clip_margin - prefix).max(0.0)
+                                / pitch)
+                                .ceil() as usize
+                                + 1;
+                            if last > rows {
+                                first = rows.saturating_sub(last - first);
+                                last = rows;
+                            }
+                            let range = first..last;
+                            ui.add_space(first as f32 * pitch);
+                            #[cfg(test)]
+                            tests::record_rows(ui, range.clone(), columns, width, prefix);
+                            egui::Grid::new("video_grid")
+                                .num_columns(columns)
+                                .start_row(range.start)
+                                .spacing(Vec2::splat(CARD_GAP))
+                                .show(ui, |ui| {
+                                    let end = (range.end * columns).min(self.videos.len());
+                                    for (index, video) in
+                                        self.videos[range.start * columns..end].iter().enumerate()
+                                    {
+                                        let creator_photo =
+                                            creator_photo_url(video, &self.subscriptions);
+                                        if video_card(
+                                            ui,
+                                            video,
+                                            creator_photo,
+                                            &mut self.images,
+                                            width,
+                                        ) {
+                                            clicked = Some(video.clone());
+                                        }
+                                        if (index + 1) % columns == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    ui.expand_to_include_rect(body.response.rect.expand(FEED_PADDING));
                 })
         });
         if rows == 0
@@ -825,17 +880,21 @@ impl FeedlessApp {
                     Color32::from_black_alpha(184).gamma_multiply(self.settings_visibility),
                 );
             });
-        let frame = egui::Frame::window(&ctx.style());
+        let frame = settings_window_frame(&ctx.style());
         let size = (screen.size() - Vec2::splat(24.0) - frame.total_margin().sum())
             .min(Vec2::new(720.0, 640.0))
             .max(Vec2::splat(1.0));
-        egui::Window::new("Settings")
-            .id(egui::Id::new("settings_popup"))
+        let id = egui::Id::new("settings_popup");
+        let measured_size = egui::containers::AreaState::load(ctx, id)
+            .map(|state| state.rect().size())
+            .unwrap_or(size + frame.total_margin().sum());
+        let popup = egui::Window::new("Settings")
+            .id(id)
             .fade_in(false)
             .fade_out(false)
             .order(egui::Order::Foreground)
             .constrain(false)
-            .fixed_pos(screen.center() - (size + frame.total_margin().sum()) * 0.5)
+            .fixed_pos(screen.center() - measured_size * 0.5)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -851,11 +910,14 @@ impl FeedlessApp {
                         ..Default::default()
                     },
                     |ui| {
-                        ui.set_min_size(size);
+                        ui.set_min_width(size.x);
                         self.settings_view(ui, ctx);
                     },
                 );
             });
+        if popup.is_some_and(|popup| (popup.response.rect.size() - measured_size).length() > 0.1) {
+            ctx.request_discard("center settings using its measured content height");
+        }
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -872,7 +934,7 @@ impl FeedlessApp {
                         egui::pos2(close.rect.right() - width / 2.0, close.rect.center().y),
                         Vec2::new((width - 64.0).max(0.0), 32.0),
                     ),
-                    egui::Label::new(RichText::new("Settings").size(22.0).strong()),
+                    egui::Label::new(section_title("Settings", 22.0)),
                 );
                 close.clicked()
             })
@@ -892,7 +954,7 @@ impl FeedlessApp {
                     egui::ScrollArea::vertical()
                         .id_salt("settings_content")
                         .min_scrolled_height(0.0)
-                        .auto_shrink([false, false])
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_style(style.clone());
                             if let Some(error) = &self.error {
@@ -908,42 +970,48 @@ impl FeedlessApp {
                             ui.columns(2, |columns| {
                                 for (index, column) in columns.iter_mut().enumerate() {
                                     let selected = index == 0;
-                                    column.horizontal_wrapped(|ui| {
+                                    column.horizontal(|ui| {
                                         ui.set_min_height(32.0);
                                         let mut heading = egui::text::LayoutJob::default();
-                                        for (text, size) in [
-                                            (
-                                                if selected {
-                                                    "Selected channels"
-                                                } else {
-                                                    "Available channels"
-                                                },
-                                                18.0,
-                                            ),
-                                            (
-                                                if selected {
-                                                    " · click to remove"
-                                                } else {
-                                                    " · click to add"
-                                                },
-                                                egui::TextStyle::Body.resolve(ui.style()).size,
-                                            ),
-                                        ] {
-                                            RichText::new(text).size(size).strong().append_to(
-                                                &mut heading,
-                                                ui.style(),
-                                                egui::FontSelection::Default,
-                                                egui::Align::Center,
-                                            );
-                                        }
-                                        ui.label(heading);
+                                        section_title(
+                                            if selected {
+                                                "Selected channels"
+                                            } else {
+                                                "Available channels"
+                                            },
+                                            18.0,
+                                        )
+                                        .append_to(
+                                            &mut heading,
+                                            ui.style(),
+                                            egui::FontSelection::Default,
+                                            egui::Align::BOTTOM,
+                                        );
+                                        RichText::new(if selected {
+                                            " · click to remove"
+                                        } else {
+                                            " · click to add"
+                                        })
+                                        .weak()
+                                        .append_to(
+                                            &mut heading,
+                                            ui.style(),
+                                            egui::FontSelection::Default,
+                                            egui::Align::BOTTOM,
+                                        );
+                                        ui.add(egui::Label::new(heading).wrap());
                                     });
-                                    with_scroll_hover(
+                                    let scroll_style = column.spacing().scroll;
+                                    column.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                                    let scroll = with_scroll_hover(
                                         column,
                                         egui::Id::new(("settings_channels", selected)),
                                         |ui, style| {
                                             egui::ScrollArea::vertical()
                                                 .id_salt(("settings_channels", selected))
+                                                .scroll_bar_visibility(
+                                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                                )
                                                 .max_height(240.0)
                                                 .min_scrolled_height(48.0)
                                                 .auto_shrink([false, false])
@@ -973,6 +1041,11 @@ impl FeedlessApp {
                                                 })
                                         },
                                     );
+                                    column.spacing_mut().scroll = scroll_style;
+                                    #[cfg(test)]
+                                    tests::record_settings_scroll(selected, &scroll, column);
+                                    #[cfg(not(test))]
+                                    let _ = scroll;
                                 }
                             });
                             if let Some((channel_id, selected)) = moved {
@@ -980,7 +1053,7 @@ impl FeedlessApp {
                             }
                             ui.columns(2, |columns| {
                                 let ui = &mut columns[0];
-                                ui.label(RichText::new("Theme").size(18.0).strong());
+                                ui.label(section_title("Theme", 18.0));
                                 for row in Theme::ALL.chunks(5) {
                                     ui.horizontal_wrapped(|ui| {
                                         for &theme in row {
@@ -998,9 +1071,9 @@ impl FeedlessApp {
                                 }
                             });
                             ui.add_space(12.0);
-                            ui.label(RichText::new("YouTube cookies").size(18.0).strong());
+                            ui.label(section_title("YouTube cookies", 18.0));
                             let before = self.preferences.cookies.clone();
-                            egui::ComboBox::from_id_salt("playback_cookies")
+                            let cookies = egui::ComboBox::from_id_salt("playback_cookies")
                                 .selected_text(cookie_label(&self.preferences.cookies))
                                 .show_ui(ui, |ui| {
                                     for source in [
@@ -1026,16 +1099,24 @@ impl FeedlessApp {
                                         }
                                     }
                                 });
+                            if cookies.response.gained_focus() {
+                                cookies.response.scroll_to_me(None);
+                            }
+                            #[cfg(test)]
+                            tests::record_settings_input(&cookies.response, ui.clip_rect());
                             if let CookieSource::File(path) = &mut self.preferences.cookies {
                                 let mut text = path.to_string_lossy().into_owned();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .hint_text("Netscape cookies file")
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .changed()
-                                {
+                                let input = ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .hint_text("Netscape cookies file")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                #[cfg(test)]
+                                tests::record_settings_input(&input, ui.clip_rect());
+                                if input.gained_focus() {
+                                    ui.scroll_to_rect(input.interact_rect, None);
+                                }
+                                if input.changed() {
                                     *path = text.into();
                                 }
                             }
@@ -1626,7 +1707,7 @@ mod tests {
     use super::{
         alert, brand, card_text_job, grid_layout, primary_button, profile_menu_button,
         secondary_button, video_card, ProfileMenuAction, VideoCardMetrics, CARD_GAP,
-        VIDEO_CARD_METRICS,
+        FEED_HEADING_GAP, FEED_PADDING, TITLE_CARD_GAP, VIDEO_CARD_METRICS,
     };
     use crate::auth::OAuthClient;
     use crate::images;
@@ -1676,11 +1757,23 @@ mod tests {
         enabled: bool,
     }
 
+    #[derive(Clone, Copy, Debug)]
+    struct SettingsScrollRecord {
+        id: egui::Id,
+        offset: Vec2,
+        content_size: Vec2,
+        inner: egui::Rect,
+        bar: ResponseRecord,
+        restored_scroll: egui::style::ScrollStyle,
+    }
+
     #[derive(Default)]
     struct SettingsFrame {
         close: Option<ResponseRecord>,
         channels: HashMap<String, ResponseRecord>,
         themes: HashMap<Theme, ResponseRecord>,
+        scrolls: HashMap<bool, SettingsScrollRecord>,
+        final_input: Option<ResponseRecord>,
     }
 
     thread_local! {
@@ -1701,6 +1794,50 @@ mod tests {
                 enabled: response.enabled(),
             });
         });
+    }
+
+    pub(super) fn record_settings_input(response: &egui::Response, clip: egui::Rect) {
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.final_input = Some(ResponseRecord {
+                id: response.id,
+                rect: response.interact_rect,
+                clip,
+                enabled: response.enabled(),
+            });
+        });
+    }
+
+    pub(super) fn record_settings_scroll(
+        selected: bool,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+        ui: &egui::Ui,
+    ) {
+        let bar = ui
+            .ctx()
+            .read_response(scroll.id.with(1))
+            .expect("channel scrollbar");
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.scrolls.insert(
+                selected,
+                SettingsScrollRecord {
+                    id: scroll.id,
+                    offset: scroll.state.offset,
+                    content_size: scroll.content_size,
+                    inner: scroll.inner_rect,
+                    bar: ResponseRecord {
+                        id: bar.id,
+                        rect: bar.rect,
+                        clip: ui.clip_rect(),
+                        enabled: bar.enabled(),
+                    },
+                    restored_scroll: ui.spacing().scroll,
+                },
+            );
+        });
+    }
+
+    fn settings_scroll(selected: bool) -> SettingsScrollRecord {
+        SETTINGS_FRAME.with_borrow(|frame| frame.scrolls[&selected])
     }
 
     fn settings_close() -> ResponseRecord {
@@ -1881,7 +2018,9 @@ mod tests {
             |ctx| {
                 FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
                 app.header(ctx);
-                egui::CentralPanel::default().show(ctx, |ui| {
+                let frame =
+                    egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                     if let Some(offset) = offset {
                         let id = ui
                             .make_persistent_id(egui::Id::new("feed"))
@@ -2294,7 +2433,12 @@ mod tests {
         egui::containers::AreaState::load(ctx, egui::Id::new("settings_popup"))
             .expect("settings popup")
             .rect()
-            .shrink2(egui::Frame::window(&ctx.style()).total_margin().sum() * 0.5)
+            .shrink2(
+                super::settings_window_frame(&ctx.style())
+                    .total_margin()
+                    .sum()
+                    * 0.5,
+            )
     }
 
     fn settings_click(
@@ -2373,18 +2517,26 @@ mod tests {
                 let (_, _, _, viewport) = frame.scroll.unwrap();
                 let history = header_text(&output, "Watch history");
                 let feed = header_text(&output, "For you");
-                let (_, width) = grid_layout(viewport.width());
-                assert_near(history.pos.x, viewport.left());
-                assert_near(feed.pos.x, viewport.left());
-                assert_eq!(history.galley.job.sections[0].format.font_id.size, 22.0);
-                assert_eq!(feed.galley.job.sections[0].format.font_id.size, 22.0);
+                let (_, width) = grid_layout(viewport.width() - FEED_PADDING * 2.0);
+                assert_near(history.pos.x, viewport.left() + FEED_PADDING);
+                assert_near(history.pos.y, viewport.top() + FEED_PADDING);
+                assert_near(feed.pos.x, history.pos.x);
+                for heading in [history, feed] {
+                    assert_eq!(
+                        heading.galley.job.sections[0].format.font_id,
+                        egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()))
+                    );
+                }
                 assert_near(
                     feed.pos.y - history.pos.y - history.galley.size().y,
                     VIDEO_CARD_METRICS.height(&ctx, width) + CARD_GAP * 2.0,
                 );
-                assert!(frame.cards.iter().all(|card| {
-                    card.rect.top() >= feed.pos.y + feed.galley.size().y + CARD_GAP
-                }));
+                if let Some(first) = frame.cards.first() {
+                    assert_near(
+                        first.rect.top() - feed.pos.y - feed.galley.size().y,
+                        FEED_HEADING_GAP,
+                    );
+                }
                 if count > 0 {
                     let short = Vec2::new(380.0, 312.0);
                     let bottom = feed_frame(&ctx, &mut app, short, Some(f32::MAX), vec![]);
@@ -2413,10 +2565,10 @@ mod tests {
             let mut app = scrolling_app(1000);
             let mut identity = None;
             for (window_width, monitor_width, expected_width) in [
-                (760.0, Some(1600.0), 744.0),
+                (760.0, Some(1600.0), 760.0),
                 (1400.0, Some(1600.0), 1280.0),
                 (1400.0, Some(1200.0), 960.0),
-                (1400.0, None, 1384.0),
+                (1400.0, None, 1400.0),
                 (1400.0, Some(1600.0), 1280.0),
             ] {
                 let mut input = egui::RawInput {
@@ -2432,7 +2584,9 @@ mod tests {
                 let _ = ctx.run(input, |ctx| {
                     FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
                     app.header(ctx);
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    let frame =
+                        egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
+                    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                         FEED_FRAME.with_borrow_mut(|frame| {
                             frame.as_mut().unwrap().available =
                                 Some(ui.available_rect_before_wrap());
@@ -2448,17 +2602,29 @@ mod tests {
                 assert_near(ctx.pixels_per_point(), zoom * native_scale);
                 assert_near(
                     inner.width() + scroll_style.allocated_width(),
-                    expected_width,
+                    available.width(),
                 );
+                assert_near(scrollbar.right(), window_width);
                 assert_near(
-                    inner.left() - available.left(),
-                    available.right() - scrollbar.right(),
+                    frame.inner_width + 2.0 * FEED_PADDING + scroll_style.allocated_width(),
+                    expected_width,
                 );
                 assert_near(inner.top(), available.top());
                 assert_near(inner.bottom(), available.bottom());
                 assert_near(offset, 0.0);
                 assert_near(scrollbar.width(), scroll_style.bar_width);
                 let first = &frame.cards[0];
+                assert_near(
+                    first.rect.left(),
+                    (window_width - expected_width) / 2.0 + FEED_PADDING,
+                );
+                let last_column_right = first.rect.left() + frame.inner_width;
+                assert_near(
+                    window_width - last_column_right,
+                    (window_width - expected_width) / 2.0
+                        + FEED_PADDING
+                        + scroll_style.allocated_width(),
+                );
                 let ids = (scroll_id, frame.grid_id, first.id);
                 assert_eq!(*identity.get_or_insert(ids), ids);
                 assert_eq!(first.video_id, "test-0");
@@ -2482,9 +2648,9 @@ mod tests {
         for count in [1, 2, 3, 100, 1000, 101] {
             for (columns, screen_width) in [
                 (1, 300.0),
-                (1, 563.0),
-                (2, 564.0),
-                (2, 565.0),
+                (1, 595.0),
+                (2, 596.0),
+                (2, 597.0),
                 (2, 600.0),
                 (3, 900.0),
                 (4, 1200.0),
@@ -2498,8 +2664,7 @@ mod tests {
                 assert_eq!(top.columns, columns);
                 let pitch = VIDEO_CARD_METRICS.height(&ctx, top.width) + CARD_GAP;
                 let max_offset = (extent.y - viewport.height()).max(0.0);
-                // include row transitions: the inset must not hide an intersecting previous card.
-                assert!(CARD_GAP - 12.0 > ctx.style().visuals.clip_rect_margin);
+                // include row transitions and the scroll area's clipping margin.
                 for offset in [
                     0.0,
                     top.prefix - 0.5,
@@ -2516,19 +2681,19 @@ mod tests {
                     assert_eq!(scroll_id, top.scroll.unwrap().0);
                     assert_eq!(frame.grid_id, top.grid_id);
                     assert_near(actual_offset, offset);
-                    assert_near(frame.inner_width, viewport.width());
                     let scroll_style = egui::style::ScrollStyle::solid();
                     let available = frame.available.unwrap();
                     assert_near(
                         frame.inner_width,
-                        (available.width() - scroll_style.allocated_width()).max(0.0),
+                        (available.width() - scroll_style.allocated_width() - 2.0 * FEED_PADDING)
+                            .max(0.0),
                     );
                     let (actual_columns, actual_width) = grid_layout(frame.inner_width);
                     assert_eq!(columns, actual_columns);
                     assert_near(frame.width, actual_width);
                     let scrollbar = frame.scrollbar.expect("reserved scrollbar");
                     assert_near(scrollbar.width(), scroll_style.bar_width);
-                    assert!(scrollbar.right() <= available.right() + 0.1);
+                    assert_near(scrollbar.right(), available.right());
                     for card in &frame.cards {
                         assert!(
                             card.rect.right()
@@ -2537,21 +2702,25 @@ mod tests {
                         assert!(!card.rect.intersects(scrollbar));
                     }
                     let used_columns = columns.min(count);
+                    let used_width =
+                        used_columns as f32 * frame.width + CARD_GAP * (used_columns - 1) as f32;
+                    assert!(extent.x >= FEED_PADDING + used_width - 0.1);
+                    assert!(extent.x <= viewport.width() + 0.1);
                     assert_near(
-                        extent.x,
-                        used_columns as f32 * frame.width + CARD_GAP * (used_columns - 1) as f32,
-                    );
-                    assert_near(
-                        viewport.width(),
+                        viewport.width() - 2.0 * FEED_PADDING,
                         columns as f32 * frame.width + CARD_GAP * (columns - 1) as f32,
                     );
                     assert_near(
                         extent.y,
-                        frame.prefix + 12.0 + count.div_ceil(columns) as f32 * pitch - CARD_GAP,
+                        frame.prefix + count.div_ceil(columns) as f32 * pitch - CARD_GAP
+                            + FEED_PADDING,
                     );
-                    let first = ((offset - frame.prefix).max(0.0) / pitch).floor() as usize;
-                    let last = ((offset + viewport.height() - frame.prefix).max(0.0) / pitch).ceil()
-                        as usize
+                    let clip_margin = ctx.style().visuals.clip_rect_margin;
+                    let first =
+                        ((offset - clip_margin - frame.prefix).max(0.0) / pitch).floor() as usize;
+                    let last = ((offset + viewport.height() + clip_margin - frame.prefix).max(0.0)
+                        / pitch)
+                        .ceil() as usize
                         + 1;
                     let rows = count.div_ceil(columns);
                     let first = if last > rows {
@@ -2575,8 +2744,9 @@ mod tests {
                         let rect = egui::Rect::from_min_size(
                             viewport.min
                                 + Vec2::new(
-                                    (index % columns) as f32 * (frame.width + CARD_GAP),
-                                    frame.prefix + 12.0 + (index / columns) as f32 * pitch - offset,
+                                    FEED_PADDING
+                                        + (index % columns) as f32 * (frame.width + CARD_GAP),
+                                    frame.prefix + (index / columns) as f32 * pitch - offset,
                                 ),
                             Vec2::new(frame.width, VIDEO_CARD_METRICS.height(&ctx, frame.width)),
                         );
@@ -2593,6 +2763,12 @@ mod tests {
                         }
                     }
                     if offset == max_offset {
+                        if max_offset > 0.0 {
+                            assert_near(
+                                viewport.bottom() - frame.cards.last().unwrap().rect.bottom(),
+                                FEED_PADDING,
+                            );
+                        }
                         assert_eq!(
                             frame.cards.last().unwrap().video_id,
                             format!("test-{}", count - 1)
@@ -2703,7 +2879,6 @@ mod tests {
                     card.rect.top(),
                     viewport.top()
                         + frame.prefix
-                        + 12.0
                         + (frame.rows.start + index / frame.columns) as f32 * pitch
                         - offset,
                 );
@@ -2993,6 +3168,26 @@ mod tests {
                 assert!(header_text(&output, "For you").pos.x > bounds.right());
             }
             let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+            for (heading, same_channel) in [("Want more?", true), ("For you", false)] {
+                if !has_text(&output, heading) {
+                    continue;
+                }
+                let text = header_text(&output, heading);
+                assert_eq!(
+                    text.galley.job.sections[0].format.font_id,
+                    egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()))
+                );
+                if let Some(first) = frame
+                    .cards
+                    .iter()
+                    .find(|card| (card.video_id.parse::<usize>().unwrap() < 20) == same_channel)
+                {
+                    assert_near(
+                        first.rect.top() - text.pos.y - text.galley.size().y,
+                        TITLE_CARD_GAP,
+                    );
+                }
+            }
             let same: Vec<_> = frame
                 .cards
                 .iter()
@@ -4585,11 +4780,22 @@ mod tests {
                     "Available channels · click to add",
                 ] {
                     let text = header_text(&output, label);
-                    assert_eq!(text.galley.job.sections[0].format.font_id.size, 18.0);
+                    let formats = &text.galley.job.sections;
                     assert_eq!(
-                        text.galley.job.sections[1].format.font_id.size,
-                        egui::TextStyle::Body.resolve(&ctx.style()).size,
+                        formats[0].format.font_id,
+                        egui::FontId::new(18.0, egui::FontFamily::Name("Signika".into()))
                     );
+                    assert_eq!(
+                        formats[1].format.font_id,
+                        egui::TextStyle::Body.resolve(&ctx.style()),
+                    );
+                    assert_eq!(
+                        formats[1].format.color,
+                        ctx.style().visuals.weak_text_color()
+                    );
+                    assert!(formats
+                        .iter()
+                        .all(|section| section.format.valign == egui::Align::BOTTOM));
                 }
                 let mut previous = None;
                 for (index, option) in Theme::ALL.into_iter().enumerate() {
@@ -4729,8 +4935,12 @@ mod tests {
                 });
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
                 let bounds = settings_content_rect(&ctx);
-                assert_near(bounds.center().x, size.x / 2.0);
-                assert_near(bounds.center().y, size.y / 2.0);
+                assert!(
+                    (bounds.center().to_vec2() - size * 0.5).abs().max_elem()
+                        * ctx.pixels_per_point()
+                        <= 0.51,
+                    "popup centering at {scale}: {bounds:?}"
+                );
                 let title = header_text(&output, "Settings");
                 let title_rect = title.galley.rect.translate(title.pos.to_vec2());
                 assert!(
@@ -5246,6 +5456,171 @@ mod tests {
     }
 
     #[test]
+    fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_mode_changes() {
+        for count in [0, 2, 100] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut app = settings_app(&ctx, count);
+            let frame = super::settings_window_frame(&ctx.style());
+            assert_eq!(frame.inner_margin, ctx.style().spacing.window_margin * 3.0);
+            let tall = Vec2::new(1100.0, 1000.0);
+            let mut normal_height = None;
+            for file in [false, true, false] {
+                app.preferences.cookies = if file {
+                    super::CookieSource::File("synthetic-cookies.txt".into())
+                } else {
+                    super::CookieSource::None
+                };
+                for size in [tall, Vec2::new(760.0, 420.0), tall] {
+                    let output = settings_frame(&ctx, &mut app, size, vec![]);
+                    let popup =
+                        egui::containers::AreaState::load(&ctx, egui::Id::new("settings_popup"))
+                            .unwrap()
+                            .rect();
+                    assert!(
+                        (popup.center().to_vec2() - size * 0.5).abs().max_elem()
+                            * ctx.pixels_per_point()
+                            <= 0.51,
+                        "popup centering: {popup:?} in {size:?}"
+                    );
+                    assert!(ctx.screen_rect().shrink(11.0).contains_rect(popup));
+                    assert_eq!(
+                        header_text(&output, "Settings").galley.job.sections[0]
+                            .format
+                            .font_id,
+                        egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()))
+                    );
+                    if size == tall {
+                        for label in ["Theme", "YouTube cookies"] {
+                            assert_eq!(
+                                header_text(&output, label).galley.job.sections[0]
+                                    .format
+                                    .font_id,
+                                egui::FontId::new(18.0, egui::FontFamily::Name("Signika".into()))
+                            );
+                        }
+                        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
+                        assert!(input.clip.contains_rect(input.rect));
+                        assert_near(settings_content_rect(&ctx).bottom(), input.rect.bottom());
+                        if file {
+                            assert!(popup.height() > normal_height.unwrap());
+                        } else if let Some(height) = normal_height {
+                            assert_near(popup.height(), height);
+                        } else {
+                            normal_height = Some(popup.height());
+                        }
+                    }
+                    let settled = settings_frame(&ctx, &mut app, size, vec![]);
+                    assert_eq!(settings_content_rect(&ctx).center(), popup.center());
+                    assert_eq!(
+                        header_text(&settled, "Settings").pos,
+                        header_text(&output, "Settings").pos
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_channel_gutters_are_solid_reserved_and_restore_style() {
+        for count in [0, 2, 100] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let original = ctx.style().spacing.scroll;
+            let solid = egui::style::ScrollStyle::solid();
+            let mut app = settings_app(&ctx, count);
+            let size = Vec2::new(1100.0, 1000.0);
+            settings_frame(&ctx, &mut app, size, vec![]);
+            for selected in [true, false] {
+                let scroll = settings_scroll(selected);
+                assert_near(scroll.bar.rect.width(), solid.bar_width);
+                assert_near(
+                    scroll.bar.rect.left() - scroll.inner.right(),
+                    solid.bar_inner_margin,
+                );
+                assert_eq!(scroll.restored_scroll, original);
+                assert_eq!(scroll.bar.id, scroll.id.with(1));
+                assert_near(scroll.inner.height(), 240.0);
+                for index in (usize::from(!selected)..count).step_by(2) {
+                    let row = settings_channel(&format!("channel-{index}"));
+                    assert_near(row.rect.left(), scroll.inner.left());
+                    assert_near(row.rect.right(), scroll.inner.right());
+                }
+                if count == 100 {
+                    assert!(scroll.content_size.y > scroll.inner.height());
+                }
+            }
+            assert_eq!(ctx.style().spacing.scroll, original);
+            if count == 100 {
+                let left = settings_scroll(true);
+                let right = settings_scroll(false);
+                settings_frame(
+                    &ctx,
+                    &mut app,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(left.inner.center()),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: Vec2::new(0.0, -180.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                for _ in 0..20 {
+                    settings_frame(&ctx, &mut app, size, vec![]);
+                }
+                assert!(settings_scroll(true).offset.y > left.offset.y);
+                assert_eq!(settings_scroll(false).offset, right.offset);
+                let before = settings_scroll(false);
+                let point = before.bar.rect.center_bottom() - Vec2::new(0.0, 4.0);
+                settings_click(&ctx, &mut app, point);
+                settings_frame(&ctx, &mut app, size, vec![]);
+                assert!(settings_scroll(false).offset.y > before.offset.y);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_cookie_file_input_remains_reachable_and_saves_edits() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = settings_app(&ctx, 2);
+        let directory = synthetic_path("settings-cookie-input").with_extension("");
+        let state = directory.join("state.json");
+        app.state_path = Some(state.clone());
+        app.preferences.cookies = super::CookieSource::File(PathBuf::new());
+        app.error = Some("settings error".into());
+        app.notice = Some("settings notice".into());
+        let size = Vec2::new(760.0, 420.0);
+        settings_frame(&ctx, &mut app, size, vec![]);
+        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
+        ctx.style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        for _ in 0..20 {
+            settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
+            settings_frame(&ctx, &mut app, size, vec![]);
+            if ctx.memory(|memory| memory.focused()) == Some(input.id) {
+                break;
+            }
+        }
+        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
+        assert!(input.clip.contains_rect(input.rect), "{input:?}");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(input.id));
+        let path = "synthetic-cookies.txt";
+        settings_frame(&ctx, &mut app, size, vec![egui::Event::Text(path.into())]);
+        assert_eq!(
+            app.preferences.cookies,
+            super::CookieSource::File(path.into())
+        );
+        assert_eq!(
+            load_preferences(&Some(state)).unwrap().cookies,
+            app.preferences.cookies
+        );
+        assert!(app.preference_error.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
         for count in [0, 2, 100] {
             for size in [Vec2::new(760.0, 624.0), Vec2::new(1100.0, 760.0)] {
@@ -5255,9 +5630,10 @@ mod tests {
                 let output = settings_frame(&ctx, &mut app, size, vec![]);
                 let bounds = settings_content_rect(&ctx);
                 let title = header_text(&output, "Settings");
-                assert_near(
-                    title.pos.x + title.galley.mesh_bounds.center().x,
-                    size.x / 2.0,
+                assert!(
+                    (title.pos.x + title.galley.rect.center().x - size.x / 2.0).abs()
+                        * ctx.pixels_per_point()
+                        <= 0.51
                 );
                 let selected = header_text(&output, "Selected channels · click to remove");
                 let available = header_text(&output, "Available channels · click to add");
