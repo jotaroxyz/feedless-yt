@@ -630,7 +630,7 @@ impl FeedlessApp {
                     .size()
                     .y;
                 let (same_count, other_count) = recommendation_counts(
-                    right.height() - 2.0 * heading_height - 2.0 * TITLE_CARD_GAP - CARD_GAP,
+                    right.height() - 2.0 * heading_height - CARD_GAP,
                     card_height,
                     same.len(),
                     others.len(),
@@ -3104,8 +3104,16 @@ mod tests {
         assert!(counts
             .iter()
             .all(|&(same, other)| (2..=5).contains(&same) && other > 0));
-        assert_eq!(super::recommendation_counts(400.0, 180.0, 1, 0), (1, 0));
         assert_eq!(super::recommendation_counts(400.0, 180.0, 0, 2), (0, 2));
+        let four_cards = 4.0 * (180.0 + CARD_GAP) - CARD_GAP;
+        assert_eq!(
+            super::recommendation_counts(four_cards, 180.0, 20, 20),
+            (2, 2)
+        );
+        assert_eq!(
+            super::recommendation_counts(four_cards - 0.1, 180.0, 20, 20),
+            (2, 1)
+        );
     }
 
     #[test]
