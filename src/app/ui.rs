@@ -1121,6 +1121,31 @@ impl FeedlessApp {
                                 }
                             }
                             #[cfg(windows)]
+                            if self.preferences.cookies == CookieSource::ConnectedBrowser {
+                                let remember = ui.checkbox(
+                                    &mut self.preferences.remember_connected_cookies,
+                                    "Remember this browser session on this PC",
+                                );
+                                if remember.changed() {
+                                    self.save_preferences();
+                                    if !self.preferences.remember_connected_cookies {
+                                        if let Err(error) = crate::cookie_cache::forget() {
+                                            self.preference_error = Some(error.to_string());
+                                        }
+                                    }
+                                }
+                                ui.label("The saved session is encrypted for your Windows account and expires after seven days or sooner.");
+                                if crate::cookie_cache::exists()
+                                    && animated_button(ui, egui::Button::new("Forget saved session"))
+                                        .clicked()
+                                {
+                                    match crate::cookie_cache::forget() {
+                                        Ok(()) => self.notice = Some("Saved browser session forgotten.".into()),
+                                        Err(error) => self.preference_error = Some(error.to_string()),
+                                    }
+                                }
+                            }
+                            #[cfg(windows)]
                             if self.preferences.cookies.supports_connector_setup() {
                                 let connect = ui
                                     .add_enabled_ui(self.cookie_setup.is_none(), |ui| {
@@ -1153,7 +1178,7 @@ fn cookie_label(source: &CookieSource) -> &'static str {
         CookieSource::Firefox => "Firefox",
         CookieSource::Brave => "Brave",
         CookieSource::File(_) => "Cookies file",
-        CookieSource::None => "None",
+        CookieSource::None => "No cookies (public videos)",
     }
 }
 
@@ -4657,6 +4682,7 @@ mod tests {
             &Preferences {
                 cookies: Default::default(),
                 theme: Theme::LightRose,
+                remember_connected_cookies: false,
             },
         )
         .unwrap();

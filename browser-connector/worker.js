@@ -96,10 +96,24 @@ async function receive(connection, message) {
     try {
         await initializeSession(connection);
         if (connection !== port) return;
-        const cookies = snapshot(await chrome.cookies.getAll({ domain: "youtube.com" }));
-        reply = { type: "cookies", id: message.id, cookies };
-        if (new TextEncoder().encode(JSON.stringify(reply)).byteLength > MESSAGE_LIMIT) {
-            throw new Error("Cookie message too large");
+        let rawCookies;
+        let cookiesRead = false;
+        try {
+            rawCookies = await chrome.cookies.getAll({ domain: "youtube.com" });
+            cookiesRead = true;
+        } catch {
+            reply = { type: "error", id: message.id, code: "cookies_unavailable" };
+        }
+        if (!reply && cookiesRead) {
+            try {
+                const cookies = snapshot(rawCookies);
+                reply = { type: "cookies", id: message.id, cookies };
+                if (new TextEncoder().encode(JSON.stringify(reply)).byteLength > MESSAGE_LIMIT) {
+                    throw new Error("Cookie message too large");
+                }
+            } catch {
+                reply = { type: "error", id: message.id, code: "invalid_response" };
+            }
         }
     } catch {
         reply = { type: "error", id: message.id, code: "cookies_unavailable" };

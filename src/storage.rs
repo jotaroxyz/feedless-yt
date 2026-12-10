@@ -16,6 +16,7 @@ use std::{
 pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) cookies: CookieSource,
+    pub(crate) remember_connected_cookies: bool,
 }
 
 const CREDENTIAL_SERVICE: &str = "feedless-yt";

@@ -1,7 +1,7 @@
 //! Bounded, in-memory image loading. Use one cache per egui context.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::{Cursor, Read},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
@@ -19,10 +19,12 @@ const MAX_DIMENSION: u32 = 4096;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TEXTURE_SIDE: u32 = 640;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CACHED_IMAGES: usize = 200;
 
 #[derive(Default)]
 pub struct ImageCache {
     entries: HashMap<String, Entry>,
+    access_order: VecDeque<String>,
     worker: Option<Worker>,
     next_request_id: u64,
 }
@@ -52,16 +54,23 @@ impl ImageCache {
     #[cfg(test)]
     pub(super) fn insert_texture(&mut self, url: &str, texture: TextureHandle) {
         self.entries.insert(url.to_owned(), Entry::Ready(texture));
+        self.touch_url(url);
     }
 
     /// Return a cloned texture handle, or queue a missing URL without blocking.
     /// Pending, failed, and temporarily unqueued images all return `None`.
     pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Option<TextureHandle> {
-        if let Some(entry) = self.entries.get(url) {
-            return match entry {
-                Entry::Ready(texture) => Some(texture.clone()),
-                Entry::Pending(_) | Entry::Failed => None,
-            };
+        let entry_ready = self.entries.get(url).and_then(|e| match e {
+            Entry::Ready(t) => Some(t.clone()),
+            _ => None,
+        });
+        if entry_ready.is_some() {
+            self.touch_url(url);
+            return entry_ready;
+        }
+        if self.entries.contains_key(url) {
+            // Pending or Failed
+            return None;
         }
 
         let worker = self.worker.get_or_insert_with(|| Worker::new(ctx.clone()));
@@ -79,11 +88,16 @@ impl ImageCache {
 
     /// Call once per UI update to upload results for requests still in the cache.
     pub fn poll(&mut self, ctx: &egui::Context) {
-        let Some(worker) = &self.worker else {
+        let Some(worker) = self.worker.as_ref() else {
             return;
         };
+        let mut completed_jobs = Vec::new();
         while let Ok(completed) = worker.results.try_recv() {
-            let Some(entry) = self.entries.get_mut(&completed.job.url) else {
+            completed_jobs.push(completed);
+        }
+        for completed in completed_jobs {
+            let url = completed.job.url;
+            let Some(entry) = self.entries.get_mut(&url) else {
                 continue;
             };
             // A removed URL may have been requested again before its old result arrived.
@@ -92,10 +106,12 @@ impl ImageCache {
             }
             *entry = match completed.image {
                 Some(image) => {
-                    Entry::Ready(ctx.load_texture(completed.job.url, image, TextureOptions::LINEAR))
+                    Entry::Ready(ctx.load_texture(url.clone(), image, TextureOptions::LINEAR))
                 }
                 None => Entry::Failed,
             };
+            self.touch_url(&url);
+            self.evict_if_needed();
         }
     }
 
@@ -104,6 +120,24 @@ impl ImageCache {
     pub fn retain(&mut self, urls: impl Iterator<Item = String>) {
         let urls: HashSet<String> = urls.collect();
         self.entries.retain(|url, _| urls.contains(url));
+        self.access_order.retain(|url| urls.contains(url));
+    }
+
+    fn touch_url(&mut self, url: &str) {
+        if let Some(pos) = self.access_order.iter().position(|u| u == url) {
+            self.access_order.remove(pos);
+        }
+        self.access_order.push_back(url.to_owned());
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.entries.len() > MAX_CACHED_IMAGES {
+            if let Some(oldest) = self.access_order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 }
 
@@ -338,5 +372,37 @@ mod tests {
         assert!(cache.get(&ctx, url).is_some());
         cache.retain(std::iter::empty());
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn lru_eviction_respects_max_cached_images() {
+        let (mut cache, _jobs, results) = cache_with_channels();
+        let ctx = egui::Context::default();
+
+        // Fill cache beyond MAX_CACHED_IMAGES
+        for i in 0..MAX_CACHED_IMAGES + 10 {
+            let url = format!("https://example.com/img{}.png", i);
+            cache.get(&ctx, &url);
+            let job = _jobs.try_recv().unwrap();
+            results
+                .send(Completed {
+                    job,
+                    image: decode_image(&png(1, 1)),
+                })
+                .unwrap();
+            cache.poll(&ctx);
+        }
+
+        // Cache should not exceed MAX_CACHED_IMAGES
+        assert!(cache.entries.len() <= MAX_CACHED_IMAGES);
+
+        // Oldest entries should be evicted
+        assert!(!cache.entries.contains_key("https://example.com/img0.png"));
+        assert!(!cache.entries.contains_key("https://example.com/img5.png"));
+        // Newest entries should remain
+        assert!(cache.entries.contains_key(&format!(
+            "https://example.com/img{}.png",
+            MAX_CACHED_IMAGES + 9
+        )));
     }
 }

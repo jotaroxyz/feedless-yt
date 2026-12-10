@@ -31,11 +31,11 @@ const COOKIE_TIMEOUT: Duration = Duration::from_secs(15);
 const SETUP_STATUS: &str =
     "Load the connector from the opened folder in edge://extensions, then retry playback.";
 
-type BridgeResult<T> = std::result::Result<T, Failure>;
+pub(crate) type BridgeResult<T> = std::result::Result<T, Failure>;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Failure {
+pub(crate) enum Failure {
     Cancelled,
     Disconnected,
     Timeout,
@@ -45,10 +45,17 @@ enum Failure {
 }
 
 impl Failure {
-    fn message(self) -> &'static str {
+    pub(crate) fn cache_fallback_allowed(self) -> bool {
+        matches!(
+            self,
+            Self::Disconnected | Self::Timeout | Self::CookiesUnavailable
+        )
+    }
+
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Cancelled => "Playback cancelled",
-            Self::Disconnected => "Open the browser profile with the Feedless connector, then retry playback. Use Connect browser in Settings to install it.",
+            Self::Disconnected => "Connected browser unavailable. For public videos without a browser, choose \"No cookies (public videos)\" in Settings. Otherwise open its profile or use Connect browser to install the connector.",
             Self::Timeout => "The browser connector timed out; open its browser profile and retry playback",
             Self::InvalidResponse => "The browser connector returned invalid cookies; reload the connector in the browser and retry playback",
             Self::CookiesUnavailable => "Cannot read YouTube cookies from the connected browser; check the connector's cookies permission and retry playback",
@@ -102,6 +109,7 @@ enum NativeMessage {
 #[serde(rename_all = "snake_case")]
 enum NativeError {
     CookiesUnavailable,
+    InvalidResponse,
 }
 
 #[derive(Serialize)]
@@ -318,7 +326,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn connector_directory() -> Result<PathBuf> {
+pub(crate) fn connector_directory() -> Result<PathBuf> {
     crate::storage::state_path()
         .and_then(|path| path.parent().map(|parent| parent.join("browser-connector")))
         .ok_or_else(|| anyhow!("Cannot locate the browser connector app data directory"))
@@ -364,24 +372,32 @@ impl Drop for Discovery {
 }
 
 #[cfg(windows)]
-pub(crate) fn snapshot(cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let directory = connector_directory()?;
+pub(crate) fn snapshot_result(cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(Failure::Cancelled);
+    }
+    let directory = connector_directory().map_err(|_| Failure::Disconnected)?;
     snapshot_from(&directory.join("connection.json"), cancel)
-        .map_err(|failure| anyhow!(failure.message()))
 }
 
 fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
     let deadline = Instant::now() + COOKIE_TIMEOUT + Duration::from_secs(5);
     tick(cancel, deadline).map_err(|_| Failure::Cancelled)?;
-    let bytes = read_file(path, DESCRIPTOR_LIMIT).map_err(|_| Failure::Disconnected)?;
+    let bytes = read_file(path, DESCRIPTOR_LIMIT).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            Failure::InvalidResponse
+        } else {
+            Failure::Disconnected
+        }
+    })?;
     let descriptor: Descriptor =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::Disconnected)?;
+        serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidResponse)?;
     if descriptor.version != 1
         || descriptor.port == 0
         || descriptor.token.len() != 40
         || !descriptor.token.bytes().all(|b| b.is_ascii_alphanumeric())
     {
-        return Err(Failure::Disconnected);
+        return Err(Failure::InvalidResponse);
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, descriptor.port));
     let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(1))
@@ -406,7 +422,13 @@ fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    match response.map_err(|_| Failure::Disconnected)? {
+    match response.map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            Failure::InvalidResponse
+        } else {
+            Failure::Disconnected
+        }
+    })? {
         Reply::Cookies { cookies } => netscape(&cookies, now()),
         Reply::Error { code } => Err(code),
     }
@@ -513,11 +535,11 @@ impl NativePort {
                     netscape(&cookies, now())?;
                     return Ok(cookies);
                 }
-                Ok(NativeMessage::Error {
-                    id: reply_id,
-                    code: NativeError::CookiesUnavailable,
-                }) if reply_id == id => {
-                    return Err(Failure::CookiesUnavailable);
+                Ok(NativeMessage::Error { id: reply_id, code }) if reply_id == id => {
+                    return Err(match code {
+                        NativeError::CookiesUnavailable => Failure::CookiesUnavailable,
+                        NativeError::InvalidResponse => Failure::InvalidResponse,
+                    });
                 }
                 Ok(NativeMessage::Hello { .. }) => return Err(Failure::InvalidResponse),
                 Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -887,6 +909,24 @@ mod tests {
     }
 
     #[test]
+    fn only_connector_availability_failures_allow_cached_sessions() {
+        for failure in [
+            Failure::Disconnected,
+            Failure::Timeout,
+            Failure::CookiesUnavailable,
+        ] {
+            assert!(failure.cache_fallback_allowed());
+        }
+        for failure in [
+            Failure::Cancelled,
+            Failure::InvalidResponse,
+            Failure::SignInRequired,
+        ] {
+            assert!(!failure.cache_fallback_allowed());
+        }
+    }
+
+    #[test]
     fn framing_bounds_partial_io_malformed_data_and_cancellation() {
         struct Partial(Cursor<Vec<u8>>);
         impl Read for Partial {
@@ -1226,7 +1266,7 @@ mod tests {
         fs::write(&path, vec![b' '; DESCRIPTOR_LIMIT + 1]).unwrap();
         assert_eq!(
             snapshot_from(&path, &AtomicBool::new(false)).err(),
-            Some(Failure::Disconnected)
+            Some(Failure::InvalidResponse)
         );
         assert_eq!(
             snapshot_from(&path, &AtomicBool::new(true)).err(),

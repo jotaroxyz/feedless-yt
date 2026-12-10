@@ -29,6 +29,8 @@ pub(crate) struct Snapshot {
     pub profile: Profile,
     pub theme: Theme,
     pub cookies: crate::stream::CookieSource,
+    #[serde(default)]
+    pub remember_connected_cookies: bool,
 }
 
 impl Snapshot {
@@ -375,6 +377,7 @@ mod tests {
             profile: Profile::default(),
             theme: Theme::default(),
             cookies: crate::stream::CookieSource::None,
+            remember_connected_cookies: false,
         }
     }
 

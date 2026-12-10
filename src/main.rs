@@ -7,6 +7,8 @@ mod app;
 mod auth;
 #[cfg(any(windows, test))]
 mod cookie_bridge;
+#[cfg(windows)]
+mod cookie_cache;
 mod images;
 mod model;
 mod playback;

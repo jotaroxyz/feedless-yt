@@ -31,6 +31,7 @@ const COOKIE_LIMIT: usize = 4 * 1024 * 1024;
 const HEADER_LIMIT: usize = 16 * 1024;
 const WORKERS: usize = 4;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub(crate) enum CookieSource {
@@ -63,6 +64,7 @@ impl CookieSource {
 pub(crate) struct Media {
     pub page_url: String,
     pub subscriber_count: Option<u64>,
+    pub remembered_session: bool,
     server: Server,
 }
 
@@ -72,7 +74,12 @@ impl Drop for Media {
     }
 }
 
-pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) -> Result<Media> {
+pub(crate) fn resolve(
+    id: &str,
+    source: &CookieSource,
+    remember_connected_cookies: bool,
+    cancel: Arc<AtomicBool>,
+) -> Result<Media> {
     crate::model::validate_video_id(id)?;
     check_cancel(&cancel)?;
     let source = match source {
@@ -85,6 +92,13 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
         Some(PrivateDirectory::new(&cancel)?)
     };
     let jar_path = directory.as_ref().map(|dir| dir.0.join("cookies.txt"));
+    #[cfg(windows)]
+    let mut fresh_connector_cookies = None;
+    #[cfg(windows)]
+    let mut used_cached_session = false;
+    let mut remembered_session = false;
+    #[cfg(not(windows))]
+    let _ = remember_connected_cookies;
     if let Some(path) = &jar_path {
         let bytes = match &source {
             CookieSource::File(original) => {
@@ -93,7 +107,16 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
                 bytes
             }
             #[cfg(windows)]
-            source if source.uses_connector() => crate::cookie_bridge::snapshot(&cancel)?,
+            source if source.uses_connector() => {
+                let (bytes, used_cached) = connector_cookies(
+                    &cancel,
+                    remember_connected_cookies,
+                    &mut fresh_connector_cookies,
+                )?;
+                used_cached_session = used_cached;
+                remembered_session = used_cached;
+                bytes
+            }
             #[cfg(not(windows))]
             CookieSource::ConnectedBrowser => {
                 bail!("Connected browser cookies are available on Windows; select a browser or file in Cookies settings")
@@ -109,50 +132,40 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
             .map_err(|_| anyhow!("Cannot write the private playback cookie file"))?;
     }
 
-    let mut command = Command::new(yt_dlp_executable()?);
-    command.args([
-        "--ignore-config",
-        "--no-plugin-dirs",
-        "--no-cache-dir",
-        "--no-playlist",
-        "--skip-download",
-        "--dump-single-json",
-        "--no-warnings",
-        "--socket-timeout",
-        "15",
-        "--retries",
-        "1",
-    ]);
-    if let Some(directory) = &directory {
-        command
-            .env("TMP", &directory.0)
-            .env("TEMP", &directory.0)
-            .env("TMPDIR", &directory.0);
+    let directory_path = directory.as_ref().map(|dir| dir.0.as_path());
+    let mut info = extract_video_info(id, &source, jar_path.as_deref(), directory_path, &cancel);
+    #[cfg(windows)]
+    if info.is_err() && used_cached_session {
+        // The remembered session did not pass extraction; retry once with a
+        // fresh live snapshot instead of failing playback outright.
+        let live = live_connector_cookies(
+            &cancel,
+            remember_connected_cookies,
+            &mut fresh_connector_cookies,
+        )
+        .map_err(|failure| anyhow!(failure.message()))?;
+        if let Some(path) = &jar_path {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(path)
+                .map_err(|_| anyhow!("Cannot write the private playback cookie file"))?;
+            file.write_all(&live)
+                .map_err(|_| anyhow!("Cannot write the private playback cookie file"))?;
+        }
+        info = extract_video_info(id, &source, jar_path.as_deref(), directory_path, &cancel);
+        if info.is_ok() {
+            remembered_session = false;
+        }
     }
-    if let Some(path) = &jar_path {
-        command.arg("--cookies").arg(path);
-    }
-    command.args(browser_cookie_args(&source));
-    command
-        .arg("--")
-        .arg(format!("https://www.youtube.com/watch?v={id}"));
-    let output = capture(
-        &mut command,
-        &cancel,
-        Duration::from_secs(90),
-        OUTPUT_LIMIT,
-        ERROR_LIMIT,
-    )?;
-    if !output.success {
-        bail!(extraction_error(
-            &output.stderr,
-            source != CookieSource::None
-        ));
-    }
-    check_cancel(&cancel)?;
-    let info: VideoInfo = serde_json::from_slice(&output.stdout)
-        .map_err(|_| anyhow!("yt-dlp returned invalid video metadata; update yt-dlp and retry"))?;
+    let info = info?;
     let (video, audio) = select_streams(&info)?;
+    #[cfg(windows)]
+    if let Some(bytes) = fresh_connector_cookies {
+        if remember_connected_cookies {
+            let _ = crate::cookie_cache::store(&bytes, &cancel);
+        }
+    }
     let jar = Arc::new(Jar::default());
     if let Some(path) = &jar_path {
         load_cookies(&jar, &read_cookie_file(path)?)?;
@@ -177,8 +190,100 @@ pub(crate) fn resolve(id: &str, source: &CookieSource, cancel: Arc<AtomicBool>) 
     Ok(Media {
         page_url: format!("http://{}/{}/", server.state.host, server.state.token),
         subscriber_count: info.channel_follower_count,
+        remembered_session,
         server,
     })
+}
+
+#[cfg(windows)]
+fn live_connector_cookies(
+    cancel: &AtomicBool,
+    remember_connected_cookies: bool,
+    fresh_connector_cookies: &mut Option<Vec<u8>>,
+) -> crate::cookie_bridge::BridgeResult<Vec<u8>> {
+    let bytes = crate::cookie_bridge::snapshot_result(cancel)?;
+    if remember_connected_cookies {
+        *fresh_connector_cookies = Some(bytes.clone());
+    }
+    Ok(bytes)
+}
+
+/// Prefer a valid remembered session so routine playback does not wait on the
+/// browser connector; fall back to a live snapshot, then to the cache again
+/// when the connector is merely unavailable. Returns (bytes, used_cached).
+#[cfg(windows)]
+fn connector_cookies(
+    cancel: &AtomicBool,
+    remember_connected_cookies: bool,
+    fresh_connector_cookies: &mut Option<Vec<u8>>,
+) -> Result<(Vec<u8>, bool)> {
+    if remember_connected_cookies {
+        if let Some(bytes) = crate::cookie_cache::load(cancel) {
+            return Ok((bytes, true));
+        }
+    }
+    match live_connector_cookies(cancel, remember_connected_cookies, fresh_connector_cookies) {
+        Ok(bytes) => Ok((bytes, false)),
+        Err(failure) if remember_connected_cookies && failure.cache_fallback_allowed() => {
+            match crate::cookie_cache::load(cancel) {
+                Some(bytes) => Ok((bytes, true)),
+                None => Err(anyhow!(failure.message())),
+            }
+        }
+        Err(failure) => Err(anyhow!(failure.message())),
+    }
+}
+
+fn extract_video_info(
+    id: &str,
+    source: &CookieSource,
+    jar_path: Option<&Path>,
+    directory: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<VideoInfo> {
+    let mut command = Command::new(yt_dlp_executable()?);
+    command.args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--skip-download",
+        "--dump-single-json",
+        "--no-warnings",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "1",
+    ]);
+    if let Some(directory) = directory {
+        command
+            .env("TMP", directory)
+            .env("TEMP", directory)
+            .env("TMPDIR", directory);
+    }
+    if let Some(path) = jar_path {
+        command.arg("--cookies").arg(path);
+    }
+    command.args(browser_cookie_args(source));
+    command
+        .arg("--")
+        .arg(format!("https://www.youtube.com/watch?v={id}"));
+    let output = capture(
+        &mut command,
+        cancel,
+        Duration::from_secs(90),
+        OUTPUT_LIMIT,
+        ERROR_LIMIT,
+    )?;
+    if !output.success {
+        bail!(extraction_error(
+            &output.stderr,
+            *source != CookieSource::None
+        ));
+    }
+    check_cancel(cancel)?;
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| anyhow!("yt-dlp returned invalid video metadata; update yt-dlp and retry"))
 }
 
 fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
@@ -941,6 +1046,10 @@ impl Drop for Server {
 }
 
 fn worker(state: Arc<State>, index: usize) {
+    // reqwest/hyper responses spawn connection cleanup (notably HTTP/2 stream
+    // resets) when dropped. Keep this thread inside the runtime context so
+    // those drops find a reactor instead of panicking.
+    let _runtime_guard = state.runtime.enter();
     while !state.stopped() {
         match state.listener.accept() {
             Ok((mut socket, address)) => {
@@ -1194,15 +1303,7 @@ fn serve(socket: &mut TcpStream, state: &State) {
     }
 }
 
-fn proxy(
-    socket: &mut TcpStream,
-    state: &State,
-    stream: &Stream,
-    request: &Request,
-) -> io::Result<()> {
-    if state.stopped() {
-        return Err(io::ErrorKind::ConnectionAborted.into());
-    }
+fn upstream_request(state: &State, stream: &Stream, request: &Request) -> reqwest::RequestBuilder {
     let mut upstream = if request.head {
         state.client.head(stream.url.clone())
     } else {
@@ -1212,7 +1313,82 @@ fn proxy(
     if let Some(range) = &request.range {
         upstream = upstream.header(reqwest::header::RANGE, range);
     }
-    let response = match state.runtime.block_on(async { upstream.send().await }) {
+    upstream
+}
+
+fn send_upstream(
+    state: &State,
+    stream: &Stream,
+    request: &Request,
+) -> std::result::Result<reqwest::Response, reqwest::Error> {
+    state
+        .runtime
+        .block_on(upstream_request(state, stream, request).send())
+}
+
+/// Retry a 403 once immediately, then once more after a cooldown. Long
+/// streams draw throttling 403s from Googlevideo under concurrent range
+/// requests; the immediate retry covers transient ones without startup
+/// latency, and the delayed retry recovers the throttled case.
+fn send_upstream_forbidden_retry(
+    state: &State,
+    stream: &Stream,
+    request: &Request,
+    response: reqwest::Response,
+) -> io::Result<reqwest::Response> {
+    let as_io = |error: reqwest::Error| io::Error::other(error.to_string());
+    if response.status() != reqwest::StatusCode::FORBIDDEN {
+        return Ok(response);
+    }
+    drop(response);
+    let response = send_upstream(state, stream, request).map_err(as_io)?;
+    if response.status() != reqwest::StatusCode::FORBIDDEN {
+        return Ok(response);
+    }
+    drop(response);
+    wait_for_forbidden_retry(state)?;
+    send_upstream(state, stream, request).map_err(as_io)
+}
+
+fn wait_for_forbidden_retry(state: &State) -> io::Result<()> {
+    let deadline = Instant::now() + FORBIDDEN_RETRY_DELAY;
+    while Instant::now() < deadline {
+        if state.stopped() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    if state.stopped() {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    Ok(())
+}
+
+fn proxy(
+    socket: &mut TcpStream,
+    state: &State,
+    stream: &Stream,
+    request: &Request,
+) -> io::Result<()> {
+    if state.stopped() {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    let response = match send_upstream(state, stream, request) {
+        Ok(response) => response,
+        Err(_) => {
+            local_reply(
+                socket,
+                502,
+                "text/plain",
+                b"Playback upstream unavailable; retry playback",
+                request.head,
+            );
+            return Ok(());
+        }
+    };
+    let response = match send_upstream_forbidden_retry(state, stream, request, response) {
         Ok(response) => response,
         Err(_) => {
             local_reply(
@@ -2066,5 +2242,53 @@ mod tests {
         fs::write(path.join("synthetic"), b"synthetic").unwrap();
         drop(directory);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn proxy_drops_upstream_responses_without_killing_workers() {
+        // The proxy rejects non-Googlevideo upstreams after receiving headers and
+        // drops that response on a worker thread. Repeat past WORKERS so a worker
+        // killed by a drop outside the Tokio runtime cannot hide behind the pool.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = thread::spawn(move || {
+            for _ in 0..8 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buffer = [0; 4096];
+                let _ = socket.read(&mut buffer);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: video/webm\r\n\r\nfirst",
+                    )
+                    .unwrap();
+                // Hold the connection open with an unread body: dropping the
+                // proxied response must actively close it.
+                let mut extra = [0; 1024];
+                let _ = socket.read(&mut extra);
+            }
+        });
+        let stream = Stream {
+            url: Url::parse(&format!("http://{address}/synthetic")).unwrap(),
+            headers: HeaderMap::new(),
+        };
+        let server = Server::new(
+            Client::builder().no_proxy().build().unwrap(),
+            stream,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let base = format!("/{}/", server.state.token);
+        for _ in 0..8 {
+            let response = request(&server, &format!("{base}video"), "GET");
+            assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+        }
+        let started = Instant::now();
+        drop(server);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        upstream.join().unwrap();
     }
 }

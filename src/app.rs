@@ -259,6 +259,7 @@ impl FeedlessApp {
         self.preferences = Preferences {
             theme: snapshot.theme,
             cookies: snapshot.cookies,
+            remember_connected_cookies: snapshot.remember_connected_cookies,
         };
         apply_theme(ctx, self.preferences.theme);
         self.retain_images();
@@ -297,12 +298,14 @@ impl FeedlessApp {
         self.notice = None;
         let id = video.video_id.clone();
         let cookies = self.preferences.cookies.clone();
+        let remember_cookies = self.preferences.remember_connected_cookies;
         let cancel = state.cancel.clone();
         let (tx, rx) = mpsc::channel();
         state.result = Some(rx);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = stream::resolve(&id, &cookies, cancel).map_err(|error| error.to_string());
+            let result = stream::resolve(&id, &cookies, remember_cookies, cancel)
+                .map_err(|error| error.to_string());
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -337,6 +340,9 @@ impl FeedlessApp {
                 match result {
                     Ok(media) => {
                         state.subscriber_count = media.subscriber_count;
+                        if media.remembered_session {
+                            self.notice = Some("Using the remembered browser session.".into());
+                        }
                         state.media = Some(media);
                     }
                     Err(error) => self.error = Some(error),
@@ -944,6 +950,7 @@ impl FeedlessApp {
                 profile: self.profile.clone(),
                 theme: self.preferences.theme,
                 cookies: self.preferences.cookies.clone(),
+                remember_connected_cookies: self.preferences.remember_connected_cookies,
             };
             if self
                 .playback_host
@@ -2430,6 +2437,7 @@ mod tests {
             },
             theme: Theme::LightBlue,
             cookies: crate::stream::CookieSource::None,
+            remember_connected_cookies: false,
         };
         let (connection, actions, _commands) = crate::playback::test_client(snapshot);
         let mut app = FeedlessApp::player_app(&ctx, connection);
@@ -2464,6 +2472,7 @@ mod tests {
             profile: Profile::default(),
             theme: Theme::default(),
             cookies: crate::stream::CookieSource::None,
+            remember_connected_cookies: false,
         };
         let (connection, _actions, _commands) = crate::playback::test_client(snapshot);
         let mut app = FeedlessApp::player_app(&ctx, connection);
@@ -2496,6 +2505,7 @@ mod tests {
             state_path: Some(directory.join("state.json")),
             ..Default::default()
         };
+        app.preferences.remember_connected_cookies = true;
         for source in [
             crate::stream::CookieSource::ConnectedBrowser,
             crate::stream::CookieSource::File(directory.join("external-cookies.txt")),
@@ -2507,9 +2517,15 @@ mod tests {
                 load_preferences(&app.state_path).unwrap().cookies,
                 app.preferences.cookies
             );
+            assert!(
+                load_preferences(&app.state_path)
+                    .unwrap()
+                    .remember_connected_cookies
+            );
         }
         let cache = serde_json::to_value(app.local_state()).unwrap();
         assert!(cache.get("cookies").is_none());
+        assert!(cache.get("remember_connected_cookies").is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -2627,8 +2643,9 @@ mod tests {
             assert_eq!(load_preferences(&state).unwrap().theme, theme);
             let value: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(value.as_object().unwrap().len(), 2);
+            assert_eq!(value.as_object().unwrap().len(), 3);
             assert_eq!(value["cookies"], "DefaultBrowser");
+            assert_eq!(value["remember_connected_cookies"], false);
             assert_eq!(value["theme"], serde_json::to_value(theme).unwrap());
             assert!(!path.with_extension("tmp").exists());
             let mut restored = FeedlessApp {

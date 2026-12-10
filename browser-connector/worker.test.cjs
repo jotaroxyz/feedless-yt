@@ -120,24 +120,30 @@ test("snapshot preserves cookie scope and flags, excludes partitions and unrelat
     });
 });
 
-test("cookie API failures and malformed expiry return fixed errors without content", async () => {
+test("cookie API outages and malformed snapshots have distinct fixed errors", async () => {
+    const unavailable = fixture(async () => {
+        throw new Error("synthetic private browser diagnostic");
+    });
+    assert.deepEqual(await request(unavailable, 2), {
+        type: "error", id: 2, code: "cookies_unavailable",
+    });
     for (const getAll of [
-        async () => { throw new Error("synthetic private browser diagnostic"); },
         async () => [cookie({ session: false, expirationDate: NaN })],
         async () => [cookie({ session: false })],
+        async () => undefined,
     ]) {
         const f = fixture(getAll);
-        assert.deepEqual(await request(f, 2), { type: "error", id: 2, code: "cookies_unavailable" });
+        assert.deepEqual(await request(f, 2), { type: "error", id: 2, code: "invalid_response" });
     }
 });
 
-test("cookie snapshots enforce count and encoded byte limits", async () => {
+test("cookie snapshots enforce count and encoded byte limits as invalid data", async () => {
     for (const cookies of [
         Array.from({ length: 1025 }, () => cookie()),
         Array.from({ length: 30 }, () => cookie({ value: "ü".repeat(9000) })),
     ]) {
         const f = fixture(async () => cookies);
-        assert.deepEqual(await request(f), { type: "error", id: 1, code: "cookies_unavailable" });
+        assert.deepEqual(await request(f), { type: "error", id: 1, code: "invalid_response" });
     }
 });
 
@@ -165,6 +171,7 @@ test("a replacement after cancellation performs its own fresh read after the pre
         port.onMessage.emit({ type: "cookies", id: 1 });
         // native cancellation stops waiting for 1 and sends 2 on the same port.
         port.onMessage.emit({ type: "cookies", id: 2 });
+        await flush();
         assert.equal(f.calls.length, 1);
         if (rejectFirst) fail(new Error("cancelled synthetic read"));
         else finish([cookie({ value: "cancelled-synthetic" })]);
@@ -180,6 +187,7 @@ test("multiple cancelled replacements keep one latest pending read", async () =>
     const f = fixture(() => new Promise(resolve => finishes.push(resolve)));
     const port = f.ports[0];
     for (const id of [1, 2, 3, 4]) port.onMessage.emit({ type: "cookies", id });
+    await flush();
     assert.equal(f.calls.length, 1);
     finishes[0]([cookie({ value: "cancelled-synthetic" })]);
     await flush();
@@ -210,8 +218,10 @@ test("a late disconnected-profile response cannot leak into a new host connectio
     const old = f.ports[0];
     old.onMessage.emit({ type: "cookies", id: 1 });
     old.onMessage.emit({ type: "cookies", id: 2 });
+    await flush();
     old.onDisconnect.emit();
     f.chrome.alarms.onAlarm.emit({ name: "feedless-reconnect" });
+    await flush();
     const current = f.ports[1];
     const reply = await request(f, 2, current);
     assert.equal(reply.cookies[0].value, "new-synthetic-session");
