@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 use url::Url;
 
@@ -32,6 +32,106 @@ pub(crate) struct LocalState {
     pub(crate) profile: Option<Profile>,
     #[serde(default)]
     pub(crate) videos: Vec<Video>,
+    /// videos opened in this app, most recent first; local only, not the
+    /// account's YouTube watch history (the Data API exposes no such data).
+    #[serde(default)]
+    pub(crate) watch_history: Vec<Video>,
+    #[serde(default)]
+    pub(crate) watch_progress: BTreeMap<String, WatchProgress>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct WatchProgress {
+    pub(crate) video_id: String,
+    pub(crate) position_seconds: u64,
+    #[serde(default)]
+    pub(crate) duration_seconds: Option<u64>,
+}
+
+pub(crate) const WATCH_HISTORY_LIMIT: usize = 20;
+
+pub(crate) fn record_watch_history(history: &mut Vec<Video>, video: Video) {
+    history.retain(|seen| seen.video_id != video.video_id);
+    history.insert(0, video);
+    history.truncate(WATCH_HISTORY_LIMIT);
+}
+
+/// record a playback position; zero does not create an entry. returns whether
+/// history or progress changed and the cache should be persisted.
+pub(crate) fn record_watch_progress(
+    history: &mut Vec<Video>,
+    progress: &mut BTreeMap<String, WatchProgress>,
+    mut video: Video,
+    position_seconds: u64,
+    duration_seconds: u64,
+) -> bool {
+    if position_seconds == 0 || validate_video_id(&video.video_id).is_err() {
+        return false;
+    }
+    let duration = (duration_seconds > 0)
+        .then_some(duration_seconds)
+        .or(video.duration)
+        .or(progress
+            .get(&video.video_id)
+            .and_then(|saved| saved.duration_seconds))
+        .filter(|duration| *duration > 0);
+    if video.duration.is_none() {
+        video.duration = duration;
+    }
+    let changed = progress.get(&video.video_id).is_none_or(|saved| {
+        saved.position_seconds != position_seconds || saved.duration_seconds != duration
+    }) || history.first().map(|first| &first.video_id) != Some(&video.video_id)
+        || history
+            .iter()
+            .find(|seen| seen.video_id == video.video_id)
+            .is_none_or(|seen| seen.duration != video.duration);
+    progress.insert(
+        video.video_id.clone(),
+        WatchProgress {
+            video_id: video.video_id.clone(),
+            position_seconds,
+            duration_seconds: duration,
+        },
+    );
+    record_watch_history(history, video);
+    progress.retain(|video_id, _| history.iter().any(|seen| &seen.video_id == video_id));
+    changed
+}
+
+pub(crate) fn watched_fraction(
+    position_seconds: u64,
+    duration_seconds: Option<u64>,
+) -> Option<f32> {
+    let duration = duration_seconds.filter(|duration| *duration > 0)?;
+    if position_seconds == 0 {
+        return None;
+    }
+    Some((position_seconds as f32 / duration as f32).clamp(0.0, 1.0))
+}
+
+pub(crate) fn watched_fraction_for(
+    progress: &BTreeMap<String, WatchProgress>,
+    video: &Video,
+) -> Option<f32> {
+    let saved = progress.get(&video.video_id)?;
+    watched_fraction(
+        saved.position_seconds,
+        video.duration.or(saved.duration_seconds),
+    )
+}
+
+pub(crate) fn resume_position_seconds(
+    progress: &BTreeMap<String, WatchProgress>,
+    video: &Video,
+) -> u64 {
+    let Some(saved) = progress.get(&video.video_id) else {
+        return 0;
+    };
+    let duration = video.duration.or(saved.duration_seconds);
+    match duration {
+        Some(duration) if duration > 0 && saved.position_seconds >= duration => 0,
+        _ => saved.position_seconds,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -271,10 +371,12 @@ pub(crate) fn sort_videos(items: &mut [Video]) {
 mod tests {
     use super::{
         creator_photo_url, format_duration, format_view_count, initials, parse_iso_duration,
-        relative_age, sort_videos, video_details, video_thumbnail_url, LocalState, Profile,
-        Subscription, Video,
+        record_watch_progress, relative_age, resume_position_seconds, sort_videos, video_details,
+        video_thumbnail_url, watched_fraction, watched_fraction_for, LocalState, Profile,
+        Subscription, Video, WatchProgress, WATCH_HISTORY_LIMIT,
     };
     use chrono::{DateTime, Utc};
+    use std::collections::BTreeMap;
 
     fn synthetic_video(title: &str) -> Video {
         Video {
@@ -467,6 +569,15 @@ mod tests {
             }]),
             profile: Some(Profile::default()),
             videos: vec![synthetic_video("cached")],
+            watch_history: vec![synthetic_video("watched")],
+            watch_progress: BTreeMap::from([(
+                "Abc_-012345".into(),
+                WatchProgress {
+                    video_id: "Abc_-012345".into(),
+                    position_seconds: 30,
+                    duration_seconds: Some(120),
+                },
+            )]),
         };
         let json = serde_json::to_string(&state).expect("state serializes");
         assert!(json.contains("channel-a"));
@@ -475,6 +586,100 @@ mod tests {
         let restored: LocalState = serde_json::from_str(&json).expect("cache restores");
         assert_eq!(restored.subscriptions.unwrap().len(), 1);
         assert_eq!(restored.videos.len(), 1);
+        assert_eq!(restored.watch_history.len(), 1);
+        assert_eq!(restored.watch_progress["Abc_-012345"].position_seconds, 30);
+        // legacy caches without the field restore as an empty history.
+        let legacy: LocalState =
+            serde_json::from_str(r#"{"selected_channels":["channel-a"]}"#).unwrap();
+        assert!(legacy.watch_history.is_empty());
+        assert!(legacy.watch_progress.is_empty());
+    }
+
+    #[test]
+    fn watch_history_records_most_recent_first_without_duplicates() {
+        use super::{record_watch_history, WATCH_HISTORY_LIMIT};
+        let mut history = Vec::new();
+        let mut first = synthetic_video("first");
+        first.video_id = "firstvideo1".into();
+        let mut second = synthetic_video("second");
+        second.video_id = "secondvideo".into();
+        record_watch_history(&mut history, first.clone());
+        record_watch_history(&mut history, second);
+        record_watch_history(&mut history, first);
+        assert_eq!(
+            history
+                .iter()
+                .map(|video| video.video_id.as_str())
+                .collect::<Vec<_>>(),
+            ["firstvideo1", "secondvideo"]
+        );
+        for index in 0..WATCH_HISTORY_LIMIT {
+            let mut video = synthetic_video("bulk");
+            video.video_id = format!("{index:011}");
+            record_watch_history(&mut history, video);
+        }
+        assert_eq!(history.len(), WATCH_HISTORY_LIMIT);
+        assert_eq!(
+            history[0].video_id,
+            format!("{:011}", WATCH_HISTORY_LIMIT - 1)
+        );
+    }
+
+    #[test]
+    fn watch_progress_clamps_fractions_and_resumes_from_the_saved_position() {
+        let mut history = Vec::new();
+        let mut progress: BTreeMap<String, WatchProgress> = BTreeMap::new();
+        let mut video = synthetic_video("half");
+        video.video_id = "halfway1234".into();
+        assert!(!record_watch_progress(
+            &mut history,
+            &mut progress,
+            video.clone(),
+            0,
+            100
+        ));
+        assert!(history.is_empty() && progress.is_empty());
+        assert!(record_watch_progress(
+            &mut history,
+            &mut progress,
+            video.clone(),
+            25,
+            100
+        ));
+        assert!(!record_watch_progress(
+            &mut history,
+            &mut progress,
+            video.clone(),
+            25,
+            100
+        ));
+        assert_eq!(watched_fraction(25, Some(100)), Some(0.25));
+        assert_eq!(watched_fraction(0, Some(100)), None);
+        assert_eq!(watched_fraction(25, None), None);
+        assert_eq!(watched_fraction(25, Some(0)), None);
+        assert_eq!(watched_fraction(250, Some(100)), Some(1.0));
+        assert_eq!(watched_fraction_for(&progress, &video), Some(0.25));
+        video.duration = Some(50);
+        assert_eq!(watched_fraction_for(&progress, &video), Some(0.5));
+        assert_eq!(resume_position_seconds(&progress, &video), 25);
+        assert!(record_watch_progress(
+            &mut history,
+            &mut progress,
+            video.clone(),
+            100,
+            100
+        ));
+        // a finished video restarts instead of resuming at the end.
+        assert_eq!(resume_position_seconds(&progress, &video), 0);
+        assert_eq!(watched_fraction_for(&progress, &video), Some(1.0));
+        for index in 0..WATCH_HISTORY_LIMIT {
+            let mut extra = synthetic_video("bulk");
+            extra.video_id = format!("{index:011}");
+            record_watch_progress(&mut history, &mut progress, extra, 1, 10);
+        }
+        assert_eq!(history.len(), WATCH_HISTORY_LIMIT);
+        assert!(!progress.contains_key("halfway1234"));
+        assert_eq!(progress.len(), WATCH_HISTORY_LIMIT);
     }
 
     #[test]

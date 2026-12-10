@@ -78,6 +78,7 @@ pub(crate) fn resolve(
     id: &str,
     source: &CookieSource,
     remember_connected_cookies: bool,
+    start_seconds: u64,
     cancel: Arc<AtomicBool>,
 ) -> Result<Media> {
     crate::model::validate_video_id(id)?;
@@ -186,7 +187,7 @@ pub(crate) fn resolve(
         }))
         .build()
         .map_err(|_| anyhow!("Cannot initialize secure playback networking"))?;
-    let server = Server::new(client, video, audio, cancel)?;
+    let server = Server::new(client, video, audio, start_seconds, cancel)?;
     Ok(Media {
         page_url: format!("http://{}/{}/", server.state.host, server.state.token),
         subscriber_count: info.channel_follower_count,
@@ -944,6 +945,7 @@ struct State {
     runtime: tokio::runtime::Runtime,
     video: Stream,
     audio: Option<Stream>,
+    start_seconds: u64,
     stop: AtomicBool,
     cancel: Arc<AtomicBool>,
     sockets: Mutex<Vec<Option<TcpStream>>>,
@@ -973,6 +975,7 @@ impl Server {
         client: Client,
         video: Stream,
         audio: Option<Stream>,
+        start_seconds: u64,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self> {
         check_cancel(&cancel)?;
@@ -998,6 +1001,7 @@ impl Server {
             runtime,
             video,
             audio,
+            start_seconds,
             stop: AtomicBool::new(false),
             cancel,
             sockets: Mutex::new((0..WORKERS).map(|_| None).collect()),
@@ -1272,12 +1276,18 @@ fn serve(socket: &mut TcpStream, state: &State) {
             request.head,
         );
     } else if request.path == format!("{base}media.json") {
-        let body = if state.audio.is_some() {
-            b"{\"audio\":true}".as_slice()
-        } else {
-            b"{\"audio\":false}".as_slice()
-        };
-        local_reply(socket, 200, "application/json", body, request.head);
+        let body = format!(
+            "{{\"audio\":{},\"startSeconds\":{}}}",
+            state.audio.is_some(),
+            state.start_seconds
+        );
+        local_reply(
+            socket,
+            200,
+            "application/json",
+            body.as_bytes(),
+            request.head,
+        );
     } else {
         let stream = if request.path == format!("{base}video") {
             Some(&state.video)
@@ -1969,6 +1979,7 @@ mod tests {
             Client::builder().no_proxy().build().unwrap(),
             stream,
             None,
+            42,
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap()
@@ -1996,7 +2007,7 @@ mod tests {
         let base = format!("/{}/", server.state.token);
         let response = request(&server, &format!("{base}media.json"), "GET");
         assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.ends_with("{\"audio\":false}"));
+        assert!(response.ends_with("{\"audio\":false,\"startSeconds\":42}"));
         let response = request(&server, &base, "HEAD");
         assert!(response.starts_with("HTTP/1.1 200"));
         assert!(response.ends_with("\r\n\r\n"));
@@ -2278,6 +2289,7 @@ mod tests {
             Client::builder().no_proxy().build().unwrap(),
             stream,
             None,
+            0,
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

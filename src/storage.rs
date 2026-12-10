@@ -415,6 +415,7 @@ mod tests {
                 photo_url: None,
             }),
             videos: vec![synthetic_video("cached video")],
+            ..Default::default()
         };
         save_json(&path, &state).unwrap();
         let serialized = fs::read_to_string(&path).unwrap();

@@ -214,7 +214,7 @@ test("page forwards fullscreen and F5 to the parent without reloading", async ()
             ipc: { postMessage: message => messages.push(message) },
             addEventListener: (name, handler) => events.set(name, handler)
         },
-        fetch: async () => ({ ok: true, json: async () => ({ audio: false }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ audio: true, startSeconds: 42 }) }),
         AbortSignal,
         setInterval: () => 1,
         clearInterval() {}
@@ -222,7 +222,20 @@ test("page forwards fullscreen and F5 to the parent without reloading", async ()
     vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
     await flush();
     assert.equal(video.src, "video");
-    assert.equal(audio.src, undefined);
+    assert.equal(audio.src, "audio");
+    for (const item of [video, audio]) {
+        item.readyState = 1;
+        item.emit("loadedmetadata");
+        assert.equal(item.currentTime, 42);
+    }
+    video.currentTime = 47;
+    video.duration = 100;
+    video.emit("timeupdate");
+    video.currentTime = 48;
+    video.emit("timeupdate");
+    assert.deepEqual(messages, ["feedless:progress:47:100"]);
+    video.emit("pause");
+    assert.equal(messages.at(-1), "feedless:progress:48:100");
     events.get("button:click")();
     let prevented = 0;
     let stopped = 0;
@@ -234,7 +247,7 @@ test("page forwards fullscreen and F5 to the parent without reloading", async ()
     key("Escape");
     key("F5");
     key("F5", true);
-    assert.deepEqual(messages, [
+    assert.deepEqual(messages.slice(-3), [
         "feedless:fullscreen:true", "feedless:fullscreen:false", "feedless:refresh-feed"
     ]);
     assert.equal(prevented, 3);

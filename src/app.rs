@@ -4,8 +4,9 @@ use crate::{
     auth::{login_flow, revoke_token, session_access, Credentials, OAuthClient, Session},
     images,
     model::{
-        merge_video_metadata, same_selection, validate_video_id, video_thumbnail_url, LocalState,
-        Profile, Subscription, Video, VideoMetadata,
+        merge_video_metadata, record_watch_progress, resume_position_seconds, same_selection,
+        validate_video_id, video_thumbnail_url, LocalState, Profile, Subscription, Video,
+        VideoMetadata, WatchProgress,
     },
     rss,
     storage::{
@@ -21,7 +22,7 @@ use eframe::egui;
 use reqwest::blocking::Client;
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -29,7 +30,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod ui;
@@ -121,6 +122,7 @@ struct PlaybackState {
     media: Option<stream::Media>,
     subscriber_count: Option<u64>,
     fullscreen: bool,
+    last_progress_save: Option<Instant>,
 }
 
 impl PlaybackState {
@@ -161,6 +163,9 @@ pub(crate) struct FeedlessApp {
     images: images::ImageCache,
     header_logo: Option<egui::TextureHandle>,
     playing: Option<Video>,
+    /// full-page Watch history replaces the feed grid while set (and no
+    /// video is playing); the header brand returns to the feed.
+    watch_history_open: bool,
     playback: Option<PlaybackState>,
     player_bounds: Option<egui::Rect>,
     #[cfg(target_os = "windows")]
@@ -169,6 +174,8 @@ pub(crate) struct FeedlessApp {
     subscriptions_imported: bool,
     selected_channels: HashSet<String>,
     videos: Vec<Video>,
+    watch_history: Vec<Video>,
+    watch_progress: BTreeMap<String, WatchProgress>,
     event_rx: Option<Receiver<Event>>,
     profile_rx: Option<Receiver<Event>>,
     screen: Screen,
@@ -227,6 +234,8 @@ impl FeedlessApp {
             self.error = Some(error.to_string());
             return;
         }
+        #[cfg(target_os = "windows")]
+        self.flush_playback_progress();
         let Some(state) = &mut self.playback else {
             return;
         };
@@ -238,7 +247,9 @@ impl FeedlessApp {
         state.cancel = Arc::new(AtomicBool::new(false));
         state.subscriber_count = None;
         state.fullscreen = false;
+        state.last_progress_save = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        let start_seconds = resume_position_seconds(&self.watch_progress, video);
         self.playing = Some(video.clone());
         self.error = None;
         self.notice = None;
@@ -250,11 +261,38 @@ impl FeedlessApp {
         state.result = Some(rx);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = stream::resolve(&id, &cookies, remember_cookies, cancel)
+            let result = stream::resolve(&id, &cookies, remember_cookies, start_seconds, cancel)
                 .map_err(|error| error.to_string());
             let _ = tx.send(result);
             ctx.request_repaint();
         });
+    }
+
+    #[cfg(target_os = "windows")]
+    fn flush_playback_progress(&mut self) {
+        let Some((position, duration)) = self
+            .player
+            .as_ref()
+            .and_then(|player| player.take_progress())
+        else {
+            return;
+        };
+        let Some(video) = self.playing.clone() else {
+            return;
+        };
+        if record_watch_progress(
+            &mut self.watch_history,
+            &mut self.watch_progress,
+            video,
+            position,
+            duration,
+        ) {
+            if let Some(state) = &mut self.playback {
+                state.last_progress_save = Some(Instant::now());
+            }
+            // autosave/error reporting: persist_cache surfaces save errors.
+            self.persist_cache();
+        }
     }
 
     fn poll_playback(&mut self, ctx: &egui::Context) {
@@ -284,7 +322,31 @@ impl FeedlessApp {
         if let Some(player) = &self.player {
             let refresh = player.take_refresh_request();
             let fullscreen = player.take_fullscreen_request();
+            let progress = player.take_progress();
             let error = player.take_error();
+            if let Some((position, duration)) = progress {
+                if let Some(video) = self.playing.clone() {
+                    let due = self
+                        .playback
+                        .as_ref()
+                        .and_then(|state| state.last_progress_save)
+                        .is_none_or(|saved| saved.elapsed() >= Duration::from_secs(30));
+                    if due
+                        && record_watch_progress(
+                            &mut self.watch_history,
+                            &mut self.watch_progress,
+                            video,
+                            position,
+                            duration,
+                        )
+                    {
+                        if let Some(state) = &mut self.playback {
+                            state.last_progress_save = Some(Instant::now());
+                        }
+                        self.persist_cache();
+                    }
+                }
+            }
             if refresh {
                 self.load_feed(ctx);
             }
@@ -295,6 +357,7 @@ impl FeedlessApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
             }
             if let Some(error) = error {
+                self.flush_playback_progress();
                 self.player = None;
                 if let Some(state) = &mut self.playback {
                     state.stop();
@@ -341,6 +404,11 @@ impl FeedlessApp {
         self.subscriptions = state.subscriptions.unwrap_or_default();
         self.profile = state.profile.unwrap_or_default();
         self.videos = state.videos;
+        self.watch_history = state.watch_history;
+        self.watch_progress = state.watch_progress;
+        // drop progress whose video fell out of the capped history.
+        self.watch_progress
+            .retain(|video_id, _| self.watch_history.iter().any(|v| &v.video_id == video_id));
         if self.subscriptions_imported
             || !self.selected_channels.is_empty()
             || !self.videos.is_empty()
@@ -359,6 +427,8 @@ impl FeedlessApp {
                 .then(|| self.subscriptions.clone()),
             profile: Some(self.profile.clone()),
             videos: self.videos.clone(),
+            watch_history: self.watch_history.clone(),
+            watch_progress: self.watch_progress.clone(),
         }
     }
 
@@ -468,6 +538,9 @@ impl FeedlessApp {
         self.subscriptions_imported = false;
         self.selected_channels.clear();
         self.videos.clear();
+        self.watch_history.clear();
+        self.watch_progress.clear();
+        self.watch_history_open = false;
         self.images = images::ImageCache::default();
         self.pending_feed_refresh = false;
     }
@@ -775,6 +848,7 @@ impl FeedlessApp {
         self.images.retain(
             self.videos
                 .iter()
+                .chain(self.watch_history.iter())
                 .filter_map(video_thumbnail_url)
                 .map(Cow::into_owned)
                 .chain(
@@ -789,6 +863,7 @@ impl FeedlessApp {
     fn close_player(&mut self) {
         #[cfg(target_os = "windows")]
         {
+            self.flush_playback_progress();
             self.player = None;
         }
         self.playback = None;
@@ -843,6 +918,7 @@ impl FeedlessApp {
                     media: None,
                     subscriber_count: None,
                     fullscreen: false,
+                    last_progress_save: None,
                 });
             }
             self.start_stream(video, ctx);
@@ -901,6 +977,7 @@ impl eframe::App for FeedlessApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
         {
+            self.flush_playback_progress();
             self.cookie_setup = None;
         }
         if let Some(state) = &mut self.playback {
@@ -2311,6 +2388,7 @@ mod tests {
                 media: None,
                 subscriber_count: None,
                 fullscreen: false,
+                last_progress_save: None,
             }),
             ..Default::default()
         };
@@ -2340,6 +2418,7 @@ mod tests {
                 media: None,
                 subscriber_count: None,
                 fullscreen: false,
+                last_progress_save: None,
             }),
             ..Default::default()
         };

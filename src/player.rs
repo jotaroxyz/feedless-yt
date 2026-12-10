@@ -3,7 +3,7 @@ use anyhow::{bail, Result};
 use egui::Rect;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use url::Url;
 use wry::{
@@ -18,6 +18,7 @@ enum Message {
     Refresh,
     Fullscreen(bool),
     Error,
+    Progress(u64, u64),
 }
 
 pub struct Player {
@@ -25,6 +26,7 @@ pub struct Player {
     refresh_requested: Arc<AtomicBool>,
     fullscreen_requested: Arc<AtomicU8>,
     error: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<(u64, u64)>>>,
     bounds: Rect,
     zoom: f32,
     visible: bool,
@@ -46,6 +48,8 @@ impl Player {
         let refresh = refresh_requested.clone();
         let fullscreen = fullscreen_requested.clone();
         let failed = error.clone();
+        let progress = Arc::new(Mutex::new(None::<(u64, u64)>));
+        let reported = progress.clone();
         let repaint = ctx.clone();
         let view = WebViewBuilder::new()
             .with_url(page_url)
@@ -77,6 +81,11 @@ impl Player {
                         fullscreen.store(if value { 2 } else { 1 }, Ordering::Relaxed);
                     }
                     Message::Error => failed.store(true, Ordering::Relaxed),
+                    Message::Progress(position, duration) => {
+                        if let Ok(mut slot) = reported.lock() {
+                            *slot = Some((position, duration));
+                        }
+                    }
                 }
                 repaint.request_repaint();
             })
@@ -87,6 +96,7 @@ impl Player {
             refresh_requested,
             fullscreen_requested,
             error,
+            progress,
             bounds,
             zoom: ctx.zoom_factor(),
             visible: true,
@@ -109,6 +119,10 @@ impl Player {
         self.error
             .swap(false, Ordering::Relaxed)
             .then(|| PLAYBACK_ERROR.to_owned())
+    }
+
+    pub fn take_progress(&self) -> Option<(u64, u64)> {
+        self.progress.lock().ok().and_then(|mut slot| slot.take())
     }
 
     pub fn set_bounds(&mut self, bounds: Rect, zoom: f32, visible: bool) -> Result<()> {
@@ -170,8 +184,26 @@ fn ipc_message(trusted: &Url, source: &str, body: &str) -> Option<Message> {
         "feedless:fullscreen:true" => Some(Message::Fullscreen(true)),
         "feedless:fullscreen:false" => Some(Message::Fullscreen(false)),
         "feedless:playback-error" => Some(Message::Error),
-        _ => None,
+        _ => progress_message(body),
     }
+}
+
+fn progress_message(body: &str) -> Option<Message> {
+    let fields: Vec<&str> = body
+        .strip_prefix("feedless:progress:")?
+        .split(':')
+        .collect();
+    let [position, duration] = fields.as_slice() else {
+        return None;
+    };
+    let parse = |value: &str| -> Option<u64> {
+        if value.is_empty() || value.len() > 10 || !value.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        value.parse().ok()
+    };
+    Some(Message::Progress(parse(position)?, parse(duration)?))
 }
 
 fn logical_bounds(rect: Rect, zoom: f32) -> wry::Rect {
@@ -235,11 +267,21 @@ mod tests {
             ("feedless:fullscreen:true", Message::Fullscreen(true)),
             ("feedless:fullscreen:false", Message::Fullscreen(false)),
             ("feedless:playback-error", Message::Error),
+            ("feedless:progress:123:456", Message::Progress(123, 456)),
         ] {
             assert_eq!(ipc_message(&trusted, PAGE, body), Some(expected));
             assert_eq!(ipc_message(&trusted, PAGE, &format!("{body}\n")), None);
         }
-        for body in ["", "feedless:fullscreen:1", "{\"error\":\"secret\"}"] {
+        for body in [
+            "",
+            "feedless:fullscreen:1",
+            "{\"error\":\"secret\"}",
+            "feedless:progress:123",
+            "feedless:progress:123:456:789",
+            "feedless:progress:-1:456",
+            "feedless:progress:1.5:456",
+            "feedless:progress:99999999999:456",
+        ] {
             assert_eq!(ipc_message(&trusted, PAGE, body), None);
         }
         assert_eq!(ipc_message(&trusted, PAGE, &"x".repeat(1024)), None);

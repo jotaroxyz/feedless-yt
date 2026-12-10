@@ -3,7 +3,7 @@ use crate::{
     images,
     model::{
         abbreviated_count, creator_photo_url, format_duration, initials, video_details,
-        video_thumbnail_url, Subscription, Video,
+        video_thumbnail_url, watched_fraction_for, Subscription, Video,
     },
     stream::CookieSource,
     theme::Theme,
@@ -342,7 +342,8 @@ impl FeedlessApp {
                     };
                     let width = (version_width + logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
-                    let back_to_feed = self.playing.is_some() && ui.is_enabled();
+                    let back_to_feed =
+                        (self.playing.is_some() || self.watch_history_open) && ui.is_enabled();
                     let (brand, response) = ui.allocate_exact_size(
                         Vec2::new(width, title.size().y.max(logo_size.y)),
                         if back_to_feed {
@@ -407,6 +408,7 @@ impl FeedlessApp {
                     }
                     if back_to_feed && response.clicked() {
                         self.close_player();
+                        self.watch_history_open = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                         self.profile_open = false;
                     }
@@ -530,6 +532,10 @@ impl FeedlessApp {
     fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if let Some(video) = self.playing.clone() {
             self.player_page(ui, ctx, &video);
+            return;
+        }
+        if self.watch_history_open {
+            self.watch_history_page(ui, ctx);
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -687,7 +693,14 @@ impl FeedlessApp {
                                 ui.spacing_mut().item_spacing.y = CARD_GAP;
                                 for other in videos.iter().take(count) {
                                     let photo = creator_photo_url(other, &self.subscriptions);
-                                    if video_card(ui, other, photo, &mut self.images, width) {
+                                    if video_card(
+                                        ui,
+                                        other,
+                                        photo,
+                                        &mut self.images,
+                                        width,
+                                        watched_fraction_for(&self.watch_progress, other),
+                                    ) {
                                         clicked = Some((*other).clone());
                                     }
                                 }
@@ -704,8 +717,24 @@ impl FeedlessApp {
         }
     }
 
+    /// watched videos, most recent first; fresh feed metadata preferred
+    /// over the stored snapshot when the video is still in the feed.
+    fn history_videos(&self) -> Vec<Video> {
+        self.watch_history
+            .iter()
+            .map(|watched| {
+                self.videos
+                    .iter()
+                    .find(|video| video.video_id == watched.video_id)
+                    .unwrap_or(watched)
+                    .clone()
+            })
+            .collect()
+    }
+
     fn feed_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut clicked = None;
+        let mut show_full_history = false;
         let scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let available = ui.available_rect_before_wrap();
@@ -714,24 +743,56 @@ impl FeedlessApp {
             (content.width() - ui.spacing().scroll.allocated_width() - 2.0 * FEED_PADDING).max(0.0);
         let left_padding = content.left() - available.left() + FEED_PADDING;
         let (columns, width) = grid_layout(available_width);
+        let history_videos = self.history_videos();
+        let feed_indices: Vec<usize> = self
+            .videos
+            .iter()
+            .enumerate()
+            .filter(|(_, video)| {
+                !self
+                    .watch_history
+                    .iter()
+                    .any(|watched| watched.video_id == video.video_id)
+            })
+            .map(|(index, _)| index)
+            .collect();
         let rows = if self.selected_channels.is_empty() {
             0
         } else {
-            self.videos.len().div_ceil(columns)
+            feed_indices.len().div_ceil(columns)
         };
         let card_height = VIDEO_CARD_METRICS.height(ctx, width);
-        let headings = ["Watch history", "For you"].map(|title| {
-            ui.painter().layout_no_wrap(
-                title.into(),
-                section_font(22.0),
-                ui.visuals().strong_text_color(),
-            )
-        });
+        let has_history = !history_videos.is_empty();
+        // the shelf row holds cards only (no scrollbar); overflow gets a
+        // Show-all button in the last visible slot instead.
+        let history_row_height = card_height;
+        let history_heading = ui.painter().layout_no_wrap(
+            "Watch history".into(),
+            section_font(22.0),
+            ui.visuals().strong_text_color(),
+        );
+        let feed_heading = ui.painter().layout_no_wrap(
+            "For you".into(),
+            section_font(22.0),
+            ui.visuals().strong_text_color(),
+        );
+        let headings_height: f32 = [
+            has_history.then_some(history_heading.size().y),
+            Some(feed_heading.size().y),
+        ]
+        .into_iter()
+        .flatten()
+        .sum();
+        let history_block = if has_history {
+            history_row_height + CARD_GAP
+        } else {
+            0.0
+        };
         let prefix = FEED_PADDING
-            + headings.iter().map(|heading| heading.size().y).sum::<f32>()
-            + card_height
-            + CARD_GAP * 2.0
-            + FEED_HEADING_GAP;
+            + headings_height
+            + history_block
+            + CARD_GAP
+            + if has_history { FEED_HEADING_GAP } else { 0.0 };
         let pitch = card_height + CARD_GAP;
         let height = prefix + (rows as f32 * pitch - CARD_GAP).max(0.0) + FEED_PADDING;
         // clamp before laying out the visible rows.
@@ -775,10 +836,56 @@ impl FeedlessApp {
                             .id_salt("feed_content")
                             .max_rect(content),
                         |ui| {
-                            ui.label(headings[0].clone());
-                            ui.add_space(card_height + CARD_GAP);
-                            ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
-                            ui.label(headings[1].clone());
+                            if has_history {
+                                ui.label(history_heading.clone());
+                                let history_bottom = FEED_PADDING
+                                    + history_heading.size().y
+                                    + history_row_height
+                                    + CARD_GAP;
+                                if viewport.max.y > FEED_PADDING && viewport.min.y < history_bottom
+                                {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = CARD_GAP;
+                                        let overflow = history_videos.len() > columns;
+                                        let visible = if overflow {
+                                            columns.saturating_sub(1)
+                                        } else {
+                                            history_videos.len()
+                                        };
+                                        for video in &history_videos[..visible] {
+                                            let creator_photo =
+                                                creator_photo_url(video, &self.subscriptions);
+                                            if video_card(
+                                                ui,
+                                                video,
+                                                creator_photo,
+                                                &mut self.images,
+                                                width,
+                                                watched_fraction_for(&self.watch_progress, video),
+                                            ) {
+                                                clicked = Some(video.clone());
+                                            }
+                                        }
+                                        if overflow
+                                            && show_all_history_button(
+                                                ui,
+                                                width,
+                                                VIDEO_CARD_METRICS.image_height(width),
+                                                history_videos.len() - visible,
+                                            )
+                                        {
+                                            show_full_history = true;
+                                        }
+                                    });
+                                } else {
+                                    ui.allocate_space(Vec2::new(
+                                        available_width,
+                                        history_row_height,
+                                    ));
+                                }
+                                ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
+                            }
+                            ui.label(feed_heading.clone());
                             ui.spacing_mut().item_spacing.y = CARD_GAP;
                             if self.selected_channels.is_empty() {
                                 empty_state(
@@ -796,12 +903,14 @@ impl FeedlessApp {
                                 });
                                 return;
                             }
-                            if self.videos.is_empty() {
-                                empty_state(
-                                    ui,
-                                    "No videos found yet.",
-                                    "Press F5 or select another channel.",
-                                );
+                            if feed_indices.is_empty() {
+                                if !has_history {
+                                    empty_state(
+                                        ui,
+                                        "No videos found yet.",
+                                        "Press F5 or select another channel.",
+                                    );
+                                }
                                 return;
                             }
                             let clip_margin = ui.visuals().clip_rect_margin;
@@ -825,10 +934,11 @@ impl FeedlessApp {
                                 .start_row(range.start)
                                 .spacing(Vec2::splat(CARD_GAP))
                                 .show(ui, |ui| {
-                                    let end = (range.end * columns).min(self.videos.len());
-                                    for (index, video) in
-                                        self.videos[range.start * columns..end].iter().enumerate()
+                                    let end = (range.end * columns).min(feed_indices.len());
+                                    for (index, &video_index) in
+                                        feed_indices[range.start * columns..end].iter().enumerate()
                                     {
+                                        let video = &self.videos[video_index];
                                         let creator_photo =
                                             creator_photo_url(video, &self.subscriptions);
                                         if video_card(
@@ -837,6 +947,7 @@ impl FeedlessApp {
                                             creator_photo,
                                             &mut self.images,
                                             width,
+                                            watched_fraction_for(&self.watch_progress, video),
                                         ) {
                                             clicked = Some(video.clone());
                                         }
@@ -862,6 +973,106 @@ impl FeedlessApp {
         #[cfg(test)]
         tests::record_scroll(ctx, &scroll);
         if let Some(video) = clicked {
+            self.open_video(&video, ctx);
+            ctx.request_repaint();
+        }
+        if show_full_history {
+            self.watch_history_open = true;
+            ctx.request_repaint();
+        }
+    }
+
+    fn watch_history_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut clicked = None;
+        let scroll_style = ui.spacing().scroll;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let available = ui.available_rect_before_wrap();
+        let content = content_rect(available, ctx);
+        let available_width =
+            (content.width() - ui.spacing().scroll.allocated_width() - 2.0 * FEED_PADDING).max(0.0);
+        let left_padding = content.left() - available.left() + FEED_PADDING;
+        let (columns, width) = grid_layout(available_width);
+        let history = self.history_videos();
+        let rows = history.len().div_ceil(columns);
+        let card_height = VIDEO_CARD_METRICS.height(ctx, width);
+        let heading = ui.painter().layout_no_wrap(
+            "Watch history".into(),
+            section_font(22.0),
+            ui.visuals().strong_text_color(),
+        );
+        let pitch = card_height + CARD_GAP;
+        let prefix = FEED_PADDING + heading.size().y + FEED_HEADING_GAP;
+        let height = if rows == 0 {
+            prefix + FEED_PADDING
+        } else {
+            prefix + rows as f32 * pitch - CARD_GAP + FEED_PADDING
+        };
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = CARD_GAP;
+        let scroll = with_scroll_hover(
+            ui,
+            egui::Id::new("watch_history_page_scroll"),
+            |ui, style| {
+                egui::ScrollArea::vertical()
+                    .id_salt("watch_history_page")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_style(style.clone());
+                        ui.set_min_height(height);
+                        let content = egui::Rect::from_min_size(
+                            ui.max_rect().min + Vec2::new(left_padding, FEED_PADDING),
+                            Vec2::new(available_width, (height - 2.0 * FEED_PADDING).max(0.0)),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("watch_history_content")
+                                .max_rect(content),
+                            |ui| {
+                                ui.label(heading.clone());
+                                ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
+                                if history.is_empty() {
+                                    ui.add_space(CARD_GAP);
+                                    empty_state(ui, "No videos watched yet.", "");
+                                    return;
+                                }
+                                #[cfg(test)]
+                                tests::record_rows(ui, 0..rows, columns, width, prefix);
+                                egui::Grid::new("watch_history_grid")
+                                    .num_columns(columns)
+                                    .spacing(Vec2::splat(CARD_GAP))
+                                    .show(ui, |ui| {
+                                        for (index, video) in history.iter().enumerate() {
+                                            let creator_photo =
+                                                creator_photo_url(video, &self.subscriptions);
+                                            if video_card(
+                                                ui,
+                                                video,
+                                                creator_photo,
+                                                &mut self.images,
+                                                width,
+                                                watched_fraction_for(&self.watch_progress, video),
+                                            ) {
+                                                clicked = Some(video.clone());
+                                            }
+                                            if (index + 1) % columns == 0 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                    })
+            },
+        );
+        ui.spacing_mut().scroll = scroll_style;
+        ui.spacing_mut().item_spacing.y = spacing;
+        #[cfg(test)]
+        tests::record_scroll(ctx, &scroll);
+        #[cfg(not(test))]
+        let _ = &scroll;
+        if let Some(video) = clicked {
+            self.watch_history_open = false;
             self.open_video(&video, ctx);
             ctx.request_repaint();
         }
@@ -1596,12 +1807,60 @@ fn card_text_job(
     job
 }
 
+fn show_all_history_button(ui: &mut egui::Ui, width: f32, height: f32, remaining: usize) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, height),
+        if ui.is_enabled() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Show all watch history",
+        )
+    });
+    #[cfg(test)]
+    tests::record_show_all_button(rect);
+    if response.hovered() && ui.is_enabled() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
+    if response.hovered() || response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(2.0_f32, ui.visuals().hyperlink_color),
+        );
+    }
+    painter.text(
+        rect.center() + Vec2::new(0.0, -10.0),
+        egui::Align2::CENTER_CENTER,
+        format!("+{remaining}"),
+        egui::FontId::proportional(20.0),
+        ui.visuals().text_color(),
+    );
+    painter.text(
+        rect.center() + Vec2::new(0.0, 14.0),
+        egui::Align2::CENTER_CENTER,
+        "Show all",
+        egui::FontId::proportional(13.0),
+        ui.visuals().weak_text_color(),
+    );
+    response.clicked()
+}
+
 fn video_card(
     ui: &mut egui::Ui,
     video: &Video,
     creator_photo: Option<&str>,
     images: &mut images::ImageCache,
     width: f32,
+    watched_fraction: Option<f32>,
 ) -> bool {
     let metrics = VIDEO_CARD_METRICS;
     let image_height = metrics.image_height(width);
@@ -1657,6 +1916,25 @@ fn video_card(
                         .gamma_multiply(if response.has_focus() { 1.0 } else { amount }),
                 ),
             );
+        }
+        if let Some(fraction) = watched_fraction.filter(|f| *f > 0.0) {
+            let fraction = fraction.clamp(0.0, 1.0);
+            let bar_height = 4.0;
+            let bar_rect = egui::Rect::from_min_size(
+                egui::pos2(image_rect.left(), image_rect.bottom() - bar_height),
+                Vec2::new(image_rect.width() * fraction, bar_height),
+            );
+            // bottom corners match the thumbnail's 8 pt radius; the right
+            // corner is square unless the bar reaches the thumbnail edge.
+            let rounding = egui::Rounding {
+                nw: 0.0,
+                ne: 0.0,
+                sw: 8.0,
+                se: if fraction >= 1.0 { 8.0 } else { 0.0 },
+            };
+            ui.painter().rect_filled(bar_rect, rounding, Color32::RED);
+            #[cfg(test)]
+            tests::record_progress_bar(video, bar_rect, fraction, rounding);
         }
         if let Some(duration) = video.duration {
             let galley = ui.painter().layout_no_wrap(
@@ -1768,7 +2046,7 @@ mod tests {
     };
     use crate::auth::OAuthClient;
     use crate::images;
-    use crate::model::{initials, video_details, Profile, Subscription, Video};
+    use crate::model::{initials, video_details, Profile, Subscription, Video, WatchProgress};
     use crate::rss;
     use crate::storage::{load_preferences, load_state, preferences_path, save_json, Preferences};
     use crate::theme::{configure_ui, Theme};
@@ -1795,6 +2073,8 @@ mod tests {
     #[derive(Default)]
     struct FeedFrame {
         cards: Vec<CardRecord>,
+        progress_bars: Vec<(String, egui::Rect, f32, egui::Rounding)>,
+        show_all_button: Option<egui::Rect>,
         rows: std::ops::Range<usize>,
         columns: usize,
         width: f32,
@@ -1947,6 +2227,29 @@ mod tests {
                     visible: clip.intersects(response.rect),
                     clicked: response.clicked(),
                 });
+            }
+        });
+    }
+
+    pub(super) fn record_show_all_button(rect: egui::Rect) {
+        FEED_FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame.show_all_button = Some(rect);
+            }
+        });
+    }
+
+    pub(super) fn record_progress_bar(
+        video: &Video,
+        rect: egui::Rect,
+        fraction: f32,
+        rounding: egui::Rounding,
+    ) {
+        FEED_FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame
+                    .progress_bars
+                    .push((video.video_id.clone(), rect, fraction, rounding));
             }
         });
     }
@@ -2104,7 +2407,13 @@ mod tests {
         // include discarded sizing passes in the construction budget.
         let visible_rows =
             (size.y / (VIDEO_CARD_METRICS.height(ctx, frame.width) + CARD_GAP)).ceil() as usize;
-        assert!(constructions <= (visible_rows + 2) * frame.columns * 2);
+        assert!(
+            constructions <= (visible_rows + 2) * frame.columns.max(1) * 2,
+            "constructions {constructions} visible_rows {visible_rows} columns {} width {} cards {}",
+            frame.columns,
+            frame.width,
+            frame.cards.len()
+        );
         frame
     }
 
@@ -2550,6 +2859,197 @@ mod tests {
     }
 
     #[test]
+    fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(3);
+        let size = Vec2::new(760.0, 624.0);
+        feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(!has_text(&output, "Watch history"));
+        let feed = header_text(&output, "For you");
+        assert_near(feed.pos.y, HEADER_HEIGHT + FEED_PADDING);
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        assert!(frame.progress_bars.is_empty());
+        // seed progress for the first card and a history entry.
+        let mut video = app.videos[0].clone();
+        video.video_id = "Abc_-012345".into();
+        video.duration = Some(100);
+        app.videos[0] = video.clone();
+        app.watch_history = vec![video.clone()];
+        app.watch_progress.insert(
+            video.video_id.clone(),
+            WatchProgress {
+                video_id: video.video_id.clone(),
+                position_seconds: 25,
+                duration_seconds: Some(100),
+            },
+        );
+        feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Watch history"));
+        assert!(!has_text(&output, "Show all"));
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        let bar = frame
+            .progress_bars
+            .iter()
+            .find(|(id, _, _, _)| id == &video.video_id)
+            .expect("progress bar");
+        assert_near(bar.2, 0.25);
+        // partial bar: soft bottom-left only (interior right end stays square).
+        assert_eq!(
+            bar.3,
+            egui::Rounding {
+                nw: 0.0,
+                ne: 0.0,
+                sw: 8.0,
+                se: 0.0,
+            }
+        );
+        // moved, not duplicated: exactly one card, in the shelf row.
+        assert_eq!(
+            frame
+                .cards
+                .iter()
+                .filter(|c| c.video_id == video.video_id)
+                .count(),
+            1
+        );
+        let card = frame
+            .cards
+            .iter()
+            .find(|c| c.video_id == video.video_id)
+            .unwrap();
+        let history = header_text(&output, "Watch history");
+        let feed = header_text(&output, "For you");
+        assert!(card.rect.top() > history.pos.y + history.galley.size().y);
+        assert!(card.rect.bottom() <= feed.pos.y + 0.1);
+        assert_near(bar.1.left(), card.rect.left());
+        assert_near(bar.1.width(), card.rect.width() * 0.25);
+        // full bar reaches the right edge: both bottom corners are soft.
+        app.watch_progress
+            .get_mut(&video.video_id)
+            .unwrap()
+            .position_seconds = 100;
+        feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let _ = settings_frame(&ctx, &mut app, size, vec![]);
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        let full = frame
+            .progress_bars
+            .iter()
+            .find(|(id, _, _, _)| id == &video.video_id)
+            .expect("full progress bar");
+        assert_near(full.2, 1.0);
+        assert_eq!((full.3.sw, full.3.se), (8.0, 8.0));
+    }
+
+    #[test]
+    fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(3);
+        let size = Vec2::new(760.0, 624.0);
+        app.watch_history = (0..5)
+            .map(|index| {
+                let mut video = synthetic_video(&format!("watched {index}"));
+                video.video_id = format!("hist{index:07}");
+                video
+            })
+            .collect();
+        feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Show all"));
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        let button = frame.show_all_button.expect("show-all button");
+        let shelf_history = frame
+            .cards
+            .iter()
+            .filter(|card| card.video_id.starts_with("hist"))
+            .count();
+        assert_eq!(shelf_history, frame.columns.saturating_sub(1));
+        // thumbnail-height, level with the shelf thumbnails.
+        assert_near(
+            button.height(),
+            VIDEO_CARD_METRICS.image_height(frame.width),
+        );
+        if let Some(card) = frame
+            .cards
+            .iter()
+            .find(|card| card.video_id.starts_with("hist"))
+        {
+            assert_near(button.top(), card.rect.top());
+        }
+        // click the button: the full-page history replaces the feed.
+        let point = button.center();
+        for pressed in [true, false] {
+            let _ = feed_frame(
+                &ctx,
+                &mut app,
+                size,
+                Some(0.0),
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.watch_history_open);
+        FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Watch history"));
+        assert!(!has_text(&output, "For you"));
+        assert!(!has_text(&output, "Show all"));
+        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        assert!(frame.show_all_button.is_none());
+        for index in 0..5 {
+            assert!(
+                frame
+                    .cards
+                    .iter()
+                    .any(|card| card.video_id == format!("hist{index:07}")),
+                "history page missing card {index}"
+            );
+        }
+        // the header brand returns from the history page to the feed.
+        let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let (mesh, _) = header_logo_shape(&output, &app);
+        let point = mesh.calc_bounds().center();
+        for events in [
+            vec![egui::Event::PointerMoved(point)],
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ] {
+            let _ = ctx.run(header_input(760.0, events), |ctx| app.header(ctx));
+        }
+        assert!(!app.watch_history_open);
+    }
+
+    #[test]
     fn feed_sections_reserve_an_empty_card_row_above_for_you() {
         for size in [Vec2::new(760.0, 624.0), Vec2::new(300.0, 760.0)] {
             for (count, selected, loading) in [
@@ -2561,6 +3061,7 @@ mod tests {
                 let ctx = egui::Context::default();
                 apply_theme(&ctx);
                 let mut app = scrolling_app(count);
+                app.watch_history = vec![synthetic_video("history")];
                 if !selected {
                     app.selected_channels.clear();
                 }
@@ -2588,7 +3089,11 @@ mod tests {
                     feed.pos.y - history.pos.y - history.galley.size().y,
                     VIDEO_CARD_METRICS.height(&ctx, width) + CARD_GAP * 2.0,
                 );
-                if let Some(first) = frame.cards.first() {
+                if let Some(first) = frame
+                    .cards
+                    .iter()
+                    .find(|card| card.video_id.starts_with("test-"))
+                {
                     assert_near(
                         first.rect.top() - feed.pos.y - feed.galley.size().y,
                         FEED_HEADING_GAP,
@@ -2598,13 +3103,14 @@ mod tests {
                     let short = Vec2::new(380.0, 312.0);
                     let bottom = feed_frame(&ctx, &mut app, short, Some(f32::MAX), vec![]);
                     assert!(bottom.cards.iter().any(|card| card.visible));
+                } else if selected && !loading {
+                    // the history shelf itself is the content; no empty-feed message.
+                    assert!(!has_text(&output, "No videos found yet."));
                 } else {
                     let message = if !selected {
                         "Choose channels to shape your feed."
-                    } else if loading {
-                        "Loading your selected channels…"
                     } else {
-                        "No videos found yet."
+                        "Loading your selected channels…"
                     };
                     assert!(has_text(&output, message));
                 }
@@ -2958,7 +3464,7 @@ mod tests {
         feed_frame(&ctx, &mut app, size, Some(f32::MAX), vec![]);
         app.videos.clear();
         let output = settings_frame(&ctx, &mut app, size, vec![]);
-        assert!(has_text(&output, "Watch history"));
+        assert!(!has_text(&output, "Watch history"));
         assert!(has_text(&output, "No videos found yet."));
 
         let short = Vec2::new(380.0, 312.0);
@@ -3330,7 +3836,7 @@ mod tests {
                     app.header(ctx);
                     FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        video_card(ui, &video, None, &mut app.images, 260.0);
+                        video_card(ui, &video, None, &mut app.images, 260.0, None);
                     });
                 });
                 let card = FEED_FRAME
@@ -3460,11 +3966,11 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let a = ui
-                    .scope(|ui| video_card(ui, &short, None, &mut images, 260.0))
+                    .scope(|ui| video_card(ui, &short, None, &mut images, 260.0, None))
                     .response
                     .rect;
                 let b = ui
-                    .scope(|ui| video_card(ui, &long, None, &mut images, 260.0))
+                    .scope(|ui| video_card(ui, &long, None, &mut images, 260.0, None))
                     .response
                     .rect;
                 assert_eq!(a.size(), b.size());
@@ -3493,7 +3999,7 @@ mod tests {
                         clip.min.x = ui.next_widget_position().x + 130.0;
                         ui.set_clip_rect(clip);
                     }
-                    activated = video_card(ui, &video, None, &mut images, 260.0);
+                    activated = video_card(ui, &video, None, &mut images, 260.0, None);
                 });
             });
             let card = FEED_FRAME
@@ -3609,7 +4115,7 @@ mod tests {
             video.view_count = Some(1_234);
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    video_card(ui, &video, None, &mut images, 260.0);
+                    video_card(ui, &video, None, &mut images, 260.0, None);
                 });
             });
             let thumbnail = output
@@ -3692,7 +4198,7 @@ mod tests {
             video.duration = None;
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    video_card(ui, &video, None, &mut images, 260.0);
+                    video_card(ui, &video, None, &mut images, 260.0, None);
                 });
             });
             assert!(!output.shapes.iter().any(|shape| matches!(
@@ -3715,7 +4221,7 @@ mod tests {
                     video.published_at = Utc::now() - chrono::Duration::days(2);
                     let output = ctx.run(egui::RawInput::default(), |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            video_card(ui, &video, None, &mut images, width);
+                            video_card(ui, &video, None, &mut images, width, None);
                         });
                     });
                     let title = header_text(&output, &video.title);
@@ -3815,7 +4321,7 @@ mod tests {
             );
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    video_card(ui, &video, None, &mut app.images, 260.0);
+                    video_card(ui, &video, None, &mut app.images, 260.0, None);
                 });
             });
             let fitted = output
@@ -5226,7 +5732,7 @@ mod tests {
                         alert(ui, "Theme notice", false);
                         primary_button(ui, "Theme primary");
                         secondary_button(ui, "Theme secondary");
-                        video_card(ui, &video, None, &mut app.images, 260.0);
+                        video_card(ui, &video, None, &mut app.images, 260.0, None);
                     });
                 },
             );

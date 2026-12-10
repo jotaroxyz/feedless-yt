@@ -201,11 +201,37 @@ if (typeof module !== "undefined" && module.exports) {
         }).then(info => {
             if (!info || typeof info.audio !== "boolean") throw new Error("invalid media");
             transport = pairedTransport(video, info.audio ? audio : null, send);
+            const startSeconds = Number.isFinite(info.startSeconds) && info.startSeconds > 0
+                ? Math.floor(info.startSeconds) : 0;
+            let lastReported = -1;
+            function reportProgress(force = false) {
+                const position = Math.floor(video.currentTime || 0);
+                const duration = Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
+                if (!force && Math.abs(position - lastReported) < 5) return;
+                lastReported = position;
+                send(`feedless:progress:${position}:${duration}`);
+            }
+            video.addEventListener("timeupdate", () => reportProgress());
+            video.addEventListener("pause", () => reportProgress(true));
+            video.addEventListener("seeked", () => reportProgress(true));
+            video.addEventListener("ended", () => reportProgress(true));
+            if (startSeconds > 0) {
+                const seekToStart = item => {
+                    try {
+                        if (Math.abs(item.currentTime - startSeconds) > 0.01) item.currentTime = startSeconds;
+                    } catch (_) { fail(); }
+                };
+                for (const item of info.audio ? [video, audio] : [video]) {
+                    if (item.readyState >= 1) seekToStart(item);
+                    else item.addEventListener("loadedmetadata", () => seekToStart(item), { once: true });
+                }
+            }
             video.src = "video";
             if (info.audio) audio.src = "audio";
             const timer = setInterval(() => transport.tick(), 500);
             window.addEventListener("pagehide", () => {
                 clearInterval(timer);
+                reportProgress(true);
                 video.pause();
                 audio.pause();
             }, { once: true });
