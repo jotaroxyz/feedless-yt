@@ -7,7 +7,7 @@ use crate::{
         merge_video_metadata, same_selection, validate_video_id, video_thumbnail_url, LocalState,
         Profile, Subscription, Video, VideoMetadata,
     },
-    playback, rss,
+    rss,
     storage::{
         clear_saved_feed, delete_credentials, discover_client, load_credentials, load_preferences,
         load_state, preferences_path, save_credentials, save_json, state_path, Preferences,
@@ -116,7 +116,6 @@ impl LogoutOutcome {
 type SubscriptionWorker = fn(OAuthClient, Session, Sender<Event>, egui::Context);
 
 struct PlaybackState {
-    connection: playback::Client,
     cancel: Arc<AtomicBool>,
     result: Option<Receiver<Result<stream::Media, String>>>,
     media: Option<stream::Media>,
@@ -163,7 +162,6 @@ pub(crate) struct FeedlessApp {
     header_logo: Option<egui::TextureHandle>,
     playing: Option<Video>,
     playback: Option<PlaybackState>,
-    playback_host: Option<playback::Host>,
     player_bounds: Option<egui::Rect>,
     #[cfg(target_os = "windows")]
     player: Option<player::Player>,
@@ -224,58 +222,6 @@ impl FeedlessApp {
         app
     }
 
-    #[cfg(target_os = "windows")]
-    pub(crate) fn for_player(
-        cc: &eframe::CreationContext<'_>,
-        connection: playback::Client,
-    ) -> Self {
-        configure_ui(&cc.egui_ctx);
-        Self::player_app(&cc.egui_ctx, connection)
-    }
-
-    fn player_app(ctx: &egui::Context, connection: playback::Client) -> Self {
-        let snapshot = connection.snapshot.clone();
-        let mut app = Self {
-            screen: Screen::Feed,
-            playback: Some(PlaybackState {
-                connection,
-                cancel: Arc::new(AtomicBool::new(false)),
-                result: None,
-                media: None,
-                subscriber_count: None,
-                fullscreen: false,
-            }),
-            ..Default::default()
-        };
-        app.replace_playback(snapshot, ctx);
-        app.player_action(playback::Action::Ready);
-        app
-    }
-
-    fn replace_playback(&mut self, snapshot: playback::Snapshot, ctx: &egui::Context) {
-        self.profile = snapshot.profile;
-        self.subscriptions = snapshot.subscriptions;
-        self.videos = snapshot.videos;
-        self.preferences = Preferences {
-            theme: snapshot.theme,
-            cookies: snapshot.cookies,
-            remember_connected_cookies: snapshot.remember_connected_cookies,
-        };
-        apply_theme(ctx, self.preferences.theme);
-        self.retain_images();
-        self.start_stream(&snapshot.video, ctx);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    }
-
-    fn player_action(&mut self, action: playback::Action) {
-        if let Some(state) = &self.playback {
-            if state.connection.actions.send(action).is_err() {
-                self.error =
-                    Some("Could not contact the feed window. Close and reopen the player.".into());
-            }
-        }
-    }
-
     fn start_stream(&mut self, video: &Video, ctx: &egui::Context) {
         if let Err(error) = validate_video_id(&video.video_id) {
             self.error = Some(error.to_string());
@@ -312,21 +258,6 @@ impl FeedlessApp {
     }
 
     fn poll_playback(&mut self, ctx: &egui::Context) {
-        let commands: Vec<_> = self.playback.as_ref().map_or_else(Vec::new, |state| {
-            state.connection.commands.try_iter().take(4).collect()
-        });
-        for command in commands {
-            match command {
-                playback::Command::Open(snapshot) => self.replace_playback(snapshot, ctx),
-                playback::Command::Close => {
-                    if let Some(state) = &self.playback {
-                        state.cancel.store(true, Ordering::Release);
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-            }
-        }
         if let Some(state) = &mut self.playback {
             let result = state.result.as_ref().and_then(|rx| match rx.try_recv() {
                 Ok(result) => Some(result),
@@ -355,7 +286,7 @@ impl FeedlessApp {
             let fullscreen = player.take_fullscreen_request();
             let error = player.take_error();
             if refresh {
-                self.player_action(playback::Action::Refresh);
+                self.load_feed(ctx);
             }
             if let Some(fullscreen) = fullscreen {
                 if let Some(state) = &mut self.playback {
@@ -372,29 +303,6 @@ impl FeedlessApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 self.error = Some(error);
             }
-        }
-        let actions = self
-            .playback_host
-            .as_mut()
-            .map_or_else(Vec::new, playback::Host::poll);
-        for action in actions {
-            match action {
-                playback::Action::Ready => {}
-                playback::Action::Refresh => self.load_feed(ctx),
-                playback::Action::Settings => {
-                    self.open_settings(ctx);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                playback::Action::Logout => self.logout(),
-                playback::Action::Error(error) => self.error = Some(error),
-            }
-        }
-        if self
-            .playback_host
-            .as_mut()
-            .is_some_and(|host| !host.is_running())
-        {
-            self.playback_host = None;
         }
     }
 
@@ -455,9 +363,6 @@ impl FeedlessApp {
     }
 
     fn persist_cache(&mut self) {
-        if self.playback.is_some() {
-            return;
-        }
         if let Some(path) = &self.state_path {
             if let Err(error) = save_json(path, &self.local_state()) {
                 self.error = Some(format!("Could not save app data: {error}"));
@@ -487,9 +392,6 @@ impl FeedlessApp {
     }
 
     fn save_preferences(&mut self) {
-        if self.playback.is_some() {
-            return;
-        }
         self.preference_error = preferences_path(&self.state_path)
             .ok_or_else(|| anyhow!("app data directory is unavailable"))
             .and_then(|path| save_json(&path, &self.preferences))
@@ -846,10 +748,6 @@ impl FeedlessApp {
     }
 
     fn logout(&mut self) {
-        if self.playback.is_some() {
-            self.player_action(playback::Action::Logout);
-            return;
-        }
         if self.busy() {
             return;
         }
@@ -893,21 +791,20 @@ impl FeedlessApp {
         {
             self.player = None;
         }
-        self.playback_host = None;
         self.playback = None;
         self.playing = None;
         self.player_bounds = None;
     }
 
     fn open_settings(&mut self, ctx: &egui::Context) {
-        if self.playback.is_some() {
-            self.player_action(playback::Action::Settings);
-            return;
-        }
         if self.settings_open || self.active_job == Some(ActiveJob::Logout) {
             return;
         }
+        let was_fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
         self.close_player();
+        if was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
         self.profile_open = false;
         self.settings_open = true;
         if self.client.is_none()
@@ -937,43 +834,29 @@ impl FeedlessApp {
             self.error = Some(error.to_string());
             return;
         }
-        if self.playback.is_some() {
-            self.start_stream(video, ctx);
-            return;
-        }
         #[cfg(target_os = "windows")]
         {
-            let snapshot = playback::Snapshot {
-                video: video.clone(),
-                videos: self.videos.clone(),
-                subscriptions: self.subscriptions.clone(),
-                profile: self.profile.clone(),
-                theme: self.preferences.theme,
-                cookies: self.preferences.cookies.clone(),
-                remember_connected_cookies: self.preferences.remember_connected_cookies,
-            };
-            if self
-                .playback_host
-                .as_mut()
-                .is_some_and(|host| !host.is_running())
-            {
-                self.playback_host = None;
+            if self.playback.is_none() {
+                self.playback = Some(PlaybackState {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    result: None,
+                    media: None,
+                    subscriber_count: None,
+                    fullscreen: false,
+                });
             }
-            let result = if let Some(host) = &mut self.playback_host {
-                host.open(snapshot)
-            } else {
-                playback::Host::spawn(snapshot, ctx).map(|host| self.playback_host = Some(host))
-            };
-            if let Err(error) = result {
-                self.error = Some(format!("Could not open player: {error}"));
-            }
+            self.start_stream(video, ctx);
         }
         #[cfg(not(target_os = "windows"))]
-        if let Err(error) = webbrowser::open(&format!(
-            "https://www.youtube.com/watch?v={}",
-            video.video_id
-        )) {
-            self.error = Some(format!("Could not open video: {error}"));
+        {
+            if self.playback.is_some() {
+                self.start_stream(video, ctx);
+            } else if let Err(error) = webbrowser::open(&format!(
+                "https://www.youtube.com/watch?v={}",
+                video.video_id
+            )) {
+                self.error = Some(format!("Could not open video: {error}"));
+            }
         }
     }
 
@@ -1020,9 +903,6 @@ impl eframe::App for FeedlessApp {
         {
             self.cookie_setup = None;
         }
-        if let Some(host) = &mut self.playback_host {
-            host.shutdown();
-        }
         if let Some(state) = &mut self.playback {
             state.cancel.store(true, Ordering::Release);
             if let Some(result) = state.result.take() {
@@ -1041,11 +921,7 @@ impl eframe::App for FeedlessApp {
         self.settings_animation(ctx);
         let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
         if refresh && feed_shortcuts_enabled(self.screen, self.settings_visible()) {
-            if self.playback.is_some() {
-                self.player_action(playback::Action::Refresh);
-            } else {
-                self.load_feed(ctx);
-            }
+            self.load_feed(ctx);
         }
         self.player_bounds = None;
         let fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
@@ -1064,7 +940,7 @@ impl eframe::App for FeedlessApp {
         }
         #[cfg(target_os = "windows")]
         self.sync_player(ctx, _frame);
-        if self.busy() || self.playback.is_some() || self.playback_host.is_some() {
+        if self.busy() || self.playback.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
@@ -1268,7 +1144,7 @@ fn spawn_logout(refresh_token: Option<String>, state_path: PathBuf, tx: Sender<E
 mod tests {
     use super::{
         feed_shortcuts_enabled, run_logout, run_metadata_operation, spawn_feed, ActiveJob, Event,
-        FeedOwnerHandle, FeedlessApp, LogoutOutcome, Screen,
+        FeedOwnerHandle, FeedlessApp, LogoutOutcome, PlaybackState, Screen,
     };
     use crate::auth::{Credentials, OAuthClient, Session};
     use crate::model::{
@@ -2422,60 +2298,51 @@ mod tests {
     }
 
     #[test]
-    fn player_mode_uses_only_its_snapshot_and_routes_account_actions_to_the_feed() {
+    fn in_main_playback_persists_and_settings_closes_it_locally() {
         let ctx = egui::Context::default();
-        let mut video = synthetic_video("snapshot title");
-        // invalid fixture prevents extraction while exercising the snapshot-only constructor.
-        video.video_id = "invalid".into();
-        let snapshot = crate::playback::Snapshot {
-            video,
-            videos: vec![synthetic_video("snapshot feed")],
-            subscriptions: Vec::new(),
-            profile: Profile {
-                name: "snapshot profile".into(),
-                photo_url: None,
-            },
-            theme: Theme::LightBlue,
-            cookies: crate::stream::CookieSource::None,
-            remember_connected_cookies: false,
+        let path = synthetic_path("in-main-playback");
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            state_path: Some(path.clone()),
+            playing: Some(synthetic_video("playing")),
+            playback: Some(PlaybackState {
+                cancel: Arc::new(AtomicBool::new(false)),
+                result: None,
+                media: None,
+                subscriber_count: None,
+                fullscreen: false,
+            }),
+            ..Default::default()
         };
-        let (connection, actions, _commands) = crate::playback::test_client(snapshot);
-        let mut app = FeedlessApp::player_app(&ctx, connection);
-        assert_eq!(actions.try_recv().unwrap(), crate::playback::Action::Ready);
-        assert!(app.client.is_none() && app.session.is_none() && app.state_path.is_none());
-        assert!(app.event_rx.is_none() && app.profile_rx.is_none() && !app.busy());
-        assert_eq!(app.profile.name, "snapshot profile");
-        assert_eq!(app.videos[0].title, "snapshot feed");
         app.persist_cache();
-        app.set_theme(&ctx, Theme::DarkViolet);
+        assert!(path.exists());
+        app.save_preferences();
         assert!(app.preference_error.is_none());
+        assert!(preferences_path(&app.state_path).unwrap().exists());
         app.open_settings(&ctx);
-        app.logout();
-        assert_eq!(
-            actions.try_recv().unwrap(),
-            crate::playback::Action::Settings
-        );
-        assert_eq!(actions.try_recv().unwrap(), crate::playback::Action::Logout);
-        assert!(!app.settings_open && !app.busy());
-        assert!(app.playback_host.is_none());
+        assert!(app.settings_open);
+        assert!(app.playback.is_none() && app.playing.is_none());
+        assert!(app.client.is_none());
+        let preferences = preferences_path(&app.state_path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(preferences).unwrap();
     }
 
     #[test]
     fn replaced_stream_results_cannot_override_the_current_request() {
         let ctx = egui::Context::default();
-        let mut video = synthetic_video("snapshot");
-        video.video_id = "invalid".into();
-        let snapshot = crate::playback::Snapshot {
-            video,
-            videos: Vec::new(),
-            subscriptions: Vec::new(),
-            profile: Profile::default(),
-            theme: Theme::default(),
-            cookies: crate::stream::CookieSource::None,
-            remember_connected_cookies: false,
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            playing: Some(synthetic_video("playing")),
+            playback: Some(PlaybackState {
+                cancel: Arc::new(AtomicBool::new(false)),
+                result: None,
+                media: None,
+                subscriber_count: None,
+                fullscreen: false,
+            }),
+            ..Default::default()
         };
-        let (connection, _actions, _commands) = crate::playback::test_client(snapshot);
-        let mut app = FeedlessApp::player_app(&ctx, connection);
         let (old_tx, old_rx) = mpsc::channel();
         let (new_tx, new_rx) = mpsc::channel();
         let state = app.playback.as_mut().unwrap();

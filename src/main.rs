@@ -11,7 +11,6 @@ mod cookie_bridge;
 mod cookie_cache;
 mod images;
 mod model;
-mod playback;
 #[cfg(target_os = "windows")]
 mod player;
 mod private;
@@ -30,15 +29,6 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    #[cfg(target_os = "windows")]
-    let playback = if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--player")
-    {
-        Some(playback::read_startup().map_err(|error| eframe::Error::AppCreation(error.into()))?)
-    } else {
-        None
-    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
@@ -53,12 +43,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Feedless",
         options,
-        Box::new(move |cc| {
-            #[cfg(target_os = "windows")]
-            if let Some(playback) = playback {
-                return Ok(Box::new(FeedlessApp::for_player(cc, playback)));
-            }
-            Ok(Box::new(FeedlessApp::new(cc)))
-        }),
+        Box::new(move |cc| Ok(Box::new(FeedlessApp::new(cc)))),
     )
 }

@@ -342,17 +342,37 @@ impl FeedlessApp {
                     };
                     let width = (version_width + logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
+                    let back_to_feed = self.playing.is_some() && ui.is_enabled();
                     let (brand, response) = ui.allocate_exact_size(
                         Vec2::new(width, title.size().y.max(logo_size.y)),
-                        egui::Sense::hover(),
+                        if back_to_feed {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
                     );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Label,
-                            true,
-                            concat!("Feedless, version ", env!("CARGO_PKG_VERSION")),
-                        )
-                    });
+                    let response = if back_to_feed {
+                        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    } else {
+                        response
+                    };
+                    if back_to_feed {
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                "back to feed",
+                            )
+                        });
+                    } else {
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Label,
+                                true,
+                                concat!("Feedless, version ", env!("CARGO_PKG_VERSION")),
+                            )
+                        });
+                    }
                     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(brand));
                     let logo_rect = egui::Rect::from_min_size(
                         egui::pos2(brand.left(), brand.center().y - logo_size.y / 2.0),
@@ -378,6 +398,18 @@ impl FeedlessApp {
                         version,
                         ui.visuals().weak_text_color(),
                     );
+                    if back_to_feed && response.has_focus() {
+                        painter.rect_stroke(
+                            brand.expand(2.0),
+                            4.0,
+                            Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
+                        );
+                    }
+                    if back_to_feed && response.clicked() {
+                        self.close_player();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                        self.profile_open = false;
+                    }
                     if self.screen != Screen::Feed {
                         self.profile_open = false;
                         return;
@@ -1541,8 +1573,8 @@ fn recommendation_counts(
 ) -> (usize, usize) {
     let slots = ((height + CARD_GAP).max(0.0) / (card_height + CARD_GAP)).floor() as usize;
     let same = (slots / 2).clamp(2, 5).min(same);
-    // short windows scroll to keep both sections reachable.
-    let other = slots.saturating_sub(same).max(1).min(other);
+    // short windows scroll to keep both sections reachable; guarantee at least five other-channel cards when available.
+    let other = slots.saturating_sub(same).max(other.min(5)).min(other);
     (same, other)
 }
 
@@ -3123,21 +3155,29 @@ mod tests {
             .into_iter()
             .map(|height| super::recommendation_counts(height, 180.0, 20, 20))
             .collect();
+        assert_eq!(counts[0], (2, 5));
         assert_eq!(counts[0].0, 2);
         assert_eq!(counts.last().unwrap().0, 5);
         assert!(counts.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         assert!(counts
             .iter()
-            .all(|&(same, other)| (2..=5).contains(&same) && other > 0));
+            .all(|&(same, other)| (2..=5).contains(&same) && other >= 5));
         assert_eq!(super::recommendation_counts(400.0, 180.0, 0, 2), (0, 2));
+        assert_eq!(super::recommendation_counts(400.0, 180.0, 20, 3), (2, 3));
+        assert_eq!(super::recommendation_counts(400.0, 180.0, 20, 7), (2, 5));
+        let twenty_cards = 20.0 * (180.0 + CARD_GAP) - CARD_GAP;
+        assert_eq!(
+            super::recommendation_counts(twenty_cards, 180.0, 20, 20),
+            (5, 15)
+        );
         let four_cards = 4.0 * (180.0 + CARD_GAP) - CARD_GAP;
         assert_eq!(
             super::recommendation_counts(four_cards, 180.0, 20, 20),
-            (2, 2)
+            (2, 5)
         );
         assert_eq!(
             super::recommendation_counts(four_cards - 0.1, 180.0, 20, 20),
-            (2, 1)
+            (2, 5)
         );
     }
 
@@ -3232,7 +3272,7 @@ mod tests {
                 .filter(|card| card.video_id.parse::<usize>().unwrap() >= 20)
                 .collect();
             assert!((2..=5).contains(&same.len()));
-            assert!(!other.is_empty());
+            assert!(other.len() >= 5);
             assert!(frame
                 .cards
                 .iter()
@@ -4008,6 +4048,45 @@ mod tests {
     }
 
     #[test]
+    fn header_brand_returns_to_feed_while_playing() {
+        let ctx = egui::Context::default();
+        configure_ui(&ctx);
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            playing: Some(synthetic_video("playing")),
+            ..Default::default()
+        };
+        let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        let (mesh, _) = header_logo_shape(&output, &app);
+        let point = mesh.calc_bounds().center();
+        for events in [
+            vec![egui::Event::PointerMoved(point)],
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ] {
+            let _ = ctx.run(header_input(760.0, events), |ctx| app.header(ctx));
+        }
+        assert!(app.playing.is_none());
+        assert!(app.playback.is_none());
+    }
+
+    #[test]
     fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
         for screen in [Screen::Login, Screen::Feed] {
             for (settings_open, with_photo) in [false, true]
@@ -4469,6 +4548,10 @@ mod tests {
                 .to_vec()
         };
         let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
+        // first tab reaches the clickable brand while playing; second reaches the avatar.
+        let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
+            app.header(ctx)
+        });
         let focused = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
             app.header(ctx)
         });
