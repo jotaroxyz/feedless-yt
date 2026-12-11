@@ -16,7 +16,8 @@ use std::{
 pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) cookies: CookieSource,
-    pub(crate) remember_connected_cookies: bool,
+    // first-run browser connection setup finished; the popup gates on this.
+    pub(crate) cookie_setup_completed: bool,
     // playback volume 0..=100; none until the user sets one in the player.
     pub(crate) volume: Option<u8>,
 }

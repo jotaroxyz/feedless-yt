@@ -232,6 +232,25 @@ pub(crate) fn load(cancel: &AtomicBool) -> Option<Vec<u8>> {
     cookies
 }
 
+/// Whether a remembered session exists and still validates (unexpired,
+/// signed-in). Loads and validates rather than merely checking the file,
+/// so a stale or corrupt cache never reads as connected.
+pub(crate) fn has_valid(cancel: &AtomicBool) -> bool {
+    load(cancel).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn forget() -> Result<()> {
+    match path().and_then(|path| match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }) {
+        Ok(()) => Ok(()),
+        Err(_) => bail!("Cannot forget the protected browser session"),
+    }
+}
+
 pub(crate) fn store(cookies: &[u8], cancel: &AtomicBool) -> Result<()> {
     let now = now();
     if cancel.load(Ordering::Acquire) || !validate_cookies(cookies, now) {
@@ -276,21 +295,6 @@ pub(crate) fn store(cookies: &[u8], cancel: &AtomicBool) -> Result<()> {
         bail!("Cannot save the protected browser session");
     }
     Ok(())
-}
-
-pub(crate) fn exists() -> bool {
-    path().is_ok_and(|path| path.is_file())
-}
-
-pub(crate) fn forget() -> Result<()> {
-    match path().and_then(|path| match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }) {
-        Ok(()) => Ok(()),
-        Err(_) => bail!("Cannot forget the protected browser session"),
-    }
 }
 
 #[cfg(test)]

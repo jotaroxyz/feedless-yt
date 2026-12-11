@@ -31,10 +31,50 @@ const COOKIE_COUNT_LIMIT: usize = 1024;
 const POLL: Duration = Duration::from_millis(50);
 const COOKIE_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
-const SETUP_STATUS: &str =
-    "Load the connector from the opened folder in edge://extensions, then retry playback.";
+const SETUP_STATUS: &str = "Connector registered. Load the unpacked extension from the opened folder in your browser's extensions page, sign in to YouTube there if needed, then check the connection.";
 
 pub(crate) type BridgeResult<T> = std::result::Result<T, Failure>;
+
+/// Process image name for the default HTTPS browser's cookie source, or
+/// `None` for unsupported browsers. Used to detect an already-running
+/// browser without ever launching one.
+#[cfg(any(windows, test))]
+pub(crate) fn browser_image_name(source: &crate::stream::CookieSource) -> Option<&'static str> {
+    match source {
+        crate::stream::CookieSource::Chrome => Some("chrome.exe"),
+        crate::stream::CookieSource::Edge => Some("msedge.exe"),
+        crate::stream::CookieSource::Brave => Some("brave.exe"),
+        crate::stream::CookieSource::Firefox => Some("firefox.exe"),
+        _ => None,
+    }
+}
+
+/// Whether `tasklist` output contains a process with this image name.
+#[cfg(any(windows, test))]
+fn tasklist_has_image(output: &str, image: &str) -> bool {
+    output
+        .lines()
+        .filter_map(|line| line.split(',').next())
+        .any(|name| name.trim_matches('"').eq_ignore_ascii_case(image))
+}
+
+/// Detect whether the user's default browser is already running. Never
+/// launches anything; any failure reads as "not running".
+#[cfg(windows)]
+pub(crate) fn default_browser_running(cancel: &AtomicBool) -> bool {
+    let Ok(source) = crate::stream::default_browser_source(cancel) else {
+        return false;
+    };
+    let Some(image) = browser_image_name(&source) else {
+        return false;
+    };
+    let Ok(mut command) = crate::stream::system_command("tasklist.exe") else {
+        return false;
+    };
+    command.args(["/FO", "CSV", "/NH", "/FI", &format!("IMAGENAME eq {image}")]);
+    crate::stream::run_system_command_captured(&mut command, cancel)
+        .is_ok_and(|output| tasklist_has_image(&output, image))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -58,11 +98,11 @@ impl Failure {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Cancelled => "Playback cancelled",
-            Self::Disconnected => "Connected browser unavailable. For public videos without a browser, choose \"No cookies (public videos)\" in Settings. Otherwise open its profile or use Connect browser to install the connector.",
-            Self::Timeout => "The browser connector timed out; open its browser profile and retry playback",
-            Self::InvalidResponse => "The browser connector returned invalid cookies; reload the connector in the browser and retry playback",
-            Self::CookiesUnavailable => "Cannot read YouTube cookies from the connected browser; check the connector's cookies permission and retry playback",
-            Self::SignInRequired => "Sign in to YouTube in the browser profile with the Feedless connector, then retry playback",
+            Self::Disconnected => "Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.",
+            Self::Timeout => "The browser connector timed out. Open its browser profile and check the connection again.",
+            Self::InvalidResponse => "The browser connector returned invalid cookies. Reload the connector in the browser, then check the connection again.",
+            Self::CookiesUnavailable => "Cannot read YouTube cookies from the connected browser. Check the connector's cookies permission, then check the connection again.",
+            Self::SignInRequired => "You're not signed in to YouTube in that browser profile. Sign in there, then check the connection again.",
         }
     }
 }
@@ -697,7 +737,6 @@ pub(crate) fn startup() -> Option<Result<()>> {
 #[cfg(windows)]
 struct Installation {
     manifest: PathBuf,
-    readme: PathBuf,
 }
 
 #[cfg(windows)]
@@ -762,7 +801,6 @@ fn install(cancel: &AtomicBool) -> Result<Installation> {
     }
     Ok(Installation {
         manifest: extension.join("manifest.json"),
-        readme: directory.join("README.md"),
     })
 }
 
@@ -780,7 +818,7 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<String> {
             bail!("Browser connector setup cancelled");
         }
         command.creation_flags(0x0800_0000).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().map_err(|_| anyhow!("Browser connector installed; open its README.md and extension folder in the app data browser-connector directory"))?;
+            .spawn().map_err(|_| anyhow!("Browser connector installed; open the extension folder in the app data browser-connector directory"))?;
         Ok(())
     };
     let root =
@@ -788,12 +826,6 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<String> {
     launch(
         Command::new(PathBuf::from(root).join("explorer.exe"))
             .arg(format!("/select,{}", installation.manifest.display())),
-    )?;
-    let mut readme = crate::stream::system_command("rundll32.exe")?;
-    launch(
-        readme
-            .arg("url.dll,FileProtocolHandler")
-            .arg(&installation.readme),
     )?;
     let mut extensions = crate::stream::system_command("rundll32.exe")?;
     let _ = launch(extensions.args([
@@ -923,6 +955,46 @@ mod tests {
             self.disconnect();
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn browser_image_names_map_named_sources_only() {
+        use crate::stream::CookieSource;
+        assert_eq!(
+            browser_image_name(&CookieSource::Chrome),
+            Some("chrome.exe")
+        );
+        assert_eq!(browser_image_name(&CookieSource::Edge), Some("msedge.exe"));
+        assert_eq!(browser_image_name(&CookieSource::Brave), Some("brave.exe"));
+        assert_eq!(
+            browser_image_name(&CookieSource::Firefox),
+            Some("firefox.exe")
+        );
+        for source in [
+            CookieSource::DefaultBrowser,
+            CookieSource::ConnectedBrowser,
+            CookieSource::File(std::path::PathBuf::new()),
+            CookieSource::None,
+        ] {
+            assert_eq!(browser_image_name(&source), None);
+        }
+    }
+
+    #[test]
+    fn tasklist_csv_output_detects_the_image_name() {
+        let output = "\"chrome.exe\",\"1234\",\"Console\",\"1\",\"1,234 K\"\r\n\"chrome.exe\",\"5678\",\"Console\",\"1\",\"9,876 K\"\r\n";
+        assert!(tasklist_has_image(output, "chrome.exe"));
+        assert!(tasklist_has_image(output, "CHROME.EXE"));
+        assert!(!tasklist_has_image(output, "msedge.exe"));
+        assert!(!tasklist_has_image(
+            "INFO: No tasks are running which match the specified criteria.\r\n",
+            "chrome.exe"
+        ));
+        assert!(!tasklist_has_image(
+            "\"mychrome.exe\",\"1\",\"Console\",\"1\",\"1 K\"\r\n",
+            "chrome.exe"
+        ));
+        assert!(!tasklist_has_image("", "chrome.exe"));
     }
 
     #[test]

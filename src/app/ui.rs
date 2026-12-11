@@ -1,11 +1,14 @@
+#[cfg(windows)]
+use super::CookieStatus;
 use super::{FeedlessApp, Screen, HEADER_HEIGHT};
+#[cfg(not(windows))]
+use crate::stream::CookieSource;
 use crate::{
     images,
     model::{
         abbreviated_count, creator_photo_url, format_duration, initials, video_details,
         video_thumbnail_url, watched_fraction_for, Subscription, Video,
     },
-    stream::CookieSource,
     theme::Theme,
 };
 use chrono::Utc;
@@ -1233,6 +1236,144 @@ impl FeedlessApp {
         }
     }
 
+    /// first-run modal: no close affordance, Continue only once a live probe
+    /// returned signed-in cookies or a valid saved session exists.
+    #[cfg(windows)]
+    pub(super) fn cookie_setup_popup(&mut self, ctx: &egui::Context) {
+        if !self.cookie_popup_open() {
+            return;
+        }
+        if self.cookie_status == CookieStatus::Unknown {
+            self.start_cookie_check(ctx);
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("cookie_setup_backdrop"))
+            .fade_in(false)
+            .order(egui::Order::Middle)
+            .constrain_to(screen)
+            .sense(egui::Sense {
+                focusable: false,
+                ..egui::Sense::click()
+            })
+            .fixed_pos(screen.min)
+            .movable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(184));
+            });
+        let width = (screen.width() - 48.0).clamp(1.0, 560.0);
+        let frame = settings_window_frame(&ctx.style());
+        egui::Window::new("Connect your browser")
+            .id(egui::Id::new("cookie_setup_popup"))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .constrain(false)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                if let Some(error) = &self.error {
+                    alert(ui, error, true);
+                }
+                if let Some(error) = &self.preference_error {
+                    alert(ui, error, true);
+                }
+                if let Some(notice) = &self.notice {
+                    alert(ui, notice, false);
+                }
+                ui.label(section_title("Connect your browser", 22.0));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        "Feedless plays videos with the YouTube session signed in to your browser. Connect that browser once; Feedless only reads its YouTube cookies when you play a video and never asks for your password.",
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                for step in [
+                    "1. Click Connect browser below. Feedless registers its connector and opens the extension folder and your browser's extensions page.",
+                    "2. In that browser, enable Developer mode, click Load unpacked, and select the opened extension folder.",
+                    "3. Sign in to YouTube in that browser profile, if you aren't signed in already.",
+                    "4. Click Check connection. When it reports Connected, you can continue.",
+                ] {
+                    ui.add(egui::Label::new(step).wrap());
+                    ui.add_space(4.0);
+                }
+                ui.add_space(4.0);
+                cookie_status_indicator(ui, self.cookie_status, self.cookie_check_error.as_deref());
+                ui.add_space(12.0);
+                let mut complete = false;
+                let mut close = false;
+                ui.horizontal(|ui| {
+                    let connecting = self.cookie_setup.is_some();
+                    let connect = ui
+                        .add_enabled_ui(!connecting, |ui| {
+                            animated_button(
+                                ui,
+                                egui::Button::new(if connecting {
+                                    "Connecting…"
+                                } else {
+                                    "Connect browser…"
+                                }),
+                            )
+                        })
+                        .inner;
+                    if connect.clicked() {
+                        self.connect_browser(ctx);
+                    }
+                    let checking = self.cookie_check.is_some();
+                    let check = ui
+                        .add_enabled_ui(!checking, |ui| {
+                            animated_button(
+                                ui,
+                                egui::Button::new(if checking {
+                                    "Checking…"
+                                } else {
+                                    "Check connection"
+                                }),
+                            )
+                        })
+                        .inner;
+                    if check.clicked() {
+                        self.reload_cookie_status(ctx);
+                    }
+                    // a popup opened from Settings (setup already completed once)
+                    // may be left without fixing the connection; first-run may not.
+                    if self.cookie_popup_forced
+                        && self.preferences.cookie_setup_completed
+                        && animated_button(ui, egui::Button::new("Close")).clicked()
+                    {
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let next = ui
+                            .add_enabled_ui(
+                                matches!(
+                                    self.cookie_status,
+                                    CookieStatus::Connected | CookieStatus::SavedSession
+                                ),
+                                |ui| {
+                                    animated_button(ui, egui::Button::new("Continue"))
+                                },
+                            )
+                            .inner;
+                        if next.clicked() {
+                            complete = true;
+                        }
+                    });
+                });
+                if complete {
+                    self.complete_cookie_setup();
+                } else if close {
+                    self.cookie_popup_forced = false;
+                }
+            });
+    }
+
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let close = ui
             .horizontal(|ui| {
@@ -1384,98 +1525,95 @@ impl FeedlessApp {
                                 }
                             });
                             ui.add_space(12.0);
-                            ui.label(section_title("YouTube cookies", 18.0));
-                            let before = self.preferences.cookies.clone();
-                            let cookies = egui::ComboBox::from_id_salt("playback_cookies")
-                                .selected_text(cookie_label(&self.preferences.cookies))
-                                .show_ui(ui, |ui| {
-                                    for source in [
-                                        CookieSource::DefaultBrowser,
-                                        #[cfg(windows)]
-                                        CookieSource::ConnectedBrowser,
-                                        CookieSource::Chrome,
-                                        CookieSource::Edge,
-                                        CookieSource::Firefox,
-                                        CookieSource::Brave,
-                                        CookieSource::File(Default::default()),
-                                        CookieSource::None,
-                                    ] {
-                                        let label = cookie_label(&source);
-                                        if ui
-                                            .selectable_label(
-                                                cookie_label(&self.preferences.cookies) == label,
-                                                label,
-                                            )
-                                            .clicked()
-                                        {
-                                            self.preferences.cookies = source;
-                                        }
-                                    }
-                                });
-                            if cookies.response.gained_focus() {
-                                cookies.response.scroll_to_me(None);
-                            }
-                            #[cfg(test)]
-                            tests::record_settings_input(&cookies.response, ui.clip_rect());
-                            if let CookieSource::File(path) = &mut self.preferences.cookies {
-                                let mut text = path.to_string_lossy().into_owned();
-                                let input = ui.add(
-                                    egui::TextEdit::singleline(&mut text)
-                                        .hint_text("Netscape cookies file")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                #[cfg(test)]
-                                tests::record_settings_input(&input, ui.clip_rect());
-                                if input.gained_focus() {
-                                    ui.scroll_to_rect(input.interact_rect, None);
-                                }
-                                if input.changed() {
-                                    *path = text.into();
-                                }
-                            }
-                            #[cfg(windows)]
-                            if self.preferences.cookies == CookieSource::ConnectedBrowser {
-                                let remember = ui.checkbox(
-                                    &mut self.preferences.remember_connected_cookies,
-                                    "Remember this browser session on this PC",
-                                );
-                                if remember.changed() {
-                                    self.save_preferences();
-                                    if !self.preferences.remember_connected_cookies {
-                                        if let Err(error) = crate::cookie_cache::forget() {
-                                            self.preference_fail(error.to_string());
-                                        }
-                                    }
-                                }
-                                ui.label("The saved session is encrypted for your Windows account and expires after seven days or sooner.");
-                                if crate::cookie_cache::exists()
-                                    && animated_button(ui, egui::Button::new("Forget saved session"))
-                                        .clicked()
+                            ui.horizontal(|ui| {
+                                ui.label(section_title("YouTube cookies", 18.0));
+                                #[cfg(windows)]
+                                if cookie_refresh_button(
+                                    ui,
+                                    self.cookie_status == CookieStatus::Checking,
+                                )
+                                .clicked()
                                 {
-                                    match crate::cookie_cache::forget() {
-                                        Ok(()) => {
-                                            crate::logging::info("Saved browser session forgotten.")
-                                        }
-                                        Err(error) => self.preference_fail(error.to_string()),
-                                    }
+                                    self.reload_cookie_status(ctx);
                                 }
-                            }
+                            });
                             #[cfg(windows)]
-                            if self.preferences.cookies.supports_connector_setup() {
-                                let connect = ui
+                            {
+                                if self.cookie_status == CookieStatus::Unknown {
+                                    self.reload_cookie_status(ctx);
+                                }
+                                cookie_status_indicator(
+                                    ui,
+                                    self.cookie_status,
+                                    self.cookie_check_error.as_deref(),
+                                );
+                                let reconnect = ui
                                     .add_enabled_ui(self.cookie_setup.is_none(), |ui| {
-                                        animated_button(ui, egui::Button::new("Connect browser…"))
+                                        animated_button(
+                                            ui,
+                                            egui::Button::new("Re-connect browser"),
+                                        )
                                     })
                                     .inner;
-                                if connect.gained_focus() {
-                                    connect.scroll_to_me(None);
+                                if reconnect.gained_focus() {
+                                    reconnect.scroll_to_me(None);
                                 }
-                                if connect.clicked() {
-                                    self.connect_browser(ctx);
+                                if reconnect.clicked() {
+                                    self.cookie_popup_forced = true;
+                                    self.reload_cookie_status(ctx);
                                 }
                             }
-                            if self.preferences.cookies != before {
-                                self.save_preferences();
+                            #[cfg(not(windows))]
+                            {
+                                let before = self.preferences.cookies.clone();
+                                let cookies = egui::ComboBox::from_id_salt("playback_cookies")
+                                    .selected_text(cookie_label(&self.preferences.cookies))
+                                    .show_ui(ui, |ui| {
+                                        for source in [
+                                            CookieSource::DefaultBrowser,
+                                            CookieSource::Chrome,
+                                            CookieSource::Edge,
+                                            CookieSource::Firefox,
+                                            CookieSource::Brave,
+                                            CookieSource::File(Default::default()),
+                                            CookieSource::None,
+                                        ] {
+                                            let label = cookie_label(&source);
+                                            if ui
+                                                .selectable_label(
+                                                    cookie_label(&self.preferences.cookies) == label,
+                                                    label,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.preferences.cookies = source;
+                                            }
+                                        }
+                                    });
+                                if cookies.response.gained_focus() {
+                                    cookies.response.scroll_to_me(None);
+                                }
+                                #[cfg(test)]
+                                tests::record_settings_input(&cookies.response, ui.clip_rect());
+                                if let CookieSource::File(path) = &mut self.preferences.cookies {
+                                    let mut text = path.to_string_lossy().into_owned();
+                                    let input = ui.add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .hint_text("Netscape cookies file")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    #[cfg(test)]
+                                    tests::record_settings_input(&input, ui.clip_rect());
+                                    if input.gained_focus() {
+                                        ui.scroll_to_rect(input.interact_rect, None);
+                                    }
+                                    if input.changed() {
+                                        *path = text.into();
+                                    }
+                                }
+                                if self.preferences.cookies != before {
+                                    self.save_preferences();
+                                }
                             }
                         })
                 });
@@ -1484,6 +1622,151 @@ impl FeedlessApp {
     }
 }
 
+#[cfg(windows)]
+fn cookie_refresh_button(ui: &mut egui::Ui, checking: bool) -> egui::Response {
+    let (_, rect) = ui.allocate_space(Vec2::splat(24.0));
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id("cookie_refresh"),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    #[cfg(test)]
+    tests::record_cookie_refresh(&response, ui.clip_rect());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Refresh connection status",
+        )
+    });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if !ui.is_rect_visible(rect) {
+        return response.on_hover_text("Refresh connection status");
+    }
+    let amount = hover_amount(ui, response.id, response.hovered());
+    if amount > 0.0 {
+        let visuals = if response.is_pointer_button_down_on() {
+            &ui.visuals().widgets.active
+        } else {
+            &ui.visuals().widgets.hovered
+        };
+        ui.painter().rect(
+            rect,
+            6.0,
+            visuals.weak_bg_fill.gamma_multiply(amount),
+            Stroke::new(
+                1.0_f32,
+                ui.visuals().text_color().gamma_multiply(0.15 * amount),
+            ),
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
+        );
+    }
+    let center = rect.center();
+    let stroke = Stroke::new(1.5_f32, ui.visuals().text_color());
+    let start = if checking {
+        (ui.ctx().input(|input| input.time) * 3.0 % (2.0 * std::f64::consts::PI)) as f32
+    } else {
+        -std::f32::consts::FRAC_PI_2
+    };
+    let sweep = 4.4_f32;
+    let points: Vec<egui::Pos2> = (0..=14)
+        .map(|step| center + Vec2::angled(start + step as f32 / 14.0 * sweep) * 6.5)
+        .collect();
+    ui.painter().add(egui::Shape::line(points, stroke));
+    if !checking {
+        let end_angle = start + sweep;
+        let end = center + Vec2::angled(end_angle) * 6.5;
+        let tangent = Vec2::angled(end_angle + std::f32::consts::FRAC_PI_2);
+        let radial = Vec2::angled(end_angle);
+        let base = end - tangent * 4.5;
+        for wing in [base + radial * 2.8, base - radial * 2.8] {
+            ui.painter().line_segment([end, wing], stroke);
+        }
+    } else {
+        ui.painter()
+            .circle_filled(center, 1.8, ui.visuals().weak_text_color());
+    }
+    response.on_hover_text("Refresh connection status")
+}
+
+#[cfg(windows)]
+fn cookie_status_indicator(ui: &mut egui::Ui, status: CookieStatus, detail: Option<&str>) {
+    let (label, color) = match status {
+        CookieStatus::Connected => ("Connected", Color32::from_rgb(46, 158, 98)),
+        CookieStatus::SavedSession => (
+            "Connection via saved session",
+            Color32::from_rgb(46, 158, 98),
+        ),
+        CookieStatus::NotConnected => ("Not connected", ui.visuals().error_fg_color),
+        CookieStatus::Checking => ("Checking…", ui.visuals().weak_text_color()),
+        CookieStatus::Unknown => ("Not checked yet", ui.visuals().weak_text_color()),
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+        let center = rect.center();
+        let painter = ui.painter();
+        match status {
+            CookieStatus::Connected | CookieStatus::SavedSession => {
+                painter.circle_filled(center, 7.0, color);
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + Vec2::new(-3.5, 0.5),
+                        center + Vec2::new(-1.0, 3.0),
+                        center + Vec2::new(4.0, -3.0),
+                    ],
+                    Stroke::new(1.8_f32, Color32::WHITE),
+                ));
+            }
+            CookieStatus::NotConnected => {
+                painter.circle_stroke(center, 7.0, Stroke::new(1.5_f32, color));
+                for sign in [1.0_f32, -1.0] {
+                    painter.line_segment(
+                        [
+                            center + Vec2::new(-3.0, -3.0 * sign),
+                            center + Vec2::new(3.0, 3.0 * sign),
+                        ],
+                        Stroke::new(1.5_f32, color),
+                    );
+                }
+            }
+            CookieStatus::Checking => {
+                let start = (ui.ctx().input(|input| input.time) * 3.0
+                    % (2.0 * std::f64::consts::PI)) as f32;
+                let points: Vec<egui::Pos2> = (0..=12)
+                    .map(|step| {
+                        let angle = start + step as f32 / 12.0 * 4.2;
+                        center + Vec2::angled(angle) * 6.0
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
+                painter.circle_filled(center, 1.8, color);
+            }
+            CookieStatus::Unknown => {
+                painter.circle_stroke(center, 7.0, Stroke::new(1.5_f32, color));
+                painter.circle_filled(center, 2.0, color);
+            }
+        }
+        ui.colored_label(color, label);
+    });
+    if status == CookieStatus::NotConnected {
+        if let Some(detail) = detail {
+            ui.add(egui::Label::new(detail).wrap());
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn cookie_label(source: &CookieSource) -> &'static str {
     match source {
         CookieSource::DefaultBrowser => "Default browser",
@@ -2166,9 +2449,12 @@ mod tests {
     #[derive(Default)]
     struct SettingsFrame {
         close: Option<ResponseRecord>,
+        #[cfg(windows)]
+        cookie_refresh: Option<ResponseRecord>,
         channels: HashMap<String, ResponseRecord>,
         themes: HashMap<Theme, ResponseRecord>,
         scrolls: HashMap<bool, SettingsScrollRecord>,
+        #[cfg(not(windows))]
         final_input: Option<ResponseRecord>,
     }
 
@@ -2179,6 +2465,23 @@ mod tests {
 
     pub(super) fn reset_settings_records() {
         SETTINGS_FRAME.with_borrow_mut(|frame| *frame = SettingsFrame::default());
+    }
+
+    #[cfg(windows)]
+    pub(super) fn record_cookie_refresh(response: &egui::Response, clip: egui::Rect) {
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.cookie_refresh = Some(ResponseRecord {
+                id: response.id,
+                rect: response.rect,
+                clip,
+                enabled: response.enabled(),
+            });
+        });
+    }
+
+    #[cfg(windows)]
+    fn cookie_refresh_record() -> ResponseRecord {
+        SETTINGS_FRAME.with_borrow(|frame| frame.cookie_refresh.expect("cookie refresh response"))
     }
 
     pub(super) fn record_close(response: &egui::Response, clip: egui::Rect) {
@@ -2192,6 +2495,7 @@ mod tests {
         });
     }
 
+    #[cfg(not(windows))]
     pub(super) fn record_settings_input(response: &egui::Response, clip: egui::Rect) {
         SETTINGS_FRAME.with_borrow_mut(|frame| {
             frame.final_input = Some(ResponseRecord {
@@ -2394,6 +2698,11 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
+        #[cfg(windows)]
+        {
+            app.cookie_checker = Some(|_| Err(crate::cookie_bridge::Failure::Disconnected));
+            app.preferences.cookie_setup_completed = true;
+        }
         app.open_settings(ctx);
         app
     }
@@ -5476,7 +5785,7 @@ mod tests {
             &Preferences {
                 cookies: Default::default(),
                 theme: Theme::LightRose,
-                remember_connected_cookies: false,
+                cookie_setup_completed: false,
                 volume: None,
             },
         )
@@ -6285,7 +6594,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_mode_changes() {
+    fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_changes() {
         for count in [0, 2, 100] {
             let ctx = egui::Context::default();
             apply_theme(&ctx);
@@ -6294,12 +6603,18 @@ mod tests {
             assert_eq!(frame.inner_margin, ctx.style().spacing.window_margin * 3.0);
             let tall = Vec2::new(1100.0, 1000.0);
             let mut normal_height = None;
-            for file in [false, true, false] {
-                app.preferences.cookies = if file {
-                    super::CookieSource::File("synthetic-cookies.txt".into())
-                } else {
-                    super::CookieSource::None
-                };
+            for mode in 0..3 {
+                #[cfg(windows)]
+                {
+                    app.cookie_status = [
+                        super::CookieStatus::Connected,
+                        super::CookieStatus::NotConnected,
+                        super::CookieStatus::Checking,
+                    ][mode];
+                    app.cookie_check_error = None;
+                }
+                #[cfg(not(windows))]
+                let _ = mode;
                 for size in [tall, Vec2::new(760.0, 420.0), tall] {
                     let output = settings_frame(&ctx, &mut app, size, vec![]);
                     let popup =
@@ -6328,12 +6643,23 @@ mod tests {
                                 egui::FontId::new(18.0, egui::FontFamily::Name("Signika".into()))
                             );
                         }
-                        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
-                        assert!(input.clip.contains_rect(input.rect));
-                        assert_near(settings_content_rect(&ctx).bottom(), input.rect.bottom());
-                        if file {
-                            assert!(popup.height() > normal_height.unwrap());
-                        } else if let Some(height) = normal_height {
+                        #[cfg(windows)]
+                        {
+                            assert!(has_text(&output, "Re-connect browser"));
+                            assert!(
+                                has_text(&output, "Connected")
+                                    || has_text(&output, "Not connected")
+                                    || has_text(&output, "Checking…")
+                            );
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let input =
+                                SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
+                            assert!(input.clip.contains_rect(input.rect));
+                            assert_near(settings_content_rect(&ctx).bottom(), input.rect.bottom());
+                        }
+                        if let Some(height) = normal_height {
                             assert_near(popup.height(), height);
                         } else {
                             normal_height = Some(popup.height());
@@ -6348,6 +6674,385 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    static COOKIE_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(windows)]
+    const SYNTHETIC_COOKIES: &[u8] =
+        b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tsynthetic\n";
+
+    #[cfg(windows)]
+    fn cookie_check_failed(
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, crate::cookie_bridge::Failure> {
+        Err(crate::cookie_bridge::Failure::Disconnected)
+    }
+
+    #[cfg(windows)]
+    fn cookie_check_ok(
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, crate::cookie_bridge::Failure> {
+        Ok(SYNTHETIC_COOKIES.to_vec())
+    }
+
+    #[cfg(windows)]
+    fn cookie_refresh_none(
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Vec<u8>>, crate::cookie_bridge::Failure> {
+        Ok(None)
+    }
+
+    #[cfg(windows)]
+    fn cookie_refresh_snapshot(
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Vec<u8>>, crate::cookie_bridge::Failure> {
+        Ok(Some(SYNTHETIC_COOKIES.to_vec()))
+    }
+
+    #[cfg(windows)]
+    fn popup_frame(
+        ctx: &egui::Context,
+        app: &mut FeedlessApp,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(ctx.input(|input| input.time) + 1.0 / 60.0),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                app.poll_cookie_check();
+                app.cookie_setup_popup(ctx);
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    #[cfg(windows)]
+    fn popup_click_label(
+        ctx: &egui::Context,
+        app: &mut FeedlessApp,
+        size: Vec2,
+        output: &egui::FullOutput,
+        label: &str,
+    ) -> egui::FullOutput {
+        let mut owned = popup_frame(ctx, app, size, vec![]);
+        // the popup re-centers when its content height changes (probe result
+        // lands, detail line appears), moving buttons between passes; settle
+        // first, then re-derive the click point from the settled output.
+        let mut current = output;
+        for _ in 0..3 {
+            let point = header_text(current, label).pos
+                + header_text(current, label).galley.rect.center().to_vec2();
+            owned = popup_frame(ctx, app, size, vec![egui::Event::PointerMoved(point)]);
+            current = &owned;
+        }
+        let point = header_text(&owned, label).pos
+            + header_text(&owned, label).galley.rect.center().to_vec2();
+        let mut clicked = None;
+        for pressed in [true, false] {
+            clicked = Some(popup_frame(
+                ctx,
+                app,
+                size,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ));
+        }
+        clicked.unwrap()
+    }
+
+    #[cfg(windows)]
+    fn output_contains(output: &egui::FullOutput, needle: &str) -> bool {
+        output.shapes.iter().any(|shape| {
+            matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text.contains(needle)
+            )
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let _ = crate::cookie_cache::forget();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let directory = synthetic_path("cookie-popup").with_extension("");
+        let state = directory.join("state.json");
+        let size = Vec2::new(760.0, 560.0);
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            state_path: Some(state.clone()),
+            cookie_checker: Some(cookie_check_failed),
+            ..Default::default()
+        };
+        assert!(app.cookie_popup_open());
+        let mut output = popup_frame(&ctx, &mut app, size, vec![]);
+        for _ in 0..200 {
+            output = popup_frame(&ctx, &mut app, size, vec![]);
+            if app.cookie_status == super::CookieStatus::NotConnected {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(has_text(&output, "Connect your browser"));
+        assert!(output_contains(&output, "Load unpacked"));
+        assert!(
+            has_text(&output, "Not connected"),
+            "probe should have failed"
+        );
+        let output = popup_click_label(&ctx, &mut app, size, &output, "Continue");
+        assert!(!app.preferences.cookie_setup_completed);
+        assert!(has_text(&output, "Connect your browser"));
+        app.cookie_checker = Some(cookie_check_ok);
+        let _checked = popup_click_label(&ctx, &mut app, size, &output, "Check connection");
+        for _ in 0..200 {
+            let _ = popup_frame(&ctx, &mut app, size, vec![]);
+            if app.cookie_status == super::CookieStatus::Connected {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(app.cookie_status, super::CookieStatus::Connected);
+        let output = popup_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Connected"));
+        let _ = popup_click_label(&ctx, &mut app, size, &output, "Continue");
+        assert!(app.preferences.cookie_setup_completed);
+        assert!(!app.cookie_popup_open());
+        let saved = load_preferences(&Some(state)).unwrap();
+        assert!(saved.cookie_setup_completed);
+        assert_eq!(saved.cookies, crate::stream::CookieSource::ConnectedBrowser);
+        let output = popup_frame(&ctx, &mut app, size, vec![]);
+        assert!(!has_text(&output, "Connect your browser"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            cookie_checker: Some(cookie_check_failed),
+            cookie_refresher: Some(cookie_refresh_none),
+            ..Default::default()
+        };
+        app.preferences.cookie_setup_completed = true;
+        let _ = crate::cookie_cache::forget();
+        // browser not running: silent no-op, status and cache untouched.
+        app.start_cookie_refresh(&ctx);
+        for _ in 0..200 {
+            app.poll_cookie_refresh();
+            if app.cookie_refresh.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.cookie_refresh.is_none());
+        assert_eq!(app.cookie_status, super::CookieStatus::Unknown);
+        assert!(crate::cookie_cache::load(&std::sync::atomic::AtomicBool::new(false)).is_none());
+        // browser running: snapshot replaces the cache, still silently.
+        app.cookie_refresher = Some(cookie_refresh_snapshot);
+        app.start_cookie_refresh(&ctx);
+        for _ in 0..200 {
+            app.poll_cookie_refresh();
+            if app.cookie_refresh.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.cookie_refresh.is_none());
+        assert_eq!(app.cookie_status, super::CookieStatus::Unknown);
+        let cached = crate::cookie_cache::load(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert!(String::from_utf8_lossy(&cached).contains("SAPISID"));
+        // cleanup: leave no remembered session behind for other tests.
+        assert!(crate::cookie_cache::forget().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_session_counts_as_connected_when_the_live_probe_fails() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let _ = crate::cookie_cache::forget();
+        assert!(crate::cookie_cache::store(
+            SYNTHETIC_COOKIES,
+            &std::sync::atomic::AtomicBool::new(false)
+        )
+        .is_ok());
+        assert!(crate::cookie_cache::has_valid(
+            &std::sync::atomic::AtomicBool::new(false)
+        ));
+        let size = Vec2::new(1100.0, 1000.0);
+        // Settings: indicator shows the saved session in green.
+        let mut app = settings_app(&ctx, 2);
+        app.cookie_checker = Some(cookie_check_failed);
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Connection via saved session"));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.fill == Color32::from_rgb(46, 158, 98)
+        )));
+        assert!(!has_text(&output, "Not connected"));
+        // Reload validates the cache and skips the live probe entirely.
+        app.cookie_status = super::CookieStatus::Unknown;
+        app.reload_cookie_status(&ctx);
+        assert_eq!(app.cookie_status, super::CookieStatus::SavedSession);
+        assert!(app.cookie_check.is_none());
+        assert!(app.cookie_check_error.is_none());
+        // Forgetting the cache makes the same Reload probe live (and fail).
+        assert!(crate::cookie_cache::forget().is_ok());
+        assert!(!crate::cookie_cache::has_valid(
+            &std::sync::atomic::AtomicBool::new(false)
+        ));
+        app.cookie_status = super::CookieStatus::Unknown;
+        app.reload_cookie_status(&ctx);
+        assert_eq!(app.cookie_status, super::CookieStatus::Checking);
+        for _ in 0..200 {
+            app.poll_cookie_check();
+            if app.cookie_check.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(app.cookie_status, super::CookieStatus::NotConnected);
+        // Popup: first-run live probe fails, but a saved session still
+        // allows Continue there.
+        assert!(crate::cookie_cache::store(
+            SYNTHETIC_COOKIES,
+            &std::sync::atomic::AtomicBool::new(false)
+        )
+        .is_ok());
+        let popup_size = Vec2::new(760.0, 560.0);
+        let mut popup_app = FeedlessApp {
+            screen: Screen::Feed,
+            cookie_checker: Some(cookie_check_failed),
+            ..Default::default()
+        };
+        let mut output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
+        for _ in 0..200 {
+            output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
+            if popup_app.cookie_status == super::CookieStatus::SavedSession {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(popup_app.cookie_status, super::CookieStatus::SavedSession);
+        assert!(has_text(&output, "Connection via saved session"));
+        let _ = popup_click_label(&ctx, &mut popup_app, popup_size, &output, "Continue");
+        assert!(popup_app.preferences.cookie_setup_completed);
+        assert!(!popup_app.cookie_popup_open());
+        assert!(crate::cookie_cache::forget().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_cookies_show_only_status_and_reconnect() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let _ = crate::cookie_cache::forget();
+        let mut app = settings_app(&ctx, 2);
+        app.cookie_status = super::CookieStatus::Connected;
+        let size = Vec2::new(1100.0, 1000.0);
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "YouTube cookies"));
+        assert!(has_text(&output, "Connected"));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.fill == Color32::from_rgb(46, 158, 98)
+        )));
+        assert!(has_text(&output, "Re-connect browser"));
+        for absent in [
+            "Default browser",
+            "Connected browser",
+            "Cookies file",
+            "No cookies (public videos)",
+            "Remember this browser session on this PC",
+            "Forget saved session",
+            "Connect browser…",
+        ] {
+            assert!(
+                !has_text(&output, absent),
+                "unexpected cookie input {absent}"
+            );
+        }
+        app.cookie_status = super::CookieStatus::NotConnected;
+        app.cookie_check_error = Some("synthetic detail".into());
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Not connected"));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.stroke.color == ctx.style().visuals.error_fg_color
+        )));
+        assert!(output_contains(&output, "synthetic detail"));
+        // the refresh icon beside the heading re-runs the probe.
+        let refresh = cookie_refresh_record();
+        assert_eq!(refresh.rect.size(), Vec2::splat(24.0));
+        assert!(refresh.clip.contains_rect(refresh.rect));
+        settings_click(&ctx, &mut app, refresh.rect.center());
+        assert_eq!(app.cookie_status, super::CookieStatus::Checking);
+        let _ = settings_frame(&ctx, &mut app, size, vec![]);
+        // Re-connect opens the connection popup instead of running setup directly.
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        let text = header_text(&output, "Re-connect browser");
+        let point = text.pos + text.galley.rect.center().to_vec2();
+        settings_click(&ctx, &mut app, point);
+        assert!(app.cookie_popup_forced);
+        assert!(app.cookie_popup_open());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reconnect_popup_can_be_closed_after_setup_completed() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(760.0, 560.0);
+        let mut app = FeedlessApp {
+            screen: Screen::Feed,
+            cookie_checker: Some(cookie_check_failed),
+            ..Default::default()
+        };
+        let _ = crate::cookie_cache::forget();
+        app.preferences.cookie_setup_completed = true;
+        app.cookie_popup_forced = true;
+        assert!(app.cookie_popup_open());
+        let mut output = popup_frame(&ctx, &mut app, size, vec![]);
+        for _ in 0..200 {
+            output = popup_frame(&ctx, &mut app, size, vec![]);
+            if matches!(
+                app.cookie_status,
+                super::CookieStatus::NotConnected | super::CookieStatus::SavedSession
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(has_text(&output, "Connect your browser"));
+        let _ = popup_click_label(&ctx, &mut app, size, &output, "Close");
+        assert!(!app.cookie_popup_forced);
+        assert!(!app.cookie_popup_open());
+        assert!(app.preferences.cookie_setup_completed);
+        let output = popup_frame(&ctx, &mut app, size, vec![]);
+        assert!(!has_text(&output, "Connect your browser"));
     }
 
     #[test]
@@ -6408,45 +7113,6 @@ mod tests {
                 assert!(settings_scroll(false).offset.y > before.offset.y);
             }
         }
-    }
-
-    #[test]
-    fn settings_cookie_file_input_remains_reachable_and_saves_edits() {
-        let ctx = egui::Context::default();
-        apply_theme(&ctx);
-        let mut app = settings_app(&ctx, 2);
-        let directory = synthetic_path("settings-cookie-input").with_extension("");
-        let state = directory.join("state.json");
-        app.state_path = Some(state.clone());
-        app.preferences.cookies = super::CookieSource::File(PathBuf::new());
-        app.error = Some("settings error".into());
-        app.notice = Some("settings notice".into());
-        let size = Vec2::new(760.0, 420.0);
-        settings_frame(&ctx, &mut app, size, vec![]);
-        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
-        ctx.style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
-        for _ in 0..20 {
-            settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
-            settings_frame(&ctx, &mut app, size, vec![]);
-            if ctx.memory(|memory| memory.focused()) == Some(input.id) {
-                break;
-            }
-        }
-        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
-        assert!(input.clip.contains_rect(input.rect), "{input:?}");
-        assert_eq!(ctx.memory(|memory| memory.focused()), Some(input.id));
-        let path = "synthetic-cookies.txt";
-        settings_frame(&ctx, &mut app, size, vec![egui::Event::Text(path.into())]);
-        assert_eq!(
-            app.preferences.cookies,
-            super::CookieSource::File(path.into())
-        );
-        assert_eq!(
-            load_preferences(&Some(state)).unwrap().cookies,
-            app.preferences.cookies
-        );
-        assert!(app.preference_error.is_none());
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

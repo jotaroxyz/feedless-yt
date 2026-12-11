@@ -54,14 +54,6 @@ impl CookieSource {
     pub(crate) fn uses_connector(&self) -> bool {
         matches!(self, Self::ConnectedBrowser)
     }
-
-    pub(crate) fn supports_connector_setup(&self) -> bool {
-        self.uses_connector()
-            || matches!(
-                self,
-                Self::DefaultBrowser | Self::Chrome | Self::Edge | Self::Brave
-            )
-    }
 }
 
 pub(crate) struct Media {
@@ -85,7 +77,6 @@ pub(crate) struct PlaybackOptions {
 pub(crate) fn resolve(
     id: &str,
     source: &CookieSource,
-    remember_connected_cookies: bool,
     start_seconds: u64,
     background: (u8, u8, u8),
     options: PlaybackOptions,
@@ -112,8 +103,6 @@ pub(crate) fn resolve(
     #[cfg(windows)]
     let mut used_cached_session = false;
     let mut remembered_session = false;
-    #[cfg(not(windows))]
-    let _ = remember_connected_cookies;
     if let Some(path) = &jar_path {
         let bytes = match &source {
             CookieSource::File(original) => {
@@ -123,11 +112,8 @@ pub(crate) fn resolve(
             }
             #[cfg(windows)]
             source if source.uses_connector() => {
-                let (bytes, used_cached) = connector_cookies(
-                    &cancel,
-                    remember_connected_cookies,
-                    &mut fresh_connector_cookies,
-                )?;
+                let (bytes, used_cached) =
+                    connector_cookies(&cancel, &mut fresh_connector_cookies)?;
                 used_cached_session = used_cached;
                 remembered_session = used_cached;
                 bytes
@@ -157,12 +143,8 @@ pub(crate) fn resolve(
         logging::debug(
             "remembered browser session failed extraction; retrying with a live connector snapshot",
         );
-        let live = live_connector_cookies(
-            &cancel,
-            remember_connected_cookies,
-            &mut fresh_connector_cookies,
-        )
-        .map_err(|failure| anyhow!(failure.message()))?;
+        let live = live_connector_cookies(&cancel, &mut fresh_connector_cookies)
+            .map_err(|failure| anyhow!(failure.message()))?;
         if let Some(path) = &jar_path {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -186,7 +168,7 @@ pub(crate) fn resolve(
     ));
     #[cfg(windows)]
     if let Some(bytes) = fresh_connector_cookies {
-        if remember_connected_cookies && crate::cookie_cache::store(&bytes, &cancel).is_ok() {
+        if crate::cookie_cache::store(&bytes, &cancel).is_ok() {
             logging::debug("stored the remembered browser session");
         }
     }
@@ -250,13 +232,10 @@ fn cookie_source_label(source: &CookieSource) -> &'static str {
 #[cfg(windows)]
 fn live_connector_cookies(
     cancel: &AtomicBool,
-    remember_connected_cookies: bool,
     fresh_connector_cookies: &mut Option<Vec<u8>>,
 ) -> crate::cookie_bridge::BridgeResult<Vec<u8>> {
     let bytes = crate::cookie_bridge::snapshot_result(cancel)?;
-    if remember_connected_cookies {
-        *fresh_connector_cookies = Some(bytes.clone());
-    }
+    *fresh_connector_cookies = Some(bytes.clone());
     Ok(bytes)
 }
 
@@ -266,19 +245,16 @@ fn live_connector_cookies(
 #[cfg(windows)]
 fn connector_cookies(
     cancel: &AtomicBool,
-    remember_connected_cookies: bool,
     fresh_connector_cookies: &mut Option<Vec<u8>>,
 ) -> Result<(Vec<u8>, bool)> {
-    if remember_connected_cookies {
-        if let Some(bytes) = crate::cookie_cache::load(cancel) {
-            logging::debug("using the remembered browser session for cookies");
-            return Ok((bytes, true));
-        }
-        logging::debug("no remembered browser session; asking the connector for cookies");
+    if let Some(bytes) = crate::cookie_cache::load(cancel) {
+        logging::debug("using the remembered browser session for cookies");
+        return Ok((bytes, true));
     }
-    match live_connector_cookies(cancel, remember_connected_cookies, fresh_connector_cookies) {
+    logging::debug("no remembered browser session; asking the connector for cookies");
+    match live_connector_cookies(cancel, fresh_connector_cookies) {
         Ok(bytes) => Ok((bytes, false)),
-        Err(failure) if remember_connected_cookies && failure.cache_fallback_allowed() => {
+        Err(failure) if failure.cache_fallback_allowed() => {
             logging::debug(format!(
                 "connector unavailable ({}); retrying with the remembered browser session",
                 failure.message()
@@ -557,6 +533,24 @@ pub(crate) fn run_system_command(command: &mut Command, cancel: &AtomicBool) -> 
         bail!("Windows could not register the browser connector for the current user");
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn run_system_command_captured(
+    command: &mut Command,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
+    if !output.success {
+        bail!("Windows system command failed");
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The Windows default HTTPS browser as a named cookie source.
+#[cfg(windows)]
+pub(crate) fn default_browser_source(cancel: &AtomicBool) -> Result<CookieSource> {
+    default_browser(cancel)
 }
 
 #[cfg(windows)]
@@ -2188,21 +2182,15 @@ mod tests {
             assert!(!CookieSource::default().uses_connector());
             assert!(CookieSource::ConnectedBrowser.uses_connector());
             for source in [
-                CookieSource::ConnectedBrowser,
                 CookieSource::DefaultBrowser,
                 CookieSource::Chrome,
                 CookieSource::Edge,
-                CookieSource::Brave,
-            ] {
-                assert!(source.supports_connector_setup());
-            }
-            for source in [
                 CookieSource::Firefox,
+                CookieSource::Brave,
                 CookieSource::File(PathBuf::new()),
                 CookieSource::None,
             ] {
                 assert!(!source.uses_connector());
-                assert!(!source.supports_connector_setup());
             }
         }
     }

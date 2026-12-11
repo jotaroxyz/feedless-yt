@@ -116,6 +116,12 @@ impl LogoutOutcome {
 #[cfg(test)]
 type SubscriptionWorker = fn(OAuthClient, Session, Sender<Event>, egui::Context);
 
+#[cfg(all(windows, test))]
+type CookieChecker = fn(&AtomicBool) -> Result<Vec<u8>, crate::cookie_bridge::Failure>;
+
+#[cfg(all(windows, test))]
+type CookieRefresher = fn(&AtomicBool) -> Result<Option<Vec<u8>>, crate::cookie_bridge::Failure>;
+
 struct PlaybackState {
     cancel: Arc<AtomicBool>,
     result: Option<Receiver<Result<stream::Media, String>>>,
@@ -155,6 +161,43 @@ impl Drop for CookieSetup {
     }
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CookieStatus {
+    #[default]
+    Unknown,
+    Checking,
+    Connected,
+    SavedSession,
+    NotConnected,
+}
+
+#[cfg(windows)]
+struct CookieCheck {
+    cancel: Arc<AtomicBool>,
+    result: Receiver<Result<Vec<u8>, crate::cookie_bridge::Failure>>,
+}
+
+#[cfg(windows)]
+impl Drop for CookieCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+struct CookieRefresh {
+    cancel: Arc<AtomicBool>,
+    result: Receiver<Result<Option<Vec<u8>>, crate::cookie_bridge::Failure>>,
+}
+
+#[cfg(windows)]
+impl Drop for CookieRefresh {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FeedlessApp {
     client: Option<OAuthClient>,
@@ -187,6 +230,20 @@ pub(crate) struct FeedlessApp {
     settings_visibility: f32,
     #[cfg(test)]
     subscription_worker: Option<SubscriptionWorker>,
+    #[cfg(all(windows, test))]
+    cookie_checker: Option<CookieChecker>,
+    #[cfg(all(windows, test))]
+    cookie_refresher: Option<CookieRefresher>,
+    #[cfg(windows)]
+    cookie_refresh: Option<CookieRefresh>,
+    #[cfg(windows)]
+    cookie_popup_forced: bool,
+    #[cfg(windows)]
+    cookie_status: CookieStatus,
+    #[cfg(windows)]
+    cookie_check: Option<CookieCheck>,
+    #[cfg(windows)]
+    cookie_check_error: Option<String>,
     #[cfg(test)]
     login_worker: Option<fn(OAuthClient, Sender<Event>)>,
     active_job: Option<ActiveJob>,
@@ -268,6 +325,8 @@ impl FeedlessApp {
         if !app.selected_channels.is_empty() {
             app.load_feed(&cc.egui_ctx);
         }
+        #[cfg(windows)]
+        app.start_cookie_refresh(&cc.egui_ctx);
         app
     }
 
@@ -301,7 +360,6 @@ impl FeedlessApp {
         self.notice = None;
         let id = video.video_id.clone();
         let cookies = self.preferences.cookies.clone();
-        let remember_cookies = self.preferences.remember_connected_cookies;
         let volume = self.preferences.volume_percent();
         let monitor = monitor_pixels(ctx);
         let palette = self.preferences.theme.palette();
@@ -318,7 +376,6 @@ impl FeedlessApp {
             let result = stream::resolve(
                 &id,
                 &cookies,
-                remember_cookies,
                 start_seconds,
                 background,
                 stream::PlaybackOptions {
@@ -601,8 +658,161 @@ impl FeedlessApp {
                     self.preferences.cookies = stream::CookieSource::ConnectedBrowser;
                     self.save_preferences();
                     self.notify(status);
+                    // the extension still has to be loaded by hand; probe again.
+                    self.cookie_status = CookieStatus::Unknown;
+                    self.cookie_check_error = None;
                 }
                 Err(error) => self.fail(error),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn cookie_popup_open(&self) -> bool {
+        self.cookie_popup_forced || !self.preferences.cookie_setup_completed
+    }
+
+    #[cfg(windows)]
+    fn complete_cookie_setup(&mut self) {
+        self.cookie_popup_forced = false;
+        self.preferences.cookie_setup_completed = true;
+        self.preferences.cookies = stream::CookieSource::ConnectedBrowser;
+        self.save_preferences();
+    }
+
+    /// Reload (Settings refresh icon / popup Check): a valid saved
+    /// session is itself a connection, so validate the cache first and
+    /// only probe the live connector on a miss.
+    #[cfg(windows)]
+    fn reload_cookie_status(&mut self, ctx: &egui::Context) {
+        if self.cookie_check.is_some() {
+            return;
+        }
+        if crate::cookie_cache::has_valid(&AtomicBool::new(false)) {
+            self.cookie_status = CookieStatus::SavedSession;
+            self.cookie_check_error = None;
+            return;
+        }
+        self.start_cookie_check(ctx);
+    }
+
+    #[cfg(windows)]
+    fn start_cookie_check(&mut self, ctx: &egui::Context) {
+        if self.cookie_check.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        let checker = self.cookie_checker;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        self.cookie_status = CookieStatus::Checking;
+        self.cookie_check_error = None;
+        thread::spawn(move || {
+            #[cfg(test)]
+            let result = match checker {
+                Some(checker) => checker(&flag),
+                None => crate::cookie_bridge::snapshot_result(&flag),
+            };
+            #[cfg(not(test))]
+            let result = crate::cookie_bridge::snapshot_result(&flag);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.cookie_check = Some(CookieCheck { cancel, result });
+    }
+
+    /// One-time refresh at startup: only when the default browser is
+    /// already running do we ask the connector for a fresh snapshot and
+    /// replace the remembered session. Never launches the browser and
+    /// never touches the status indicator.
+    #[cfg(windows)]
+    fn start_cookie_refresh(&mut self, ctx: &egui::Context) {
+        if self.cookie_refresh.is_some() || self.cookie_check.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        let refresher = self.cookie_refresher;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            #[cfg(test)]
+            let result = match refresher {
+                Some(refresher) => refresher(&flag),
+                None => default_cookie_snapshot(&flag),
+            };
+            #[cfg(not(test))]
+            let result = default_cookie_snapshot(&flag);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.cookie_refresh = Some(CookieRefresh { cancel, result });
+    }
+
+    #[cfg(windows)]
+    fn poll_cookie_refresh(&mut self) {
+        let Some(check) = self.cookie_refresh.take() else {
+            return;
+        };
+        let cancelled = check.cancel.load(Ordering::Acquire);
+        match check.result.try_recv() {
+            Ok(Ok(Some(bytes))) if !cancelled => {
+                if crate::cookie_cache::store(&bytes, &AtomicBool::new(false)).is_ok() {
+                    logging::debug("refreshed the remembered browser session at startup");
+                }
+            }
+            Ok(_) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                self.cookie_refresh = Some(check);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_cookie_check(&mut self) {
+        let result = self
+            .cookie_check
+            .as_ref()
+            .and_then(|check| match check.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(crate::cookie_bridge::Failure::Disconnected))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(result) = result {
+            let cancelled = self
+                .cookie_check
+                .as_ref()
+                .is_some_and(|check| check.cancel.load(Ordering::Acquire));
+            self.cookie_check = None;
+            if cancelled {
+                self.cookie_status = CookieStatus::Unknown;
+                return;
+            }
+            match result {
+                Ok(bytes) => {
+                    self.cookie_status = CookieStatus::Connected;
+                    self.cookie_check_error = None;
+                    // the successful probe is the one-time setup extract:
+                    // remember it so playback no longer needs the browser.
+                    if crate::cookie_cache::store(&bytes, &AtomicBool::new(false)).is_ok() {
+                        logging::debug("remembered the browser session from setup");
+                    }
+                }
+                Err(failure) => {
+                    if crate::cookie_cache::has_valid(&AtomicBool::new(false)) {
+                        self.cookie_status = CookieStatus::SavedSession;
+                        self.cookie_check_error = None;
+                    } else {
+                        self.cookie_status = CookieStatus::NotConnected;
+                        self.cookie_check_error = Some(failure.message().to_owned());
+                    }
+                }
             }
         }
     }
@@ -1100,11 +1310,22 @@ impl eframe::App for FeedlessApp {
         self.poll_events(ctx);
         #[cfg(windows)]
         self.poll_cookie_setup();
+        #[cfg(windows)]
+        self.poll_cookie_check();
+        #[cfg(windows)]
+        self.poll_cookie_refresh();
         self.poll_playback(ctx);
         self.images.poll(ctx);
         self.settings_animation(ctx);
         let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
-        if refresh && feed_shortcuts_enabled(self.screen, self.settings_visible()) {
+        #[cfg(windows)]
+        let cookie_popup_open = self.cookie_popup_open();
+        #[cfg(not(windows))]
+        let cookie_popup_open = false;
+        if refresh
+            && !cookie_popup_open
+            && feed_shortcuts_enabled(self.screen, self.settings_visible())
+        {
             self.load_feed(ctx);
         }
         self.player_bounds = None;
@@ -1141,13 +1362,29 @@ impl eframe::App for FeedlessApp {
             self.header(ctx);
             self.central_panel(ctx);
             self.settings_popup(ctx);
+            #[cfg(windows)]
+            self.cookie_setup_popup(ctx);
         }
         #[cfg(target_os = "windows")]
         self.sync_player(ctx, _frame);
+        #[cfg(windows)]
+        if self.cookie_check.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         if self.busy() || self.playback.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
+}
+
+#[cfg(windows)]
+fn default_cookie_snapshot(
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<u8>>, crate::cookie_bridge::Failure> {
+    if !crate::cookie_bridge::default_browser_running(cancel) {
+        return Ok(None);
+    }
+    crate::cookie_bridge::snapshot_result(cancel).map(Some)
 }
 
 fn feed_shortcuts_enabled(screen: Screen, settings_visible: bool) -> bool {
@@ -2574,7 +2811,7 @@ mod tests {
             state_path: Some(directory.join("state.json")),
             ..Default::default()
         };
-        app.preferences.remember_connected_cookies = true;
+        app.preferences.cookie_setup_completed = true;
         for source in [
             crate::stream::CookieSource::ConnectedBrowser,
             crate::stream::CookieSource::File(directory.join("external-cookies.txt")),
@@ -2589,7 +2826,7 @@ mod tests {
             assert!(
                 load_preferences(&app.state_path)
                     .unwrap()
-                    .remember_connected_cookies
+                    .cookie_setup_completed
             );
         }
         let cache = serde_json::to_value(app.local_state()).unwrap();
@@ -2714,7 +2951,7 @@ mod tests {
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(value.as_object().unwrap().len(), 4);
             assert_eq!(value["cookies"], "DefaultBrowser");
-            assert_eq!(value["remember_connected_cookies"], false);
+            assert_eq!(value["cookie_setup_completed"], false);
             assert_eq!(value["volume"], serde_json::Value::Null);
             assert_eq!(value["theme"], serde_json::to_value(theme).unwrap());
             assert!(!path.with_extension("tmp").exists());
