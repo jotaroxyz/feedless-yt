@@ -15,7 +15,10 @@ use std::{
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::private::{protect_directory, random_token};
+use crate::{
+    logging,
+    private::{protect_directory, random_token},
+};
 
 #[cfg(windows)]
 const HOST_NAME: &str = "com.feedless_yt.cookies";
@@ -377,7 +380,15 @@ pub(crate) fn snapshot_result(cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
         return Err(Failure::Cancelled);
     }
     let directory = connector_directory().map_err(|_| Failure::Disconnected)?;
-    snapshot_from(&directory.join("connection.json"), cancel)
+    logging::debug("asking the browser connector for fresh cookies");
+    let result = snapshot_from(&directory.join("connection.json"), cancel);
+    match &result {
+        Ok(_) => logging::debug("received fresh browser connector cookies"),
+        Err(failure) => logging::debug(format!(
+            "browser connector cookie request failed: {failure:?}"
+        )),
+    }
+    result
 }
 
 fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
@@ -400,6 +411,7 @@ fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
         return Err(Failure::InvalidResponse);
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, descriptor.port));
+    logging::debug("connecting to the browser connector");
     let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(1))
         .map_err(|_| Failure::Disconnected)?;
     let response = (|| -> io::Result<Reply> {
@@ -430,7 +442,12 @@ fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
         }
     })? {
         Reply::Cookies { cookies } => netscape(&cookies, now()),
-        Reply::Error { code } => Err(code),
+        Reply::Error { code } => {
+            logging::debug(format!(
+                "the browser connector refused cookies with {code:?}"
+            ));
+            Err(code)
+        }
     }
 }
 

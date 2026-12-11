@@ -7,7 +7,7 @@
 - [main.rs](main.rs) dispatches native cookie-host/installer startup before the GUI; [app.rs](app.rs) owns state, workers, persistence coordination, and platform actions, including those invoked by the child UI.
 - [cookie_bridge.rs](cookie_bridge.rs) owns the Windows per-user native messaging connector, installation, private discovery, and fresh YouTube cookie snapshots; [private.rs](private.rs) owns shared private-directory protection and capability generation.
 - [auth.rs](auth.rs) and [storage.rs](storage.rs) own authentication and persistence; [model.rs](model.rs), [rss.rs](rss.rs), and [youtube.rs](youtube.rs) own feed data and requests.
-- [images.rs](images.rs) and [theme.rs](theme.rs) own image loading and appearance; [player.rs](player.rs) and [player.html](player.html) own trusted Windows HTML5 playback. [stream.rs](stream.rs) owns yt-dlp extraction, private cookie handling, and the media proxy; [process.rs](process.rs) owns subprocess trees. rendering is delegated below.
+- [images.rs](images.rs) and [theme.rs](theme.rs) own image loading and appearance; [logging.rs](logging.rs) owns session log files and console mirroring; [player.rs](player.rs) and [player.html](player.html) own trusted Windows HTML5 playback. [stream.rs](stream.rs) owns yt-dlp extraction, private cookie handling, and the media proxy; [process.rs](process.rs) owns subprocess trees. rendering is delegated below.
 
 ## Local Contracts
 
@@ -18,8 +18,9 @@
 - persist refresh token and OAuth client in the keyring; access tokens remain in the in-memory `Session`. `state.json` has no credentials; separate `preferences.json` survives logout. use `storage::save_json` for temporary-file-and-rename saves.
 - `LocalState` also holds local-only watch history (most recent 20) and per-video watch progress (position/duration seconds). opening a video with saved progress below its duration resumes at that position (finished videos restart); the player reports progress back over IPC, autosaving at most every 30 s and flushing on player close, video switch, playback error, and app exit. progress is cleared on logout.
 - attempt logout revocation, cache cleanup, and credential deletion independently; keep local failures retryable.
-- all persistent app data (feed cache, preferences, connector discovery/extension, remembered session, transient playback files) lives under the per-user local data dir `jotaroxyz/feedless-yt` (Windows `%LOCALAPPDATA%\jotaroxyz\feedless-yt`); `storage::ensure_app_data_dir`/`state_path` creates it before any file is written. no migration from older locations.
+- all persistent app data (feed cache, preferences, connector discovery/extension, remembered session, session logs, transient playback files) lives under the per-user local data dir `jotaroxyz/feedless-yt` (Windows `%LOCALAPPDATA%\jotaroxyz\feedless-yt`); `storage::ensure_app_data_dir`/`state_path` creates it before any file is written. no migration from older locations.
 - `storage::discover_client` reads `google_secret.json` beside the executable; only a missing runtime file permits the debug package-root fallback. invalid/unreadable runtime files are authoritative errors; saved client credentials bypass discovery.
+- `logging::init` runs once per GUI start, after the native cookie host dispatch: it opens `<app data>/logs/feedless-yt.exe_DD-MM-YYYY_HH_MM_SS.log`, deletes log files whose name timestamp is at least seven days old, and mirrors records to stderr with ANSI level colors only in debug builds. the folder and every log file in it are restricted to the current user through `private::protect_directory`; a failed restriction is a warning and never blocks logging. tests and the cookie native host never initialize logging and write nothing. surface errors through `fail`/`preference_fail` and user-actionable status through `notify`; diagnostic progress stays log-only. stream/connector debug records cover the cookie source, remembered-session fallback and retry, extraction, and track counts; log fixed messages, counts, and failure codes only — never cookies, tokens, capability ports, or media URLs.
 - login uses browser authorization, loopback callback, PKCE, state validation, and bounded callback handling; save credentials before reporting login success.
 - validate channel/video IDs at request and player boundaries. retain bounded RSS HTTP handling and HTTPS-only image redirects, bounded download, and bounded decode.
 - keep one memory-only `ImageCache` per egui context; reject stale results by request identity and retain image fallbacks.
@@ -43,7 +44,7 @@
 
 ## Verification
 
-- use inline tests in the linked modules; coordination filter: `cargo test --locked app::tests::`.
+- use inline tests in the linked modules; coordination filter: `cargo test --locked app::tests::`. log file naming and retention: `cargo test --locked logging::tests::`.
 - focused module filter: `cargo test --locked <module>::tests::`, replacing `<module>` with the owning module above. `player` tests are Windows-only; `node --test src/player.test.cjs` checks paired transport and page controls. repository-wide checks and live verification remain root-owned.
 
 ## Child DOX Index

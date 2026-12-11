@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use tiny_http::{HTTPVersion, Header, Response, StatusCode};
 use url::Url;
 
-use crate::private::{protect_directory, random_token};
+use crate::{
+    logging,
+    private::{protect_directory, random_token},
+};
 
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const ERROR_LIMIT: usize = 64 * 1024;
@@ -94,6 +97,10 @@ pub(crate) fn resolve(
         CookieSource::DefaultBrowser => default_browser(&cancel)?,
         other => other.clone(),
     };
+    logging::debug(format!(
+        "resolving video {id} with {}",
+        cookie_source_label(&source)
+    ));
     let directory = if source == CookieSource::None {
         None
     } else {
@@ -141,11 +148,15 @@ pub(crate) fn resolve(
     }
 
     let directory_path = directory.as_ref().map(|dir| dir.0.as_path());
+    logging::debug("extracting video metadata with yt-dlp");
     let mut info = extract_video_info(id, &source, jar_path.as_deref(), directory_path, &cancel);
     #[cfg(windows)]
     if info.is_err() && used_cached_session {
         // The remembered session did not pass extraction; retry once with a
         // fresh live snapshot instead of failing playback outright.
+        logging::debug(
+            "remembered browser session failed extraction; retrying with a live connector snapshot",
+        );
         let live = live_connector_cookies(
             &cancel,
             remember_connected_cookies,
@@ -168,10 +179,15 @@ pub(crate) fn resolve(
     }
     let info = info?;
     let (videos, audio) = select_tracks(&info)?;
+    logging::debug(format!(
+        "selected {} video track(s) and {} audio stream(s)",
+        videos.len(),
+        usize::from(audio.is_some())
+    ));
     #[cfg(windows)]
     if let Some(bytes) = fresh_connector_cookies {
-        if remember_connected_cookies {
-            let _ = crate::cookie_cache::store(&bytes, &cancel);
+        if remember_connected_cookies && crate::cookie_cache::store(&bytes, &cancel).is_ok() {
+            logging::debug("stored the remembered browser session");
         }
     }
     let jar = Arc::new(Jar::default());
@@ -218,6 +234,19 @@ pub(crate) fn resolve(
     })
 }
 
+fn cookie_source_label(source: &CookieSource) -> &'static str {
+    match source {
+        CookieSource::DefaultBrowser => "the default browser",
+        CookieSource::ConnectedBrowser => "the connected browser",
+        CookieSource::Chrome => "Chrome cookies",
+        CookieSource::Edge => "Edge cookies",
+        CookieSource::Firefox => "Firefox cookies",
+        CookieSource::Brave => "Brave cookies",
+        CookieSource::File(_) => "the selected cookie file",
+        CookieSource::None => "no cookies",
+    }
+}
+
 #[cfg(windows)]
 fn live_connector_cookies(
     cancel: &AtomicBool,
@@ -242,12 +271,18 @@ fn connector_cookies(
 ) -> Result<(Vec<u8>, bool)> {
     if remember_connected_cookies {
         if let Some(bytes) = crate::cookie_cache::load(cancel) {
+            logging::debug("using the remembered browser session for cookies");
             return Ok((bytes, true));
         }
+        logging::debug("no remembered browser session; asking the connector for cookies");
     }
     match live_connector_cookies(cancel, remember_connected_cookies, fresh_connector_cookies) {
         Ok(bytes) => Ok((bytes, false)),
         Err(failure) if remember_connected_cookies && failure.cache_fallback_allowed() => {
+            logging::debug(format!(
+                "connector unavailable ({}); retrying with the remembered browser session",
+                failure.message()
+            ));
             match crate::cookie_cache::load(cancel) {
                 Some(bytes) => Ok((bytes, true)),
                 None => Err(anyhow!(failure.message())),

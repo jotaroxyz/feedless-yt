@@ -10,6 +10,7 @@ mod cookie_bridge;
 #[cfg(windows)]
 mod cookie_cache;
 mod images;
+mod logging;
 mod model;
 #[cfg(target_os = "windows")]
 mod player;
@@ -29,6 +30,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    logging::init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])

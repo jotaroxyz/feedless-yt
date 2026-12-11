@@ -2,7 +2,7 @@
 use crate::player;
 use crate::{
     auth::{login_flow, revoke_token, session_access, Credentials, OAuthClient, Session},
-    images,
+    images, logging,
     model::{
         merge_video_metadata, record_watch_progress, resume_position_seconds, same_selection,
         validate_video_id, video_thumbnail_url, LocalState, Profile, Subscription, Video,
@@ -225,6 +225,26 @@ fn monitor_pixels(ctx: &egui::Context) -> Option<(u32, u32)> {
 }
 
 impl FeedlessApp {
+    /// user-facing error that is also recorded in the session log.
+    fn fail(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        logging::error(&message);
+        self.error = Some(message);
+    }
+
+    /// user-facing status that is also recorded in the session log.
+    fn notify(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        logging::info(&message);
+        self.notice = Some(message);
+    }
+
+    fn preference_fail(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        logging::error(&message);
+        self.preference_error = Some(message);
+    }
+
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_ui(&cc.egui_ctx);
         let mut app = Self {
@@ -235,10 +255,15 @@ impl FeedlessApp {
         app.state_path = path.clone();
         match load_state(&path) {
             Ok(state) => app.restore_state(state),
-            Err(error) => app.error = Some(format!("Could not read saved feed: {error}")),
+            Err(error) => app.fail(format!("Could not read saved feed: {error}")),
         }
         app.restore_sign_in(load_credentials(), discover_client);
         app.restore_preferences(&cc.egui_ctx);
+        logging::debug(format!(
+            "restored {} selected channel(s) and {} cached video(s)",
+            app.selected_channels.len(),
+            app.videos.len()
+        ));
         app.load_profile(&cc.egui_ctx);
         if !app.selected_channels.is_empty() {
             app.load_feed(&cc.egui_ctx);
@@ -248,7 +273,7 @@ impl FeedlessApp {
 
     fn start_stream(&mut self, video: &Video, ctx: &egui::Context) {
         if let Err(error) = validate_video_id(&video.video_id) {
-            self.error = Some(error.to_string());
+            self.fail(error.to_string());
             return;
         }
         #[cfg(target_os = "windows")]
@@ -270,6 +295,7 @@ impl FeedlessApp {
         state.last_progress_save = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         let start_seconds = resume_position_seconds(&self.watch_progress, video);
+        logging::info(format!("opening video {}", video.video_id));
         self.playing = Some(video.clone());
         self.error = None;
         self.notice = None;
@@ -360,11 +386,11 @@ impl FeedlessApp {
                     Ok(media) => {
                         state.subscriber_count = media.subscriber_count;
                         if media.remembered_session {
-                            self.notice = Some("Using the remembered browser session.".into());
+                            logging::info("Using the remembered browser session.");
                         }
                         state.media = Some(media);
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.fail(error),
                 }
             }
         }
@@ -421,7 +447,7 @@ impl FeedlessApp {
                     state.fullscreen = false;
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                self.error = Some(error);
+                self.fail(error);
             }
         }
     }
@@ -440,16 +466,17 @@ impl FeedlessApp {
                 }
             }
             Ok(None) => {}
-            Err(error) => self.error = Some(format!("Could not read saved sign-in: {error}")),
+            Err(error) => self.fail(format!("Could not read saved sign-in: {error}")),
         }
         if self.client.is_none() {
             match discover_client() {
                 Ok(client) => self.client = client,
                 Err(error) => {
-                    self.error = Some(match self.error.take() {
+                    let message = match self.error.take() {
                         Some(previous) => format!("{previous}\n{error}"),
                         None => error.to_string(),
-                    });
+                    };
+                    self.fail(message);
                 }
             }
         }
@@ -490,10 +517,12 @@ impl FeedlessApp {
     }
 
     fn persist_cache(&mut self) {
-        if let Some(path) = &self.state_path {
-            if let Err(error) = save_json(path, &self.local_state()) {
-                self.error = Some(format!("Could not save app data: {error}"));
-            }
+        let saved = self
+            .state_path
+            .as_ref()
+            .map(|path| save_json(path, &self.local_state()));
+        if let Some(Err(error)) = saved {
+            self.fail(format!("Could not save app data: {error}"));
         }
     }
 
@@ -505,7 +534,7 @@ impl FeedlessApp {
             }
             Err(error) => {
                 self.preferences = Preferences::default();
-                self.preference_error = Some(format!("Could not read theme preferences: {error}"));
+                self.preference_fail(format!("Could not read theme preferences: {error}"));
             }
         }
         apply_theme(ctx, self.preferences.theme);
@@ -519,11 +548,13 @@ impl FeedlessApp {
     }
 
     fn save_preferences(&mut self) {
-        self.preference_error = preferences_path(&self.state_path)
+        let saved = preferences_path(&self.state_path)
             .ok_or_else(|| anyhow!("app data directory is unavailable"))
-            .and_then(|path| save_json(&path, &self.preferences))
-            .err()
-            .map(|error| format!("Could not save preferences: {error}"));
+            .and_then(|path| save_json(&path, &self.preferences));
+        match saved {
+            Ok(()) => self.preference_error = None,
+            Err(error) => self.preference_fail(format!("Could not save preferences: {error}")),
+        }
     }
 
     #[cfg(windows)]
@@ -569,9 +600,9 @@ impl FeedlessApp {
                 Ok(status) => {
                     self.preferences.cookies = stream::CookieSource::ConnectedBrowser;
                     self.save_preferences();
-                    self.notice = Some(status);
+                    self.notify(status);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => self.fail(error),
             }
         }
     }
@@ -628,15 +659,14 @@ impl FeedlessApp {
                             self.pending_feed_refresh = refresh;
                             self.session = Some(session);
                             self.screen = Screen::Feed;
-                            self.notice =
-                                Some("Connected to YouTube. Loading subscriptions…".into());
+                            logging::info("Connected to YouTube. Loading subscriptions…");
                             self.error = None;
                             self.persist_cache();
                             self.load_profile(ctx);
                             self.load_subscriptions_with_access(access_token, ctx);
                         }
                         Err(message) => {
-                            self.error = Some(message);
+                            self.fail(message);
                             if refresh {
                                 self.load_feed(ctx);
                             }
@@ -676,7 +706,7 @@ impl FeedlessApp {
                             self.error = None;
                             self.persist_cache();
                         }
-                        Err(message) => self.error = Some(message),
+                        Err(message) => self.fail(message),
                     }
                     if refresh {
                         self.load_feed(ctx);
@@ -694,7 +724,7 @@ impl FeedlessApp {
                             if same_selection(&self.selected_channels, &selected) =>
                         {
                             if feed.successful_channels == 0 && !selected.is_empty() {
-                                self.notice = Some("Couldn't refresh any selected channels; keeping the previous feed.".into());
+                                logging::warn("Couldn't refresh any selected channels; keeping the previous feed.");
                             } else {
                                 merge_video_metadata(
                                     &mut feed.videos,
@@ -709,19 +739,20 @@ impl FeedlessApp {
                                 );
                                 self.videos = feed.videos;
                                 self.retain_images();
-                                self.notice = (feed.failed_channels > 0).then(|| {
-                                    format!(
+                                self.notice = None;
+                                if feed.failed_channels > 0 {
+                                    logging::warn(format!(
                                         "{} channel{} couldn't be refreshed.",
                                         feed.failed_channels,
                                         if feed.failed_channels == 1 { "" } else { "s" }
-                                    )
-                                });
+                                    ));
+                                }
                                 self.error = None;
                                 self.persist_cache();
                             }
                         }
                         Ok(_) => self.load_feed(ctx),
-                        Err(message) => self.error = Some(message),
+                        Err(message) => self.fail(message),
                     }
                 }
                 Event::Enriched {
@@ -743,11 +774,14 @@ impl FeedlessApp {
                     self.settings_open = false;
                     self.profile_open = false;
                     self.cleanup_pending = outcome.cleanup_pending();
-                    self.error = outcome.message();
-                    self.notice = self
-                        .error
-                        .is_none()
-                        .then(|| "Signed out and cleared local app data.".into());
+                    self.notice = None;
+                    match outcome.message() {
+                        Some(message) => self.fail(message),
+                        None => {
+                            self.error = None;
+                            logging::info("Signed out and cleared local app data.");
+                        }
+                    }
                 }
             }
         }
@@ -758,7 +792,7 @@ impl FeedlessApp {
 
     fn login(&mut self) {
         let Some(client) = self.client.clone() else {
-            self.error = Some("OAuth client configuration is unavailable.".into());
+            self.fail("OAuth client configuration is unavailable.");
             return;
         };
         if self.busy() {
@@ -770,7 +804,7 @@ impl FeedlessApp {
         self.active_job = Some(ActiveJob::Login);
         self.error = None;
         self.pending_feed_refresh = false;
-        self.notice = Some("Opening Google sign-in in your browser…".into());
+        self.notify("Opening Google sign-in in your browser…");
         #[cfg(test)]
         let spawn_login = self.login_worker.unwrap_or(spawn_login);
         spawn_login(client, tx);
@@ -795,14 +829,14 @@ impl FeedlessApp {
 
     fn load_subscriptions(&mut self, ctx: &egui::Context) {
         let Some(session) = self.session.clone() else {
-            self.error = Some("Sign in to refresh your subscriptions.".into());
+            self.fail("Sign in to refresh your subscriptions.");
             return;
         };
         if self.busy() {
             return;
         }
         let Some(client) = self.client.clone() else {
-            self.error = Some("OAuth client is unavailable. Please sign in again.".into());
+            self.fail("OAuth client is unavailable. Please sign in again.");
             return;
         };
         self.cancel_feed();
@@ -829,7 +863,7 @@ impl FeedlessApp {
             self.videos.clear();
             self.retain_images();
             self.persist_cache();
-            self.notice = Some("Choose channels in Settings to build your feed.".into());
+            self.notify("Choose channels in Settings to build your feed.");
             return;
         }
         self.cancel_feed();
@@ -839,6 +873,10 @@ impl FeedlessApp {
         self.event_rx = Some(rx);
         self.feed_owner = Some(owner);
         self.active_job = Some(ActiveJob::Feed);
+        logging::debug(format!(
+            "refreshing the feed for {} channel(s)",
+            selected.len()
+        ));
         spawn_feed(
             self.client.clone(),
             self.session.clone(),
@@ -897,7 +935,7 @@ impl FeedlessApp {
         self.event_rx = Some(rx);
         self.active_job = Some(ActiveJob::Logout);
         self.error = None;
-        self.notice = Some("Signing out and clearing local data…".into());
+        self.notify("Signing out and clearing local data…");
         spawn_logout(refresh, self.state_path.clone().unwrap_or_default(), tx);
     }
 
@@ -963,7 +1001,7 @@ impl FeedlessApp {
 
     fn open_video(&mut self, video: &Video, ctx: &egui::Context) {
         if let Err(error) = validate_video_id(&video.video_id) {
-            self.error = Some(error.to_string());
+            self.fail(error.to_string());
             return;
         }
         #[cfg(target_os = "windows")]
@@ -988,7 +1026,7 @@ impl FeedlessApp {
                 "https://www.youtube.com/watch?v={}",
                 video.video_id
             )) {
-                self.error = Some(format!("Could not open video: {error}"));
+                self.fail(format!("Could not open video: {error}"));
             }
         }
     }
@@ -1037,7 +1075,7 @@ impl FeedlessApp {
             if let Some(state) = &mut self.playback {
                 state.stop();
             }
-            self.error = Some(format!("Could not open the in-app player: {error}"));
+            self.fail(format!("Could not open the in-app player: {error}"));
         }
     }
 }
@@ -1766,7 +1804,7 @@ mod tests {
                     app.poll_events(&egui::Context::default());
                     assert!(!app.cleanup_pending);
                     assert!(app.error.is_none());
-                    assert!(!app.notice.as_deref().unwrap().contains("revoked"));
+                    assert!(app.notice.is_none());
                 }
             }
         }
@@ -2051,11 +2089,7 @@ mod tests {
         .unwrap();
         app.poll_events(&egui::Context::default());
         assert_eq!(app.videos[0].title, "previous");
-        assert!(app
-            .notice
-            .as_deref()
-            .unwrap()
-            .contains("Couldn't refresh any"));
+        assert!(app.notice.is_none());
 
         merge_video_metadata(
             &mut app.videos,

@@ -18,7 +18,7 @@ pub(crate) fn protect_directory(path: &Path, cancel: &AtomicBool) -> Result<()> 
     if cancel.load(Ordering::Acquire) {
         bail!("Playback cancelled");
     }
-    protect(path).map_err(|_| anyhow!("Cannot protect the private cookie directory"))
+    protect(path).map_err(|_| anyhow!("Cannot protect the private directory"))
 }
 
 #[cfg(unix)]

@@ -1439,7 +1439,7 @@ impl FeedlessApp {
                                     self.save_preferences();
                                     if !self.preferences.remember_connected_cookies {
                                         if let Err(error) = crate::cookie_cache::forget() {
-                                            self.preference_error = Some(error.to_string());
+                                            self.preference_fail(error.to_string());
                                         }
                                     }
                                 }
@@ -1449,8 +1449,10 @@ impl FeedlessApp {
                                         .clicked()
                                 {
                                     match crate::cookie_cache::forget() {
-                                        Ok(()) => self.notice = Some("Saved browser session forgotten.".into()),
-                                        Err(error) => self.preference_error = Some(error.to_string()),
+                                        Ok(()) => {
+                                            crate::logging::info("Saved browser session forgotten.")
+                                        }
+                                        Err(error) => self.preference_fail(error.to_string()),
                                     }
                                 }
                             }
