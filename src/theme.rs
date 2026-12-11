@@ -85,6 +85,8 @@ pub(crate) fn configure_ui(ctx: &egui::Context) {
 
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+        // twice egui's default button padding.
+        style.spacing.button_padding = Vec2::new(8.0, 2.0);
         style.animation_time = 0.18;
     });
 }
@@ -122,8 +124,12 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
         let fill = visuals.window_fill.lerp_to_gamma(neutral, amount);
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        widget.bg_stroke.color = border;
+        // three times egui's default widget rounding.
+        widget.rounding *= 3.0;
     }
+    // no resting border; hovered/active keep the accent stroke (also the focus ring).
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    visuals.widgets.open.bg_stroke = Stroke::NONE;
     visuals.extreme_bg_color = palette.background;
     visuals.faint_bg_color = palette.background.lerp_to_gamma(palette.accent, 0.08);
     visuals.code_bg_color = palette.background;
@@ -163,7 +169,7 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
 #[cfg(test)]
 mod tests {
     use super::{configure_ui, Theme};
-    use eframe::egui::{self, Color32};
+    use eframe::egui::{self, Color32, Stroke, Vec2};
     use std::collections::HashSet;
 
     const VIOLET: Color32 = Color32::from_rgb(180, 78, 255);
@@ -206,6 +212,7 @@ mod tests {
             super::apply_theme(&ctx, theme);
             let visuals = &ctx.style().visuals;
             assert_eq!(ctx.style().animation_time, 0.18);
+            assert_eq!(ctx.style().spacing.button_padding, Vec2::new(8.0, 2.0));
             assert_eq!(visuals.dark_mode, palette.dark);
             assert_eq!(visuals.panel_fill, palette.background);
             assert_eq!(visuals.selection.bg_fill, palette.accent);
@@ -270,6 +277,14 @@ mod tests {
             {
                 assert!(control_colors.insert((state, widget.weak_bg_fill)));
                 assert_eq!(widget.bg_fill, widget.weak_bg_fill);
+                assert_eq!(
+                    widget.rounding,
+                    egui::Rounding::same([6.0, 9.0, 6.0, 6.0][state])
+                );
+                match state {
+                    0 | 3 => assert_eq!(widget.bg_stroke, Stroke::NONE),
+                    _ => assert_eq!(widget.bg_stroke, Stroke::new(1.0_f32, palette.accent)),
+                }
                 assert_ne!(widget.weak_bg_fill, visuals.window_fill);
                 let row_fill = widget
                     .weak_bg_fill
