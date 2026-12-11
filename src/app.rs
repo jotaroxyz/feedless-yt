@@ -256,13 +256,26 @@ impl FeedlessApp {
         let id = video.video_id.clone();
         let cookies = self.preferences.cookies.clone();
         let remember_cookies = self.preferences.remember_connected_cookies;
+        let palette = self.preferences.theme.palette();
+        let background = (
+            palette.background.r(),
+            palette.background.g(),
+            palette.background.b(),
+        );
         let cancel = state.cancel.clone();
         let (tx, rx) = mpsc::channel();
         state.result = Some(rx);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = stream::resolve(&id, &cookies, remember_cookies, start_seconds, cancel)
-                .map_err(|error| error.to_string());
+            let result = stream::resolve(
+                &id,
+                &cookies,
+                remember_cookies,
+                start_seconds,
+                background,
+                cancel,
+            )
+            .map_err(|error| error.to_string());
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -949,8 +962,19 @@ impl FeedlessApp {
         let Some(bounds) = self.player_bounds else {
             return;
         };
+        // the native child is not clipped by egui paint, so clip it to the
+        // area below the header (the whole screen while fullscreen).
+        let screen = ctx.screen_rect();
+        let clip = if self.playback.as_ref().is_some_and(|state| state.fullscreen) {
+            screen
+        } else {
+            egui::Rect::from_min_max(
+                egui::pos2(screen.min.x, screen.min.y + HEADER_HEIGHT),
+                screen.max,
+            )
+        };
         let result = if let Some(player) = &mut self.player {
-            player.set_bounds(bounds, ctx.zoom_factor(), !self.profile_open)
+            player.set_bounds(bounds, clip, ctx.zoom_factor(), !self.profile_open)
         } else if self.profile_open {
             return;
         } else {
@@ -959,6 +983,7 @@ impl FeedlessApp {
                 ctx,
                 &media.page_url,
                 bounds,
+                clip,
                 &self.preferences.theme.palette(),
             )
             .map(|player| self.player = Some(player))
@@ -1001,12 +1026,32 @@ impl eframe::App for FeedlessApp {
             self.load_feed(ctx);
         }
         self.player_bounds = None;
+        #[cfg(target_os = "windows")]
+        if self.playing.is_some()
+            && !self.profile_open
+            && ctx.input(|input| input.modifiers.alt && input.key_pressed(egui::Key::Enter))
+        {
+            // the page handles this too when the webview has focus; whichever
+            // side receives the key syncs the other to the same state.
+            let fullscreen = !self.playback.as_ref().is_some_and(|state| state.fullscreen);
+            if let Some(state) = &mut self.playback {
+                state.fullscreen = fullscreen;
+            }
+            if let Some(player) = &self.player {
+                let _ = player.set_fullscreen(fullscreen);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        }
         let fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
         if fullscreen {
             self.player_bounds = Some(ctx.screen_rect());
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 if let Some(state) = &mut self.playback {
                     state.fullscreen = false;
+                }
+                #[cfg(target_os = "windows")]
+                if let Some(player) = &self.player {
+                    let _ = player.set_fullscreen(false);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }

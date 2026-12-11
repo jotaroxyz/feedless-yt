@@ -79,6 +79,7 @@ pub(crate) fn resolve(
     source: &CookieSource,
     remember_connected_cookies: bool,
     start_seconds: u64,
+    background: (u8, u8, u8),
     cancel: Arc<AtomicBool>,
 ) -> Result<Media> {
     crate::model::validate_video_id(id)?;
@@ -160,7 +161,7 @@ pub(crate) fn resolve(
         }
     }
     let info = info?;
-    let (video, audio) = select_streams(&info)?;
+    let (videos, audio) = select_tracks(&info)?;
     #[cfg(windows)]
     if let Some(bytes) = fresh_connector_cookies {
         if remember_connected_cookies {
@@ -187,7 +188,11 @@ pub(crate) fn resolve(
         }))
         .build()
         .map_err(|_| anyhow!("Cannot initialize secure playback networking"))?;
-    let server = Server::new(client, video, audio, start_seconds, cancel)?;
+    let background = format!(
+        "#{:02x}{:02x}{:02x}",
+        background.0, background.1, background.2
+    );
+    let server = Server::new(client, videos, audio, start_seconds, background, cancel)?;
     Ok(Media {
         page_url: format!("http://{}/{}/", server.state.host, server.state.token),
         subscriber_count: info.channel_follower_count,
@@ -780,6 +785,11 @@ struct Stream {
     headers: HeaderMap,
 }
 
+struct VideoTrack {
+    stream: Stream,
+    label: String,
+}
+
 fn allowed_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
@@ -843,16 +853,75 @@ fn rank_number(number: Option<f64>) -> u64 {
         .unwrap_or(0)
 }
 
-fn video_rank(format: &Format) -> [u64; 4] {
-    [
+fn track_rank(format: &Format) -> (u64, u64, u64, u8, u64) {
+    (
         rank_number(format.height),
         rank_number(format.width),
         rank_number(format.fps),
+        codec_preference(format),
         rank_number(format.tbr),
-    ]
+    )
 }
 
-fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>)> {
+fn quality_label(format: &Format) -> String {
+    let Some(height) = format
+        .height
+        .filter(|height| height.is_finite() && *height > 0.0)
+    else {
+        return "Unknown".to_owned();
+    };
+    let label = format!("{}p", height.round() as u64);
+    let fps = format
+        .fps
+        .filter(|fps| fps.is_finite() && *fps > 30.0)
+        .map(|fps| fps.round() as u64);
+    match fps {
+        Some(fps) => format!("{label}{fps}"),
+        None => label,
+    }
+}
+
+fn codec_preference(format: &Format) -> u8 {
+    let codec = format.vcodec.as_deref().unwrap_or("");
+    if codec == "h264" || codec.starts_with("avc1.") {
+        2
+    } else {
+        1
+    }
+}
+
+fn rounded(number: Option<f64>) -> u64 {
+    number
+        .filter(|number| number.is_finite() && *number > 0.0)
+        .map(|number| number.round() as u64)
+        .unwrap_or(0)
+}
+
+/// Every supported format at a distinct resolution/fps, best first. Duplicate
+/// codecs for one size collapse to the preferred codec so the menu stays short.
+fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrack>> {
+    let mut candidates = formats;
+    candidates.sort_by_key(|format| track_rank(format));
+    candidates.reverse();
+    let mut seen = Vec::new();
+    let mut tracks = Vec::new();
+    for format in candidates {
+        // fps up to 30 shares one label, so it shares one track.
+        let fps = rounded(format.fps);
+        let key = (rounded(format.height), if fps > 30 { fps } else { 0 });
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        tracks.push(VideoTrack {
+            stream: make_stream(format, info)?,
+            label: quality_label(format),
+        });
+    }
+    Ok(tracks)
+}
+
+fn select_tracks(info: &VideoInfo) -> Result<(Vec<VideoTrack>, Option<Stream>)> {
     if info.is_live == Some(true)
         || matches!(
             info.live_status.as_deref(),
@@ -867,24 +936,33 @@ fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>)> {
         .filter(|format| direct(format) && absent(&format.vcodec) && audio_codec(format))
         .max_by_key(|format| [rank_number(format.abr), rank_number(format.tbr)]);
     if let Some(audio) = audio {
-        if let Some(video) = info
+        let separate: Vec<&Format> = info
             .formats
             .iter()
             .filter(|format| direct(format) && video_codec(format) && absent(&format.acodec))
-            .max_by_key(|format| video_rank(format))
-        {
-            return Ok((make_stream(video, info)?, Some(make_stream(audio, info)?)));
+            .collect();
+        if !separate.is_empty() {
+            return Ok((
+                build_tracks(separate, info)?,
+                Some(make_stream(audio, info)?),
+            ));
         }
     }
-    if let Some(combined) = info
+    let combined: Vec<&Format> = info
         .formats
         .iter()
         .filter(|format| direct(format) && video_codec(format) && audio_codec(format))
-        .max_by_key(|format| video_rank(format))
-    {
-        return Ok((make_stream(combined, info)?, None));
+        .collect();
+    if !combined.is_empty() {
+        return Ok((build_tracks(combined, info)?, None));
     }
     bail!("No supported direct VP9/AVC video with AAC/Opus audio is available; update yt-dlp or try another video")
+}
+
+#[cfg(test)]
+fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>)> {
+    let (mut videos, audio) = select_tracks(info)?;
+    Ok((videos.remove(0).stream, audio))
 }
 
 fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream> {
@@ -943,9 +1021,10 @@ struct State {
     token: String,
     client: Client,
     runtime: tokio::runtime::Runtime,
-    video: Stream,
+    videos: Vec<VideoTrack>,
     audio: Option<Stream>,
     start_seconds: u64,
+    background: String,
     stop: AtomicBool,
     cancel: Arc<AtomicBool>,
     sockets: Mutex<Vec<Option<TcpStream>>>,
@@ -973,9 +1052,10 @@ struct Server {
 impl Server {
     fn new(
         client: Client,
-        video: Stream,
+        videos: Vec<VideoTrack>,
         audio: Option<Stream>,
         start_seconds: u64,
+        background: String,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self> {
         check_cancel(&cancel)?;
@@ -999,9 +1079,10 @@ impl Server {
             token: random_token(),
             client,
             runtime,
-            video,
+            videos,
             audio,
             start_seconds,
+            background,
             stop: AtomicBool::new(false),
             cancel,
             sockets: Mutex::new((0..WORKERS).map(|_| None).collect()),
@@ -1252,6 +1333,16 @@ fn local_reply(socket: &mut TcpStream, status: u16, mime: &str, body: &[u8], hea
     let _ = response.raw_print(socket, HTTPVersion(1, 1), &[], head, None);
 }
 
+fn video_index(rest: &str) -> Option<usize> {
+    if rest.is_empty() {
+        return Some(0);
+    }
+    rest.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| rest.parse::<usize>().ok())
+        .flatten()
+}
+
 fn serve(socket: &mut TcpStream, state: &State) {
     let request = match read_request(socket, state) {
         Ok(request) => request,
@@ -1276,11 +1367,28 @@ fn serve(socket: &mut TcpStream, state: &State) {
             request.head,
         );
     } else if request.path == format!("{base}media.json") {
-        let body = format!(
-            "{{\"audio\":{},\"startSeconds\":{}}}",
-            state.audio.is_some(),
-            state.start_seconds
-        );
+        let qualities: Vec<_> = state
+            .videos
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                serde_json::json!({
+                    "label": track.label,
+                    "source": if index == 0 {
+                        "video".to_owned()
+                    } else {
+                        format!("video{index}")
+                    },
+                })
+            })
+            .collect();
+        let body = serde_json::json!({
+            "audio": state.audio.is_some(),
+            "startSeconds": state.start_seconds,
+            "background": state.background,
+            "qualities": qualities,
+        })
+        .to_string();
         local_reply(
             socket,
             200,
@@ -1289,10 +1397,11 @@ fn serve(socket: &mut TcpStream, state: &State) {
             request.head,
         );
     } else {
-        let stream = if request.path == format!("{base}video") {
-            Some(&state.video)
-        } else if request.path == format!("{base}audio") {
+        let video_path = format!("{base}video");
+        let stream = if request.path == format!("{base}audio") {
             state.audio.as_ref()
+        } else if let Some(rest) = request.path.strip_prefix(&video_path) {
+            video_index(rest).and_then(|index| state.videos.get(index).map(|track| &track.stream))
         } else {
             None
         };
@@ -1665,6 +1774,39 @@ mod tests {
     }
 
     #[test]
+    fn tracks_list_every_resolution_best_first_and_dedupe_codecs() {
+        let mut avc = format(
+            720,
+            "avc1.4d401f",
+            "none",
+            "https://v.googlevideo.com/avc720",
+        );
+        avc["ext"] = json!("mp4");
+        let mut vp9_720 = format(720, "vp9", "none", "https://v.googlevideo.com/vp9720");
+        vp9_720["tbr"] = json!(9999);
+        let mut fast = format(1080, "vp9", "none", "https://v.googlevideo.com/vp91080p60");
+        fast["fps"] = json!(60);
+        let info: VideoInfo = serde_json::from_value(json!({"formats":[
+            format(360,"vp9","none","https://v.googlevideo.com/360"),
+            vp9_720,
+            avc,
+            format(1080,"vp9","none","https://v.googlevideo.com/vp91080"),
+            fast,
+            format(0,"none","opus","https://v.googlevideo.com/audio")
+        ]}))
+        .unwrap();
+        let (tracks, audio) = select_tracks(&info).unwrap();
+        assert!(audio.is_some());
+        let labels: Vec<_> = tracks.iter().map(|track| track.label.as_str()).collect();
+        assert_eq!(labels, ["1080p60", "1080p", "720p", "360p"]);
+        // duplicate 720p collapses to the preferred AVC/mp4 format, even
+        // against a much higher-bitrate VP9 track.
+        assert_eq!(tracks[2].stream.url.path(), "/avc720");
+        let (best, _) = select_streams(&info).unwrap();
+        assert_eq!(best.url.path(), "/vp91080p60");
+    }
+
+    #[test]
     fn urls_manifests_live_and_unsupported_codecs_are_rejected() {
         for url in [
             "http://v.googlevideo.com/x",
@@ -1977,9 +2119,13 @@ mod tests {
         };
         Server::new(
             Client::builder().no_proxy().build().unwrap(),
-            stream,
+            vec![VideoTrack {
+                stream,
+                label: "1080p".to_owned(),
+            }],
             None,
             42,
+            "#102030".to_owned(),
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap()
@@ -2007,7 +2153,9 @@ mod tests {
         let base = format!("/{}/", server.state.token);
         let response = request(&server, &format!("{base}media.json"), "GET");
         assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.ends_with("{\"audio\":false,\"startSeconds\":42}"));
+        assert!(response.ends_with(
+            "{\"audio\":false,\"background\":\"#102030\",\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42}"
+        ));
         let response = request(&server, &base, "HEAD");
         assert!(response.starts_with("HTTP/1.1 200"));
         assert!(response.ends_with("\r\n\r\n"));
@@ -2287,9 +2435,13 @@ mod tests {
         };
         let server = Server::new(
             Client::builder().no_proxy().build().unwrap(),
-            stream,
+            vec![VideoTrack {
+                stream,
+                label: "1080p".to_owned(),
+            }],
             None,
             0,
+            "#000000".to_owned(),
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

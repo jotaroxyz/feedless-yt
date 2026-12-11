@@ -8,7 +8,7 @@ use std::sync::{
 use url::Url;
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
-    NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 const PLAYBACK_ERROR: &str = "Playback failed. Retry playback.";
@@ -28,6 +28,7 @@ pub struct Player {
     error: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<(u64, u64)>>>,
     bounds: Rect,
+    clip: Rect,
     zoom: f32,
     visible: bool,
 }
@@ -38,6 +39,7 @@ impl Player {
         ctx: &egui::Context,
         page_url: &str,
         bounds: Rect,
+        clip: Rect,
         palette: &Palette,
     ) -> Result<Self> {
         let trusted = trusted_page(page_url)?;
@@ -91,16 +93,19 @@ impl Player {
             })
             .build_as_child(frame)
             .map_err(|_| anyhow::anyhow!("Cannot open the playback window"))?;
-        Ok(Self {
+        let player = Self {
             view,
             refresh_requested,
             fullscreen_requested,
             error,
             progress,
             bounds,
+            clip,
             zoom: ctx.zoom_factor(),
             visible: true,
-        })
+        };
+        player.apply_clip(bounds, clip, ctx.zoom_factor())?;
+        Ok(player)
     }
 
     pub fn take_refresh_request(&self) -> bool {
@@ -125,15 +130,51 @@ impl Player {
         self.progress.lock().ok().and_then(|mut slot| slot.take())
     }
 
-    pub fn set_bounds(&mut self, bounds: Rect, zoom: f32, visible: bool) -> Result<()> {
-        if self.bounds != bounds || self.zoom != zoom {
+    pub fn set_fullscreen(&self, value: bool) -> Result<()> {
+        self.view
+            .evaluate_script(&format!(
+                "window.feedlessSetFullscreen && window.feedlessSetFullscreen({value})"
+            ))
+            .map_err(|_| anyhow::anyhow!("Cannot sync player fullscreen"))
+    }
+
+    pub fn set_bounds(&mut self, bounds: Rect, clip: Rect, zoom: f32, visible: bool) -> Result<()> {
+        if self.bounds != bounds || self.clip != clip || self.zoom != zoom {
             self.view.set_bounds(logical_bounds(bounds, zoom))?;
+            self.apply_clip(bounds, clip, zoom)?;
             self.bounds = bounds;
+            self.clip = clip;
             self.zoom = zoom;
         }
         if self.visible != visible {
             self.view.set_visible(visible)?;
             self.visible = visible;
+        }
+        Ok(())
+    }
+
+    fn apply_clip(&self, bounds: Rect, clip: Rect, zoom: f32) -> Result<()> {
+        // egui clips by repainting; the native child is only clipped by the
+        // parent window, so region-clip it to the visible content area.
+        // the region uses physical pixels relative to the view origin.
+        let hwnd = self.view.hwnd().0;
+        let (x1, y1, x2, y2) = unsafe {
+            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+            let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
+            region_rect(
+                logical_bounds(bounds, zoom),
+                logical_bounds(clip, zoom),
+                scale,
+            )
+        };
+        let region = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2) };
+        if region.is_null() {
+            bail!("Cannot clip the playback window");
+        }
+        let applied = unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, region, 1) };
+        if applied == 0 {
+            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
+            bail!("Cannot clip the playback window");
         }
         Ok(())
     }
@@ -204,6 +245,31 @@ fn progress_message(body: &str) -> Option<Message> {
         value.parse().ok()
     };
     Some(Message::Progress(parse(position)?, parse(duration)?))
+}
+
+fn logical_xy(rect: wry::Rect) -> (f64, f64, f64, f64) {
+    let (x, y) = match rect.position {
+        wry::dpi::Position::Logical(position) => (position.x, position.y),
+        wry::dpi::Position::Physical(position) => (f64::from(position.x), f64::from(position.y)),
+    };
+    let (width, height) = match rect.size {
+        wry::dpi::Size::Logical(size) => (size.width, size.height),
+        wry::dpi::Size::Physical(size) => (f64::from(size.width), f64::from(size.height)),
+    };
+    (x, y, width, height)
+}
+
+/// Intersection of the view with the clip rect, in physical pixels relative
+/// to the view origin. Empty intersections collapse to a zero-size region.
+fn region_rect(view: wry::Rect, clip: wry::Rect, scale: f64) -> (i32, i32, i32, i32) {
+    let (vx, vy, vw, vh) = logical_xy(view);
+    let (cx, cy, cw, ch) = logical_xy(clip);
+    let clamp = |value: f64, max: f64| ((value.clamp(0.0, max.max(0.0))) * scale).round() as i32;
+    let x1 = clamp(cx - vx, vw);
+    let y1 = clamp(cy - vy, vh);
+    let x2 = clamp(cx + cw - vx, vw).max(x1);
+    let y2 = clamp(cy + ch - vy, vh).max(y1);
+    (x1, y1, x2, y2)
 }
 
 fn logical_bounds(rect: Rect, zoom: f32) -> wry::Rect {
@@ -285,6 +351,22 @@ mod tests {
             assert_eq!(ipc_message(&trusted, PAGE, body), None);
         }
         assert_eq!(ipc_message(&trusted, PAGE, &"x".repeat(1024)), None);
+    }
+
+    #[test]
+    fn region_rect_intersects_view_with_clip_in_physical_pixels() {
+        let view = Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(640.0, 360.0));
+        // clip cuts the top 20 logical units off the view at 125% scaling.
+        let clip = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1200.0, 600.0));
+        assert_eq!(
+            region_rect(logical_bounds(view, 1.0), logical_bounds(clip, 1.0), 1.25),
+            (0, 25, 800, 450)
+        );
+        // fully scrolled past the clip: empty region.
+        let past = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 60.0));
+        let (_, y1, _, y2) = region_rect(logical_bounds(view, 1.0), logical_bounds(past, 1.0), 1.0);
+        assert_eq!(y2, y1);
+        assert_eq!(y1, 0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const html = fs.readFileSync(`${__dirname}/player.html`, "utf8");
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], sandbox);
-const { pairedTransport } = sandbox.module.exports;
+const { pairedTransport, formatTime } = sandbox.module.exports;
 
 class Media {
     constructor() {
@@ -24,6 +24,10 @@ class Media {
     addEventListener(name, handler) {
         if (!this.listeners.has(name)) this.listeners.set(name, []);
         this.listeners.get(name).push(handler);
+    }
+    removeEventListener(name, handler) {
+        const handlers = this.listeners.get(name) || [];
+        this.listeners.set(name, handlers.filter(item => item !== handler));
     }
     emit(name) {
         for (const handler of this.listeners.get(name) || []) handler();
@@ -48,6 +52,44 @@ function setup(paired = true) {
     const transport = pairedTransport(video, audio, message => messages.push(message));
     return { video, audio, messages, transport };
 }
+
+class El {
+    constructor() {
+        this.listeners = new Map();
+        this.attrs = {};
+        this.children = [];
+        this.classes = new Set();
+        this.classList = {
+            add: className => this.classes.add(className),
+            remove: className => this.classes.delete(className),
+            toggle: (className, force) => (force ? this.classes.add(className) : this.classes.delete(className)),
+            contains: className => this.classes.has(className)
+        };
+        this.style = { props: {}, setProperty(name, value) { this.props[name] = value; } };
+        this.value = "";
+        this.hidden = false;
+    }
+    addEventListener(name, handler) {
+        if (!this.listeners.has(name)) this.listeners.set(name, []);
+        this.listeners.get(name).push(handler);
+    }
+    emit(name, event = {}) {
+        for (const handler of this.listeners.get(name) || []) handler(event);
+    }
+    setAttribute(name, value) { this.attrs[name] = value; }
+    appendChild(child) { this.children.push(child); }
+    focus() {}
+}
+
+test("formatTime renders m:ss and h:mm:ss", () => {
+    assert.equal(formatTime(0), "0:00");
+    assert.equal(formatTime(65), "1:05");
+    assert.equal(formatTime(3599), "59:59");
+    assert.equal(formatTime(3600), "1:00:00");
+    assert.equal(formatTime(3661.9), "1:01:01");
+    assert.equal(formatTime(NaN), "0:00");
+    assert.equal(formatTime(-5), "0:00");
+});
 
 // queued media events and deferred play promises reproduce native transport races.
 test("native play and pause control both streams and mirror sound/rate", async () => {
@@ -199,30 +241,55 @@ test("drift correction follows video only during playback, and end stops both", 
     assert.equal(video.paused, true);
 });
 
-test("page forwards fullscreen and F5 to the parent without reloading", async () => {
+test("page controls seek, switch quality, and forward fullscreen/F5 without reloading", async () => {
     const video = new Media();
     const audio = new Media();
     const events = new Map();
-    const button = {
-        addEventListener(name, handler) { events.set(`button:${name}`, handler); },
-        setAttribute() {}
-    };
+    const els = {};
+    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn"]) {
+        els[id] = new El();
+    }
     const messages = [];
     const page = {
-        document: { getElementById: id => ({ video, audio, fullscreen: button })[id] },
+        document: {
+            body: new El(),
+            getElementById: id => ({ video, audio, ...els })[id],
+            createElement: () => new El()
+        },
         window: {
             ipc: { postMessage: message => messages.push(message) },
             addEventListener: (name, handler) => events.set(name, handler)
         },
-        fetch: async () => ({ ok: true, json: async () => ({ audio: true, startSeconds: 42 }) }),
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({
+                audio: true,
+                startSeconds: 42,
+                background: "#112233",
+                qualities: [
+                    { label: "1080p", source: "video" },
+                    { label: "720p", source: "video1" }
+                ]
+            })
+        }),
         AbortSignal,
         setInterval: () => 1,
-        clearInterval() {}
+        clearInterval() {},
+        setTimeout: () => 1,
+        clearTimeout() {}
     };
     vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
     await flush();
     assert.equal(video.src, "video");
     assert.equal(audio.src, "audio");
+    assert.equal(els.stage.style.background, "#112233");
+    // best quality is the default; the menu lists every offered track.
+    assert.equal(els.quality.textContent, "1080p");
+    assert.equal(els.quality.hidden, false);
+    // nothing has buffered yet, so the toggle is a disabled spinner.
+    assert.equal(els.toggle.disabled, true);
+    assert.ok(els.toggle.innerHTML.includes("spin"));
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["1080p", "720p"]);
     for (const item of [video, audio]) {
         item.readyState = 1;
         item.emit("loadedmetadata");
@@ -231,27 +298,119 @@ test("page forwards fullscreen and F5 to the parent without reloading", async ()
     video.currentTime = 47;
     video.duration = 100;
     video.emit("timeupdate");
+    assert.equal(els.time.textContent, "0:47 / 1:40");
     video.currentTime = 48;
     video.emit("timeupdate");
     assert.deepEqual(messages, ["feedless:progress:47:100"]);
     video.emit("pause");
     assert.equal(messages.at(-1), "feedless:progress:48:100");
-    events.get("button:click")();
+    // scrubbing previews the target time before committing the seek.
+    els.seek.value = "30";
+    els.seek.emit("input");
+    assert.equal(els.time.textContent, "0:30 / 1:40");
+    els.seek.emit("change");
+    assert.equal(video.currentTime, 30);
+    // switching quality swaps the source but keeps position and playback.
+    video.readyState = 4;
+    audio.readyState = 4;
+    await video.play();
+    await flush();
+    const plays = video.plays;
+    video.currentTime = 33;
+    els.menu.children[1].emit("click");
+    assert.equal(video.src, "video1");
+    assert.equal(els.quality.textContent, "720p");
+    video.emit("loadedmetadata");
+    assert.equal(video.currentTime, 33);
+    video.emit("seeked");
+    await flush();
+    assert.ok(video.plays > plays);
+    assert.equal(video.paused, false);
+    // a track that fails to load rolls back to the previous one.
+    els.menu.children[0].emit("click");
+    assert.equal(video.src, "video");
+    video.emit("error");
+    assert.equal(video.src, "video1");
+    assert.equal(els.quality.textContent, "720p");
+    video.currentTime = 0;
+    video.emit("loadedmetadata");
+    assert.equal(video.currentTime, 33);
+    assert.equal(messages.includes("feedless:playback-error"), false);
+    // buffering swaps the toggle for an unclickable spinner until canplay.
+    video.emit("waiting");
+    await flush();
+    assert.equal(els.toggle.disabled, true);
+    assert.ok(els.toggle.innerHTML.includes("spin"));
+    els.toggle.emit("click");
+    await flush();
+    assert.equal(video.paused, true);
+    video.emit("canplay");
+    audio.emit("canplay");
+    await flush();
+    assert.equal(els.toggle.disabled, false);
+    assert.equal(video.paused, false);
+    // the toggle button pauses both streams through the transport.
+    els.toggle.emit("click");
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(audio.paused, true);
+    els.fullscreenBtn.emit("click");
+    assert.equal(els.stage.classes.has("fullscreen"), true);
     let prevented = 0;
     let stopped = 0;
-    const key = (value, repeat = false) => events.get("keydown")({
-        key: value, repeat,
+    const key = (value, { repeat = false, altKey = false, target = {} } = {}) => events.get("keydown")({
+        key: value, repeat, altKey, target,
         preventDefault() { prevented++; },
         stopImmediatePropagation() { stopped++; }
     });
+    key("Enter", { altKey: true });
+    key("Enter", { altKey: true });
     key("Escape");
     key("F5");
-    key("F5", true);
-    assert.deepEqual(messages.slice(-3), [
-        "feedless:fullscreen:true", "feedless:fullscreen:false", "feedless:refresh-feed"
+    key("F5", { repeat: true });
+    key("ArrowRight");
+    assert.equal(video.currentTime, 38);
+    key(" ", { target: { tagName: "BUTTON" } });
+    assert.equal(video.paused, true);
+    key(" ");
+    await flush();
+    assert.equal(video.paused, false);
+    key("ArrowLeft");
+    assert.equal(video.currentTime, 33);
+    // audio-only buffering also spins, and `ended` never leaves it stuck.
+    audio.emit("waiting");
+    assert.equal(els.toggle.disabled, true);
+    audio.emit("canplay");
+    assert.equal(els.toggle.disabled, false);
+    video.emit("waiting");
+    assert.equal(els.toggle.disabled, true);
+    video.ended = true;
+    video.emit("ended");
+    assert.equal(els.toggle.disabled, false);
+    video.ended = false;
+    // the parent can sync page state for shortcuts it handled itself.
+    assert.equal(typeof page.window.feedlessSetFullscreen, "function");
+    page.window.feedlessSetFullscreen(true);
+    assert.deepEqual(messages.filter(message => message.startsWith("feedless:fullscreen")), [
+        "feedless:fullscreen:true", "feedless:fullscreen:false",
+        "feedless:fullscreen:true", "feedless:fullscreen:false",
+        "feedless:fullscreen:true"
     ]);
-    assert.equal(prevented, 3);
+    assert.equal(messages.filter(message => message === "feedless:refresh-feed").length, 1);
+    assert.equal(prevented, 8);
     assert.equal(stopped, 2);
+});
+
+test("held transport ignores media errors until released", async () => {
+    const { video, messages, transport } = setup();
+    transport.hold(true);
+    video.emit("error");
+    await flush();
+    assert.deepEqual(messages, []);
+    transport.hold(false);
+    video.emit("error");
+    await flush();
+    assert.deepEqual(messages, ["feedless:playback-error"]);
 });
 
 test("combined video works without a separate audio track", async () => {
