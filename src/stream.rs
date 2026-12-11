@@ -74,12 +74,18 @@ impl Drop for Media {
     }
 }
 
+pub(crate) struct PlaybackOptions {
+    pub(crate) volume_percent: u8,
+    pub(crate) monitor: Option<(u32, u32)>,
+}
+
 pub(crate) fn resolve(
     id: &str,
     source: &CookieSource,
     remember_connected_cookies: bool,
     start_seconds: u64,
     background: (u8, u8, u8),
+    options: PlaybackOptions,
     cancel: Arc<AtomicBool>,
 ) -> Result<Media> {
     crate::model::validate_video_id(id)?;
@@ -192,7 +198,18 @@ pub(crate) fn resolve(
         "#{:02x}{:02x}{:02x}",
         background.0, background.1, background.2
     );
-    let server = Server::new(client, videos, audio, start_seconds, background, cancel)?;
+    let server = Server::new(
+        client,
+        videos,
+        audio,
+        start_seconds,
+        background,
+        PlaybackOptions {
+            volume_percent: options.volume_percent.min(100),
+            monitor: options.monitor,
+        },
+        cancel,
+    )?;
     Ok(Media {
         page_url: format!("http://{}/{}/", server.state.host, server.state.token),
         subscriber_count: info.channel_follower_count,
@@ -788,6 +805,37 @@ struct Stream {
 struct VideoTrack {
     stream: Stream,
     label: String,
+    width: u32,
+    height: u32,
+}
+
+/// Highest track at or below the monitor's native short side (tracks are
+/// best-first, so the first fit wins); if every track exceeds it, the lowest
+/// track. Unknown dimensions and unknown monitors fall back to the best track.
+fn default_quality_index(tracks: &[VideoTrack], monitor: Option<(u32, u32)>) -> usize {
+    let Some((width, height)) = monitor.filter(|&(width, height)| width > 0 && height > 0) else {
+        return 0;
+    };
+    let native = width.min(height);
+    let short_side = |track: &VideoTrack| {
+        if track.width > 0 && track.height > 0 {
+            track.width.min(track.height)
+        } else {
+            track.height
+        }
+    };
+    let mut lowest_known = None;
+    for (index, track) in tracks.iter().enumerate() {
+        let short_side = short_side(track);
+        if short_side == 0 {
+            continue;
+        }
+        lowest_known = Some(index);
+        if short_side <= native {
+            return index;
+        }
+    }
+    lowest_known.unwrap_or(0)
 }
 
 fn allowed_url(url: &Url) -> bool {
@@ -916,6 +964,8 @@ fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrac
         tracks.push(VideoTrack {
             stream: make_stream(format, info)?,
             label: quality_label(format),
+            width: rounded(format.width).min(u64::from(u32::MAX)) as u32,
+            height: rounded(format.height).min(u64::from(u32::MAX)) as u32,
         });
     }
     Ok(tracks)
@@ -1025,6 +1075,8 @@ struct State {
     audio: Option<Stream>,
     start_seconds: u64,
     background: String,
+    volume_percent: u8,
+    default_quality: usize,
     stop: AtomicBool,
     cancel: Arc<AtomicBool>,
     sockets: Mutex<Vec<Option<TcpStream>>>,
@@ -1056,6 +1108,7 @@ impl Server {
         audio: Option<Stream>,
         start_seconds: u64,
         background: String,
+        options: PlaybackOptions,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self> {
         check_cancel(&cancel)?;
@@ -1073,6 +1126,7 @@ impl Server {
             .local_addr()
             .map_err(|_| anyhow!("Cannot read the local playback address"))?
             .to_string();
+        let default_quality = default_quality_index(&videos, options.monitor);
         let state = Arc::new(State {
             listener,
             host,
@@ -1083,6 +1137,8 @@ impl Server {
             audio,
             start_seconds,
             background,
+            volume_percent: options.volume_percent,
+            default_quality,
             stop: AtomicBool::new(false),
             cancel,
             sockets: Mutex::new((0..WORKERS).map(|_| None).collect()),
@@ -1386,6 +1442,8 @@ fn serve(socket: &mut TcpStream, state: &State) {
             "audio": state.audio.is_some(),
             "startSeconds": state.start_seconds,
             "background": state.background,
+            "volume": f64::from(state.volume_percent) / 100.0,
+            "defaultQuality": state.default_quality,
             "qualities": qualities,
         })
         .to_string();
@@ -2112,6 +2170,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn default_quality_matches_native_monitor_or_next_below() {
+        let track = |width, height| VideoTrack {
+            stream: Stream {
+                url: Url::parse("https://v.googlevideo.com/synthetic").unwrap(),
+                headers: HeaderMap::new(),
+            },
+            label: format!("{height}p"),
+            width,
+            height,
+        };
+        let tracks = vec![
+            track(3840, 2160),
+            track(2560, 1440),
+            track(1920, 1080),
+            track(1280, 720),
+        ];
+        assert_eq!(
+            default_quality_index(&tracks, Some((1920, 1080))),
+            2,
+            "exact native"
+        );
+        assert_eq!(
+            default_quality_index(&tracks, Some((2560, 1440))),
+            1,
+            "exact native 1440p"
+        );
+        assert_eq!(
+            default_quality_index(&tracks, Some((1366, 768))),
+            3,
+            "highest below native"
+        );
+        assert_eq!(
+            default_quality_index(&tracks, Some((800, 600))),
+            3,
+            "all above native: lowest available"
+        );
+        assert_eq!(default_quality_index(&tracks, None), 0, "unknown monitor");
+        assert_eq!(
+            default_quality_index(&tracks, Some((0, 0))),
+            0,
+            "degenerate monitor"
+        );
+        // portrait track: short side is the width.
+        let portrait = vec![track(2160, 3840), track(720, 1280)];
+        assert_eq!(default_quality_index(&portrait, Some((1920, 1080))), 1);
+        // unknown dimensions never win over a known fit at or below native.
+        let unknown_first = vec![track(0, 0), track(1920, 1080)];
+        assert_eq!(default_quality_index(&unknown_first, Some((1920, 1080))), 1);
+        assert_eq!(default_quality_index(&unknown_first, None), 0);
+    }
+
     fn test_server() -> Server {
         let stream = Stream {
             url: Url::parse("https://v.googlevideo.com/synthetic").unwrap(),
@@ -2122,10 +2232,16 @@ mod tests {
             vec![VideoTrack {
                 stream,
                 label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
             }],
             None,
             42,
             "#102030".to_owned(),
+            PlaybackOptions {
+                volume_percent: 100,
+                monitor: None,
+            },
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap()
@@ -2154,7 +2270,7 @@ mod tests {
         let response = request(&server, &format!("{base}media.json"), "GET");
         assert!(response.starts_with("HTTP/1.1 200"));
         assert!(response.ends_with(
-            "{\"audio\":false,\"background\":\"#102030\",\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42}"
+            "{\"audio\":false,\"background\":\"#102030\",\"defaultQuality\":0,\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42,\"volume\":1.0}"
         ));
         let response = request(&server, &base, "HEAD");
         assert!(response.starts_with("HTTP/1.1 200"));
@@ -2438,10 +2554,16 @@ mod tests {
             vec![VideoTrack {
                 stream,
                 label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
             }],
             None,
             0,
             "#000000".to_owned(),
+            PlaybackOptions {
+                volume_percent: 100,
+                monitor: None,
+            },
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

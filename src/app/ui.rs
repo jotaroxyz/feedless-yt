@@ -15,6 +15,42 @@ const CARD_GAP: f32 = 18.0;
 const FEED_PADDING: f32 = 24.0;
 const FEED_HEADING_GAP: f32 = 9.0;
 const TITLE_CARD_GAP: f32 = 9.0;
+const WANT_MORE_LIMIT: usize = 2;
+const FOR_YOU_LIMIT: usize = 10;
+
+/// Player recommendations, latest first (published descending, video ID
+/// ascending on ties, matching `model::sort_videos`): up to two from the
+/// current channel, then up to ten from other channels. The playing video
+/// is excluded from both.
+fn player_recommendations<'a>(
+    videos: &'a [Video],
+    current: &Video,
+) -> (Vec<&'a Video>, Vec<&'a Video>) {
+    let same_channel =
+        |other: &Video| !current.channel_id.is_empty() && other.channel_id == current.channel_id;
+    let mut sorted: Vec<&Video> = videos
+        .iter()
+        .filter(|other| other.video_id != current.video_id)
+        .collect();
+    sorted.sort_by(|a, b| {
+        b.published_at
+            .cmp(&a.published_at)
+            .then_with(|| a.video_id.cmp(&b.video_id))
+    });
+    let same = sorted
+        .iter()
+        .filter(|other| same_channel(other))
+        .take(WANT_MORE_LIMIT)
+        .copied()
+        .collect();
+    let others = sorted
+        .iter()
+        .filter(|other| !same_channel(other))
+        .take(FOR_YOU_LIMIT)
+        .copied()
+        .collect();
+    (same, others)
+}
 
 fn section_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("Signika".into()))
@@ -548,172 +584,195 @@ impl FeedlessApp {
     }
 
     fn player_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, video: &Video) {
-        let content = content_rect(ui.available_rect_before_wrap(), ctx);
-        let same_channel =
-            |other: &&Video| !video.channel_id.is_empty() && other.channel_id == video.channel_id;
-        let same: Vec<_> = self
-            .videos
-            .iter()
-            .filter(|other| other.video_id != video.video_id)
-            .filter(same_channel)
-            .collect();
-        let others: Vec<_> = self
-            .videos
-            .iter()
-            .filter(|other| other.video_id != video.video_id)
-            .filter(|other| !same_channel(other))
-            .collect();
+        let available = ui.available_rect_before_wrap();
+        let content = content_rect(available, ctx);
+        // the scroll area spans the full width like the feed, so its
+        // scrollbar sits at the window's right edge; the content stays
+        // capped and centered inside it, scrollbar gutter included.
+        let inner_width =
+            (content.width() - egui::style::ScrollStyle::solid().allocated_width()).max(0.0);
+        let left_offset = content.left() - available.left();
+        let (same, others) = player_recommendations(&self.videos, video);
         let mut retry = false;
         let mut clicked = None;
         // the whole page scrolls as one area; the player moves with it.
         ui.scope_builder(
             egui::UiBuilder::new()
                 .id_salt("player_page")
-                .max_rect(content),
+                .max_rect(available),
             |ui| {
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt(("player_page", &video.video_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .max_height(content.height())
                     .show(ui, |ui| {
-                        let width = ui.available_width().max(0.0);
-                        let left_width = (width - CARD_GAP).max(0.0) * 0.7;
-                        let right_width = (width - CARD_GAP - left_width).max(0.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = CARD_GAP;
-                            ui.vertical(|ui| {
-                                ui.set_width(left_width);
-                                // gaps below are explicit add_space values.
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                let title = ui.painter().layout_job(card_text_job(
-                                    &video.title,
-                                    left_width,
-                                    2,
-                                    22.0,
-                                    ui.visuals().text_color(),
-                                ));
-                                // below the media: 7 pt gap, title, 9 pt gap,
-                                // and the 42 pt channel row; the retry
-                                // button gets its own reserve when shown.
-                                let reserve = 58.0 + if self.error.is_some() { 36.0 } else { 0.0 };
-                                let height = (left_width * 9.0 / 16.0)
-                                    .min((content.height() - title.size().y - reserve).max(0.0));
-                                let (slot, _) = ui.allocate_exact_size(
-                                    Vec2::new(left_width, height),
-                                    egui::Sense::hover(),
-                                );
-                                let bounds = egui::Rect::from_center_size(
-                                    slot.center(),
-                                    Vec2::new(height * 16.0 / 9.0, height),
-                                );
-                                self.player_bounds = Some(bounds);
-                                // matches the 8 pt thumbnail radius; the player
-                                // page clips its stage to the same radius
-                                // (square again in fullscreen).
-                                ui.painter()
-                                    .rect_filled(bounds, 8.0, ui.visuals().panel_fill);
-                                if self
-                                    .playback
-                                    .as_ref()
-                                    .is_some_and(|state| state.result.is_some())
-                                {
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().max_rect(bounds),
-                                        |ui| {
-                                            ui.centered_and_justified(|ui| {
-                                                ui.spinner();
-                                            });
-                                        },
-                                    );
-                                }
-                                ui.add_space(7.0);
-                                ui.label(title);
-                                ui.add_space(9.0);
-                                ui.horizontal(|ui| {
-                                    let (avatar, _) = ui.allocate_exact_size(
-                                        Vec2::splat(42.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    let texture = creator_photo_url(video, &self.subscriptions)
-                                        .and_then(|url| self.images.get(ctx, url));
-                                    if let Some(texture) = texture {
-                                        egui::Image::new(&texture)
-                                            .rounding(21.0)
-                                            .paint_at(ui, avatar);
-                                    } else {
-                                        ui.painter().circle_filled(
-                                            avatar.center(),
-                                            21.0,
-                                            ui.visuals().selection.bg_fill,
-                                        );
-                                        ui.painter().text(
-                                            avatar.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            initials(&video.channel_title),
-                                            egui::FontId::proportional(16.0),
-                                            ui.visuals().selection.stroke.color,
-                                        );
-                                    }
+                        let inner = egui::Rect::from_min_size(
+                            ui.max_rect().min + Vec2::new(left_offset, 0.0),
+                            Vec2::new(inner_width, ui.max_rect().height()),
+                        );
+                        let body = ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("player_content")
+                                .max_rect(inner),
+                            |ui| {
+                                let width = ui.available_width().max(0.0);
+                                let left_width = (width - CARD_GAP).max(0.0) * 0.7;
+                                let right_width = (width - CARD_GAP - left_width).max(0.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = CARD_GAP;
                                     ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 5.0;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&video.channel_title)
-                                                    .size(16.0)
-                                                    .strong(),
-                                            )
-                                            .truncate(),
+                                        ui.set_width(left_width);
+                                        // gaps below are explicit add_space values.
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        let title = ui.painter().layout_job(card_text_job(
+                                            &video.title,
+                                            left_width,
+                                            2,
+                                            22.0,
+                                            ui.visuals().text_color(),
+                                        ));
+                                        // below the media: 7 pt gap, title, 9 pt gap,
+                                        // and the 42 pt channel row; the retry
+                                        // button gets its own reserve when shown.
+                                        let reserve =
+                                            58.0 + if self.error.is_some() { 36.0 } else { 0.0 };
+                                        let height = (left_width * 9.0 / 16.0).min(
+                                            (content.height() - title.size().y - reserve).max(0.0),
                                         );
-                                        let subscribers = self
+                                        let (slot, _) = ui.allocate_exact_size(
+                                            Vec2::new(left_width, height),
+                                            egui::Sense::hover(),
+                                        );
+                                        let bounds = egui::Rect::from_center_size(
+                                            slot.center(),
+                                            Vec2::new(height * 16.0 / 9.0, height),
+                                        );
+                                        self.player_bounds = Some(bounds);
+                                        // matches the 8 pt thumbnail radius; the player
+                                        // page clips its stage to the same radius
+                                        // (square again in fullscreen).
+                                        ui.painter().rect_filled(
+                                            bounds,
+                                            8.0,
+                                            ui.visuals().panel_fill,
+                                        );
+                                        if self
                                             .playback
                                             .as_ref()
-                                            .and_then(|state| state.subscriber_count)
-                                            .map(|count| {
-                                                format!("{} subscribers", abbreviated_count(count))
+                                            .is_some_and(|state| state.result.is_some())
+                                        {
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().max_rect(bounds),
+                                                |ui| {
+                                                    ui.centered_and_justified(|ui| {
+                                                        ui.spinner();
+                                                    });
+                                                },
+                                            );
+                                        }
+                                        ui.add_space(7.0);
+                                        ui.label(title);
+                                        ui.add_space(9.0);
+                                        ui.horizontal(|ui| {
+                                            let (avatar, _) = ui.allocate_exact_size(
+                                                Vec2::splat(42.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            let texture =
+                                                creator_photo_url(video, &self.subscriptions)
+                                                    .and_then(|url| self.images.get(ctx, url));
+                                            if let Some(texture) = texture {
+                                                egui::Image::new(&texture)
+                                                    .rounding(21.0)
+                                                    .paint_at(ui, avatar);
+                                            } else {
+                                                ui.painter().circle_filled(
+                                                    avatar.center(),
+                                                    21.0,
+                                                    ui.visuals().selection.bg_fill,
+                                                );
+                                                ui.painter().text(
+                                                    avatar.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    initials(&video.channel_title),
+                                                    egui::FontId::proportional(16.0),
+                                                    ui.visuals().selection.stroke.color,
+                                                );
+                                            }
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 5.0;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&video.channel_title)
+                                                            .size(16.0)
+                                                            .strong(),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                let subscribers = self
+                                                    .playback
+                                                    .as_ref()
+                                                    .and_then(|state| state.subscriber_count)
+                                                    .map(|count| {
+                                                        format!(
+                                                            "{} subscribers",
+                                                            abbreviated_count(count)
+                                                        )
+                                                    });
+                                                ui.add(egui::Label::new(
+                                                    RichText::new(
+                                                        subscribers
+                                                            .as_deref()
+                                                            .unwrap_or("Subscribers unavailable"),
+                                                    )
+                                                    .size(12.0)
+                                                    .weak(),
+                                                ));
                                             });
-                                        ui.add(egui::Label::new(
-                                            RichText::new(
-                                                subscribers
-                                                    .as_deref()
-                                                    .unwrap_or("Subscribers unavailable"),
-                                            )
-                                            .size(12.0)
-                                            .weak(),
-                                        ));
+                                        });
+                                        if self.error.is_some() {
+                                            retry = secondary_button(ui, "Retry playback");
+                                        }
+                                    });
+                                    ui.vertical(|ui| {
+                                        ui.set_width(right_width);
+                                        ui.spacing_mut().item_spacing.y = CARD_GAP;
+                                        for (heading, videos) in
+                                            [("Want more?", &same), ("For you", &others)]
+                                        {
+                                            ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
+                                            ui.label(section_title(heading, 22.0));
+                                            ui.spacing_mut().item_spacing.y = CARD_GAP;
+                                            for other in videos.iter() {
+                                                let photo =
+                                                    creator_photo_url(other, &self.subscriptions);
+                                                if video_card(
+                                                    ui,
+                                                    other,
+                                                    photo,
+                                                    &mut self.images,
+                                                    right_width,
+                                                    watched_fraction_for(
+                                                        &self.watch_progress,
+                                                        other,
+                                                    ),
+                                                ) {
+                                                    clicked = Some((*other).clone());
+                                                }
+                                            }
+                                        }
                                     });
                                 });
-                                if self.error.is_some() {
-                                    retry = secondary_button(ui, "Retry playback");
-                                }
-                            });
-                            ui.vertical(|ui| {
-                                ui.set_width(right_width);
-                                ui.spacing_mut().item_spacing.y = CARD_GAP;
-                                for (heading, videos) in
-                                    [("Want more?", &same), ("For you", &others)]
-                                {
-                                    ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
-                                    ui.label(section_title(heading, 22.0));
-                                    ui.spacing_mut().item_spacing.y = CARD_GAP;
-                                    for other in videos.iter() {
-                                        let photo = creator_photo_url(other, &self.subscriptions);
-                                        if video_card(
-                                            ui,
-                                            other,
-                                            photo,
-                                            &mut self.images,
-                                            right_width,
-                                            watched_fraction_for(&self.watch_progress, other),
-                                        ) {
-                                            clicked = Some((*other).clone());
-                                        }
-                                    }
-                                }
-                            });
-                        });
+                            },
+                        );
+                        ui.expand_to_include_rect(body.response.rect);
                     });
+                #[cfg(test)]
+                tests::record_scroll(ctx, &scroll);
+                #[cfg(not(test))]
+                let _ = &scroll;
             },
         );
         if retry {
@@ -3650,6 +3709,49 @@ mod tests {
     }
 
     #[test]
+    fn player_recommendations_take_latest_two_same_channel_and_ten_others() {
+        let make = |id: &str, channel: &str, day: u32| {
+            let mut video = synthetic_video(id);
+            video.video_id = id.to_owned();
+            video.channel_id = channel.to_owned();
+            video.published_at =
+                DateTime::parse_from_rfc3339(&format!("2024-01-{day:02}T00:00:00Z"))
+                    .unwrap()
+                    .with_timezone(&Utc);
+            video
+        };
+        let current = make("current", "channel-a", 28);
+        // deliberately shuffled: selection must follow published_at, not order.
+        let mut videos = vec![
+            make("a-old", "channel-a", 1),
+            make("a-new", "channel-a", 27),
+            make("a-mid", "channel-a", 15),
+            current.clone(),
+        ];
+        for day in [3, 26, 9, 20, 5, 24, 12, 18, 7, 22, 10, 14] {
+            videos.push(make(&format!("b-{day:02}"), "channel-b", day));
+        }
+        let (same, others) = super::player_recommendations(&videos, &current);
+        fn ids<'a>(list: &[&'a Video]) -> Vec<&'a str> {
+            list.iter().map(|video| video.video_id.as_str()).collect()
+        }
+        assert_eq!(ids(&same), ["a-new", "a-mid"]);
+        assert_eq!(others.len(), 10);
+        assert_eq!(ids(&others)[0], "b-26");
+        assert!(others.iter().all(|video| video.channel_id == "channel-b"));
+        assert!(others
+            .windows(2)
+            .all(|pair| pair[0].published_at > pair[1].published_at));
+        // no channel on the playing video: nothing is same-channel.
+        let mut orphan = current.clone();
+        orphan.channel_id.clear();
+        let (same, others) = super::player_recommendations(&videos, &orphan);
+        assert!(same.is_empty());
+        assert_eq!(others.len(), 10);
+        assert_eq!(others[0].video_id, "a-new");
+    }
+
+    #[test]
     fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_the_right() {
         for (size, monitor, zoom) in [
             (Vec2::new(760.0, 624.0), 1920.0, 1.0),
@@ -3689,7 +3791,8 @@ mod tests {
                 FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
                 app.header(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let content = super::content_rect(ui.available_rect_before_wrap(), ctx);
+                    let available = ui.available_rect_before_wrap();
+                    let content = super::content_rect(available, ctx);
                     app.feed_view(ui, ctx);
                     let bounds = app.player_bounds.unwrap();
                     assert_near(
@@ -3703,6 +3806,17 @@ mod tests {
                         (content.width() - scroll_width - CARD_GAP) * 0.7,
                     );
                     assert_near(bounds.top(), content.top());
+                    assert_near(bounds.left(), content.left());
+                    // like the feed, the scrollbar hugs the window's right
+                    // edge even when the centered content cap binds.
+                    let scrollbar = FEED_FRAME
+                        .with_borrow(|frame| frame.as_ref().and_then(|frame| frame.scrollbar))
+                        .expect("reserved scrollbar");
+                    assert_near(scrollbar.right(), available.right());
+                    assert_near(
+                        scrollbar.width(),
+                        egui::style::ScrollStyle::solid().bar_width,
+                    );
                 });
             });
             assert!(!has_text(&output, "← Back to feed"));
@@ -3743,9 +3857,9 @@ mod tests {
                 .iter()
                 .filter(|card| card.video_id.parse::<usize>().unwrap() >= 20)
                 .collect();
-            // every recommendation is laid out; the page scrolls to reach it.
-            assert_eq!(same.len(), 19);
-            assert_eq!(other.len(), 20);
+            // sections cap at 2 same-channel and 10 other-channel videos.
+            assert_eq!(same.len(), 2);
+            assert_eq!(other.len(), 10);
             assert!(frame
                 .cards
                 .iter()
@@ -5349,6 +5463,7 @@ mod tests {
                 cookies: Default::default(),
                 theme: Theme::LightRose,
                 remember_connected_cookies: false,
+                volume: None,
             },
         )
         .unwrap();

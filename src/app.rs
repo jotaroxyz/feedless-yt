@@ -207,6 +207,23 @@ enum Screen {
     Feed,
 }
 
+/// Native monitor size in physical pixels: egui reports the monitor in
+/// points, so scale by the current pixels-per-point.
+fn monitor_pixels(ctx: &egui::Context) -> Option<(u32, u32)> {
+    let scale = ctx.pixels_per_point();
+    ctx.input(|input| input.viewport().monitor_size)
+        .and_then(|monitor| {
+            let to_pixels = |value: f32| {
+                if value > 0.0 && scale > 0.0 {
+                    Some((value * scale).round().clamp(1.0, 16384.0) as u32)
+                } else {
+                    None
+                }
+            };
+            Some((to_pixels(monitor.x)?, to_pixels(monitor.y)?))
+        })
+}
+
 impl FeedlessApp {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_ui(&cc.egui_ctx);
@@ -235,7 +252,10 @@ impl FeedlessApp {
             return;
         }
         #[cfg(target_os = "windows")]
-        self.flush_playback_progress();
+        {
+            self.flush_playback_progress();
+            self.flush_playback_volume();
+        }
         let Some(state) = &mut self.playback else {
             return;
         };
@@ -256,6 +276,8 @@ impl FeedlessApp {
         let id = video.video_id.clone();
         let cookies = self.preferences.cookies.clone();
         let remember_cookies = self.preferences.remember_connected_cookies;
+        let volume = self.preferences.volume_percent();
+        let monitor = monitor_pixels(ctx);
         let palette = self.preferences.theme.palette();
         let background = (
             palette.background.r(),
@@ -273,6 +295,10 @@ impl FeedlessApp {
                 remember_cookies,
                 start_seconds,
                 background,
+                stream::PlaybackOptions {
+                    volume_percent: volume,
+                    monitor,
+                },
                 cancel,
             )
             .map_err(|error| error.to_string());
@@ -308,6 +334,17 @@ impl FeedlessApp {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn flush_playback_volume(&mut self) {
+        let Some(volume) = self.player.as_ref().and_then(|player| player.take_volume()) else {
+            return;
+        };
+        if self.preferences.volume != Some(volume) {
+            self.preferences.volume = Some(volume);
+            self.save_preferences();
+        }
+    }
+
     fn poll_playback(&mut self, ctx: &egui::Context) {
         if let Some(state) = &mut self.playback {
             let result = state.result.as_ref().and_then(|rx| match rx.try_recv() {
@@ -336,7 +373,14 @@ impl FeedlessApp {
             let refresh = player.take_refresh_request();
             let fullscreen = player.take_fullscreen_request();
             let progress = player.take_progress();
+            let volume = player.take_volume();
             let error = player.take_error();
+            if let Some(volume) = volume {
+                if self.preferences.volume != Some(volume) {
+                    self.preferences.volume = Some(volume);
+                    self.save_preferences();
+                }
+            }
             if let Some((position, duration)) = progress {
                 if let Some(video) = self.playing.clone() {
                     let due = self
@@ -2634,9 +2678,10 @@ mod tests {
             assert_eq!(load_preferences(&state).unwrap().theme, theme);
             let value: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(value.as_object().unwrap().len(), 3);
+            assert_eq!(value.as_object().unwrap().len(), 4);
             assert_eq!(value["cookies"], "DefaultBrowser");
             assert_eq!(value["remember_connected_cookies"], false);
+            assert_eq!(value["volume"], serde_json::Value::Null);
             assert_eq!(value["theme"], serde_json::to_value(theme).unwrap());
             assert!(!path.with_extension("tmp").exists());
             let mut restored = FeedlessApp {

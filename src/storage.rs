@@ -17,6 +17,14 @@ pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) cookies: CookieSource,
     pub(crate) remember_connected_cookies: bool,
+    // playback volume 0..=100; none until the user sets one in the player.
+    pub(crate) volume: Option<u8>,
+}
+
+impl Preferences {
+    pub(crate) fn volume_percent(&self) -> u8 {
+        self.volume.map_or(100, |volume| volume.min(100))
+    }
 }
 
 const CREDENTIAL_SERVICE: &str = "feedless-yt";

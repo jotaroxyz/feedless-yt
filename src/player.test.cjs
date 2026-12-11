@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const html = fs.readFileSync(`${__dirname}/player.html`, "utf8");
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], sandbox);
-const { pairedTransport, formatTime } = sandbox.module.exports;
+const { pairedTransport, formatTime, clampVolumePercent, initialQualityIndex } = sandbox.module.exports;
 
 class Media {
     constructor() {
@@ -79,6 +79,7 @@ class El {
     setAttribute(name, value) { this.attrs[name] = value; }
     appendChild(child) { this.children.push(child); }
     focus() {}
+    blur() { this.blurred = true; }
 }
 
 test("formatTime renders m:ss and h:mm:ss", () => {
@@ -89,6 +90,14 @@ test("formatTime renders m:ss and h:mm:ss", () => {
     assert.equal(formatTime(3661.9), "1:01:01");
     assert.equal(formatTime(NaN), "0:00");
     assert.equal(formatTime(-5), "0:00");
+    assert.equal(clampVolumePercent(42.4), 42);
+    assert.equal(clampVolumePercent(-3), 0);
+    assert.equal(clampVolumePercent(140), 100);
+    assert.equal(clampVolumePercent(NaN), 100);
+    assert.equal(initialQualityIndex(3, 2), 2);
+    assert.equal(initialQualityIndex(3, 3), 0);
+    assert.equal(initialQualityIndex(3, -1), 0);
+    assert.equal(initialQualityIndex(3, 1.5), 0);
 });
 
 // queued media events and deferred play promises reproduce native transport races.
@@ -246,7 +255,7 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     const audio = new Media();
     const events = new Map();
     const els = {};
-    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn"]) {
+    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn", "volume", "volumeBtn"]) {
         els[id] = new El();
     }
     const messages = [];
@@ -266,6 +275,8 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
                 audio: true,
                 startSeconds: 42,
                 background: "#112233",
+                volume: 0.4,
+                defaultQuality: 1,
                 qualities: [
                     { label: "1080p", source: "video" },
                     { label: "720p", source: "video1" }
@@ -280,11 +291,16 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     };
     vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
     await flush();
-    assert.equal(video.src, "video");
+    // the server-selected default track (native-resolution match) plays first.
+    assert.equal(video.src, "video1");
     assert.equal(audio.src, "audio");
     assert.equal(els.stage.style.background, "#112233");
-    // best quality is the default; the menu lists every offered track.
-    assert.equal(els.quality.textContent, "1080p");
+    // saved volume is applied to both elements before playback.
+    assert.equal(video.volume, 0.4);
+    assert.equal(audio.volume, 0.4);
+    assert.equal(els.volume.value, "40");
+    // the menu lists every offered track.
+    assert.equal(els.quality.textContent, "720p");
     assert.equal(els.quality.hidden, false);
     // nothing has buffered yet, so the toggle is a disabled spinner.
     assert.equal(els.toggle.disabled, true);
@@ -310,6 +326,42 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(els.time.textContent, "0:30 / 1:40");
     els.seek.emit("change");
     assert.equal(video.currentTime, 30);
+    // volume slider applies live and only reports on commit.
+    els.volume.value = "70";
+    els.volume.emit("input");
+    assert.equal(video.volume, 0.7);
+    assert.equal(audio.volume, 0.7);
+    assert.equal(messages.includes("feedless:volume:70"), false);
+    els.volume.emit("change");
+    assert.equal(messages.at(-1), "feedless:volume:70");
+    // mute zeroes the volume; unmuting restores the last level.
+    els.volumeBtn.emit("click");
+    assert.equal(video.volume, 0);
+    assert.equal(els.volume.value, "0");
+    assert.equal(messages.at(-1), "feedless:volume:0");
+    els.volumeBtn.emit("click");
+    assert.equal(video.volume, 0.7);
+    assert.equal(messages.at(-1), "feedless:volume:70");
+    // a pointer-driven change releases focus on commit so auto-hide can
+    // re-arm; a keyboard change (no pointerdown) keeps it.
+    els.volume.emit("pointerdown");
+    els.volume.value = "55";
+    els.volume.emit("input");
+    els.volume.emit("change");
+    assert.equal(video.volume, 0.55);
+    assert.equal(els.volume.blurred, true);
+    assert.equal(messages.at(-1), "feedless:volume:55");
+    els.volume.blurred = false;
+    els.volume.value = "60";
+    els.volume.emit("input");
+    els.volume.emit("change");
+    assert.equal(video.volume, 0.6);
+    assert.equal(els.volume.blurred, false);
+    assert.equal(messages.at(-1), "feedless:volume:60");
+    els.volumeBtn.emit("pointerdown");
+    els.volumeBtn.emit("click");
+    assert.equal(video.volume, 0);
+    assert.equal(els.volumeBtn.blurred, true);
     // switching quality swaps the source but keeps position and playback.
     video.readyState = 4;
     audio.readyState = 4;
@@ -317,9 +369,9 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     await flush();
     const plays = video.plays;
     video.currentTime = 33;
-    els.menu.children[1].emit("click");
-    assert.equal(video.src, "video1");
-    assert.equal(els.quality.textContent, "720p");
+    els.menu.children[0].emit("click");
+    assert.equal(video.src, "video");
+    assert.equal(els.quality.textContent, "1080p");
     video.emit("loadedmetadata");
     assert.equal(video.currentTime, 33);
     video.emit("seeked");
@@ -327,11 +379,11 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.ok(video.plays > plays);
     assert.equal(video.paused, false);
     // a track that fails to load rolls back to the previous one.
-    els.menu.children[0].emit("click");
-    assert.equal(video.src, "video");
-    video.emit("error");
+    els.menu.children[1].emit("click");
     assert.equal(video.src, "video1");
-    assert.equal(els.quality.textContent, "720p");
+    video.emit("error");
+    assert.equal(video.src, "video");
+    assert.equal(els.quality.textContent, "1080p");
     video.currentTime = 0;
     video.emit("loadedmetadata");
     assert.equal(video.currentTime, 33);
@@ -369,6 +421,9 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     key("F5");
     key("F5", { repeat: true });
     key("ArrowRight");
+    assert.equal(video.currentTime, 38);
+    // arrow keys on the volume slider adjust volume, not the position.
+    key("ArrowRight", { target: els.volume });
     assert.equal(video.currentTime, 38);
     key(" ", { target: { tagName: "BUTTON" } });
     assert.equal(video.paused, true);

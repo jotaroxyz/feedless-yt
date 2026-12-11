@@ -19,6 +19,7 @@ enum Message {
     Fullscreen(bool),
     Error,
     Progress(u64, u64),
+    Volume(u8),
 }
 
 pub struct Player {
@@ -27,6 +28,7 @@ pub struct Player {
     fullscreen_requested: Arc<AtomicU8>,
     error: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<(u64, u64)>>>,
+    volume: Arc<Mutex<Option<u8>>>,
     bounds: Rect,
     clip: Rect,
     zoom: f32,
@@ -52,6 +54,8 @@ impl Player {
         let failed = error.clone();
         let progress = Arc::new(Mutex::new(None::<(u64, u64)>));
         let reported = progress.clone();
+        let volume = Arc::new(Mutex::new(None::<u8>));
+        let reported_volume = volume.clone();
         let repaint = ctx.clone();
         let view = WebViewBuilder::new()
             .with_url(page_url)
@@ -88,6 +92,11 @@ impl Player {
                             *slot = Some((position, duration));
                         }
                     }
+                    Message::Volume(value) => {
+                        if let Ok(mut slot) = reported_volume.lock() {
+                            *slot = Some(value);
+                        }
+                    }
                 }
                 repaint.request_repaint();
             })
@@ -99,6 +108,7 @@ impl Player {
             fullscreen_requested,
             error,
             progress,
+            volume,
             bounds,
             clip,
             zoom: ctx.zoom_factor(),
@@ -128,6 +138,10 @@ impl Player {
 
     pub fn take_progress(&self) -> Option<(u64, u64)> {
         self.progress.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    pub fn take_volume(&self) -> Option<u8> {
+        self.volume.lock().ok().and_then(|mut slot| slot.take())
     }
 
     pub fn set_fullscreen(&self, value: bool) -> Result<()> {
@@ -225,7 +239,7 @@ fn ipc_message(trusted: &Url, source: &str, body: &str) -> Option<Message> {
         "feedless:fullscreen:true" => Some(Message::Fullscreen(true)),
         "feedless:fullscreen:false" => Some(Message::Fullscreen(false)),
         "feedless:playback-error" => Some(Message::Error),
-        _ => progress_message(body),
+        _ => progress_message(body).or_else(|| volume_message(body)),
     }
 }
 
@@ -245,6 +259,15 @@ fn progress_message(body: &str) -> Option<Message> {
         value.parse().ok()
     };
     Some(Message::Progress(parse(position)?, parse(duration)?))
+}
+
+fn volume_message(body: &str) -> Option<Message> {
+    let value = body.strip_prefix("feedless:volume:")?;
+    if value.is_empty() || value.len() > 3 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: u16 = value.parse().ok()?;
+    (value <= 100).then_some(Message::Volume(value as u8))
 }
 
 fn logical_xy(rect: wry::Rect) -> (f64, f64, f64, f64) {
@@ -334,6 +357,9 @@ mod tests {
             ("feedless:fullscreen:false", Message::Fullscreen(false)),
             ("feedless:playback-error", Message::Error),
             ("feedless:progress:123:456", Message::Progress(123, 456)),
+            ("feedless:volume:0", Message::Volume(0)),
+            ("feedless:volume:42", Message::Volume(42)),
+            ("feedless:volume:100", Message::Volume(100)),
         ] {
             assert_eq!(ipc_message(&trusted, PAGE, body), Some(expected));
             assert_eq!(ipc_message(&trusted, PAGE, &format!("{body}\n")), None);
@@ -347,6 +373,10 @@ mod tests {
             "feedless:progress:-1:456",
             "feedless:progress:1.5:456",
             "feedless:progress:99999999999:456",
+            "feedless:volume:101",
+            "feedless:volume:-1",
+            "feedless:volume:1.5",
+            "feedless:volume:",
         ] {
             assert_eq!(ipc_message(&trusted, PAGE, body), None);
         }
