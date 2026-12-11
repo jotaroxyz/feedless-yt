@@ -575,7 +575,9 @@ struct PrivateDirectory(PathBuf);
 impl PrivateDirectory {
     fn new(cancel: &AtomicBool) -> Result<Self> {
         check_cancel(cancel)?;
-        let path = std::env::temp_dir().join(format!("feedless-playback-{}", random_token()));
+        let base = crate::storage::ensure_app_data_dir()
+            .ok_or_else(|| anyhow!("Cannot create the app data directory"))?;
+        let path = base.join(format!("playback-{}", random_token()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

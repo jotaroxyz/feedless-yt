@@ -22,7 +22,7 @@ in Settings, you can optionally enable **Remember this browser session on this P
 
 ## Command line
 
-`feedless-yt.exe --install-cookie-bridge` installs the bundled extension and registers the native host without opening the app. files live under `%LOCALAPPDATA%\Feedless\FeedlessYt\data\browser-connector`. registration is per user under the Edge and Chrome `NativeMessagingHosts\com.feedless_yt.cookies` registry entries; Brave uses Chrome's entry.
+`feedless-yt.exe --install-cookie-bridge` installs the bundled extension and registers the native host without opening the app. files live under `%LOCALAPPDATA%\jotaroxyz\feedless-yt\browser-connector`. registration is per user under the Edge and Chrome `NativeMessagingHosts\com.feedless_yt.cookies` registry entries; Brave uses Chrome's entry.
 
 ## Data flow
 

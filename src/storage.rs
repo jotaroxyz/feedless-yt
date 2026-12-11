@@ -110,9 +110,24 @@ pub(crate) fn load_client(path: &Path) -> Result<Option<OAuthClient>> {
     })
 }
 
+fn app_data_dir_from(mut base: PathBuf) -> PathBuf {
+    base.push("jotaroxyz");
+    base.push("feedless-yt");
+    base
+}
+
+pub(crate) fn app_data_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| app_data_dir_from(dirs.data_local_dir().to_path_buf()))
+}
+
+pub(crate) fn ensure_app_data_dir() -> Option<PathBuf> {
+    let directory = app_data_dir()?;
+    fs::create_dir_all(&directory).ok()?;
+    Some(directory)
+}
+
 pub(crate) fn state_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("com", "Feedless", "FeedlessYt")
-        .map(|dirs| dirs.data_local_dir().join("state.json"))
+    ensure_app_data_dir().map(|directory| directory.join("state.json"))
 }
 
 pub(crate) fn load_state(path: &Option<PathBuf>) -> Result<LocalState> {
@@ -198,7 +213,10 @@ fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_client, load_client_from, load_state, parse_client, save_json};
+    use super::{
+        app_data_dir_from, load_client, load_client_from, load_state, parse_client, save_json,
+        state_path,
+    };
     use crate::model::{LocalState, Profile, Subscription, Video};
     use chrono::{DateTime, Utc};
     use std::{
@@ -235,6 +253,19 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn app_data_dir_is_under_local_data_and_state_path_creates_it() {
+        let local =
+            std::env::temp_dir().join(format!("feedless-yt-data-dir-{}", std::process::id()));
+        assert_eq!(
+            app_data_dir_from(local.clone()),
+            local.join("jotaroxyz").join("feedless-yt")
+        );
+        let path = state_path().expect("local data dir available");
+        assert!(path.ends_with(std::path::Path::new("jotaroxyz/feedless-yt/state.json")));
+        assert!(path.parent().unwrap().is_dir());
     }
 
     #[test]
