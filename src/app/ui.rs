@@ -124,7 +124,11 @@ fn animated_button(ui: &mut egui::Ui, button: egui::Button<'_>) -> egui::Respons
         hover_amount(ui, response.id, false);
     }
     ui.visuals_mut().widgets = widgets;
-    response
+    if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 fn with_scroll_hover<R>(
@@ -2582,6 +2586,10 @@ mod tests {
         for _ in 0..4 {
             let (output, current) = frame(true, enter.clone());
             assert_eq!((current.id, current.rect), (response.id, response.rect));
+            assert_eq!(
+                output.platform_output.cursor_icon,
+                egui::CursorIcon::PointingHand
+            );
             middle = fill(&output);
         }
         let widgets = &ctx.style().visuals.widgets;
@@ -2629,6 +2637,10 @@ mod tests {
         let (disabled, disabled_response) = frame(false, enter.clone());
         let (disabled_idle, _) = frame(false, vec![egui::Event::PointerGone]);
         assert!(!disabled_response.enabled() && !disabled_response.hovered());
+        assert_eq!(
+            disabled.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
         assert_eq!(fill(&disabled), fill(&disabled_idle));
     }
 
