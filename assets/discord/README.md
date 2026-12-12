@@ -6,8 +6,8 @@ upload these files to your Discord application's Rich Presence assets in the Dev
 | --- | --- |
 | `logo_light` | `logo_light_1024.png` recommended (1024×1024, light artwork; used with dark themes); `_512`/634×443 files also work |
 | `logo_dark` | `logo_dark_1024.png` recommended (1024×1024, dark artwork; used with light themes); `_512`/634×443 files also work |
-| `logo_light_sm` | `logo_light_sm.png` (512×512 padded badge, artwork in central 60%; video small image, dark themes) |
-| `logo_dark_sm` | `logo_dark_sm.png` (512×512 padded badge, artwork in central 60%; video small image, light themes) |
+| `logo_light_sm` | `logo_light_sm.png` (512×512 padded badge, artwork in central 80%; video small image, dark themes) |
+| `logo_dark_sm` | `logo_dark_sm.png` (512×512 padded badge, artwork in central 80%; video small image, light themes) |
 | `sleeping` | `sleeping.png` (512×512 transparent crescent moon, shown when idle) |
 
 hover texts (`large_text`/`small_text`) live in code (`theme_hover_text`), not the portal: main states use the theme hover text as `large_text`; video uses `Now watching` large and the theme hover text small.
