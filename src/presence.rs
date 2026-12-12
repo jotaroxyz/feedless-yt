@@ -11,9 +11,11 @@ use std::{
 };
 use url::Url;
 
-// local IPC (GameSDK) activity types: Playing=0, Watching=2.
+// activity types (Discord.ActivityTypes): Playing=0, Streaming=1,
+// Listening=2, Watching=3. older GameSDK docs listed Watching=2, which
+// current clients render as Listening; 3 is the value they map to Watching.
 pub(crate) const ACTIVITY_TYPE_PLAYING: u32 = 0;
-pub(crate) const ACTIVITY_TYPE_WATCHING: u32 = 2;
+pub(crate) const ACTIVITY_TYPE_WATCHING: u32 = 3;
 
 pub(crate) const LOGO_LIGHT_KEY: &str = "logo_light";
 pub(crate) const LOGO_DARK_KEY: &str = "logo_dark";
@@ -122,8 +124,37 @@ fn non_empty_truncated(text: &str) -> Option<String> {
     (!truncated.is_empty()).then_some(truncated)
 }
 
+// Discord throttles SET_ACTIVITY (~15s per client in practice, less in
+// docs), so rapid text-only changes queue behind the throttler and make
+// every later swap lag; dots are cosmetic, cycling every 4s.
 pub(crate) fn animated_dots(now_ms: i64) -> &'static str {
-    ["", ".", "..", "..."][(now_ms / 1000).rem_euclid(4) as usize]
+    ["", ".", "..", "..."][(now_ms / 4000).rem_euclid(4) as usize]
+}
+
+fn strip_trailing_dots(state: &str) -> &str {
+    state.trim_end_matches('.')
+}
+
+// identity change deserving an immediate send despite the cooldown:
+// type/details/state (dots stripped)/assets/timestamps-presence differ.
+// timestamps values themselves and dot-only state changes are cosmetic.
+fn priority_change(prev: &Option<Option<Activity>>, next: &Option<Activity>) -> bool {
+    let Some(prev_activity) = prev.as_ref() else {
+        return true;
+    };
+    match (prev_activity, next) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(previous), Some(current)) => {
+            previous.activity_type != current.activity_type
+                || previous.details != current.details
+                || previous.state.as_deref().map(strip_trailing_dots)
+                    != current.state.as_deref().map(strip_trailing_dots)
+                || previous.assets != current.assets
+                || previous.timestamps.is_some() != current.timestamps.is_some()
+                || previous.instance != current.instance
+        }
+    }
 }
 
 fn valid_video_id(id: &str) -> bool {
@@ -154,11 +185,13 @@ fn video_large_image(
     video_id: &str,
     dark: bool,
 ) -> String {
-    if let Some(url) = thumbnail_url.and_then(|url| external_thumbnail(client_id, url)) {
-        return url;
-    }
+    // canonical first: stored feed URLs may be vi_webp/maxresdefault or
+    // signed variants Discord's mp proxy rejects (blank large image).
     if valid_video_id(video_id) {
         return format!("mp:external/{client_id}/https://i.ytimg.com/vi/{video_id}/mqdefault.jpg");
+    }
+    if let Some(url) = thumbnail_url.and_then(|url| external_thumbnail(client_id, url)) {
+        return url;
     }
     logo_key(dark).to_owned()
 }
@@ -518,7 +551,7 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
     let mut next_attempt = Instant::now();
 
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(15)) {
             Ok(value) => {
                 desired = value;
                 dirty = true;
@@ -580,7 +613,8 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
         if !dirty && sent.as_ref() == Some(&desired) {
             continue;
         }
-        if last_send.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        let in_cooldown = last_send.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        if in_cooldown && !priority_change(&sent, &desired) {
             continue;
         }
         let payload = set_activity_json(pid, desired.as_ref(), nonce);
@@ -746,7 +780,7 @@ mod tests {
         assert_eq!(payload["cmd"], "SET_ACTIVITY");
         assert_eq!(payload["args"]["pid"], 42);
         assert_eq!(payload["nonce"], "7");
-        assert_eq!(payload["args"]["activity"]["type"], 2);
+        assert_eq!(payload["args"]["activity"]["type"], 3);
         snap.video = None;
         let main = build_activity(&snap);
         let payload: serde_json::Value =
@@ -768,9 +802,10 @@ mod tests {
         assert_eq!(value["instance"], false);
         assert_eq!(value["timestamps"]["start"], 1_000);
         assert_eq!(value["timestamps"]["end"], 101_000);
+        // canonical mqdefault wins over the stored hqdefault URL.
         assert_eq!(
             value["assets"]["large_image"],
-            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg"
+            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg"
         );
         assert_eq!(value["assets"]["small_image"], LOGO_LIGHT_KEY);
         assert_eq!(value["assets"]["small_text"], "Feedless");
@@ -850,7 +885,28 @@ mod tests {
     }
 
     #[test]
-    fn large_image_falls_back_to_canonical_then_logo() {
+    fn large_image_prefers_canonical_then_valid_stored_then_logo() {
+        // valid id + valid stored url -> canonical mqdefault wins.
+        assert_eq!(
+            video_large_image(
+                "12345678901234567",
+                Some("https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg"),
+                "Abc_-012345",
+                true
+            ),
+            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg"
+        );
+        // invalid id + valid stored ytimg url -> stored url.
+        assert_eq!(
+            video_large_image(
+                "12345678901234567",
+                Some("https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?x=1"),
+                "short",
+                true
+            ),
+            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg"
+        );
+        // invalid id + non-ytimg stored url -> logo (falls through).
         assert_eq!(
             video_large_image(
                 "12345678901234567",
@@ -877,13 +933,78 @@ mod tests {
     }
 
     #[test]
-    fn dots_cycle_zero_to_three_each_second() {
+    fn dots_cycle_zero_to_three_each_four_seconds() {
         assert_eq!(animated_dots(0), "");
-        assert_eq!(animated_dots(999), "");
-        assert_eq!(animated_dots(1_000), ".");
-        assert_eq!(animated_dots(2_500), "..");
-        assert_eq!(animated_dots(3_000), "...");
-        assert_eq!(animated_dots(4_000), "");
+        assert_eq!(animated_dots(3_999), "");
+        assert_eq!(animated_dots(4_000), ".");
+        assert_eq!(animated_dots(8_000), "..");
+        assert_eq!(animated_dots(12_000), "...");
+        assert_eq!(animated_dots(16_000), "");
+    }
+
+    #[test]
+    fn priority_change_classifies_identity_vs_cosmetic() {
+        fn main_activity(state: &str) -> Activity {
+            Activity {
+                activity_type: ACTIVITY_TYPE_PLAYING,
+                details: Some("Exploring their feed".into()),
+                state: Some(state.into()),
+                timestamps: Some(Timestamps {
+                    start: Some(1_000),
+                    end: None,
+                }),
+                assets: Some(Assets {
+                    large_image: Some(LOGO_LIGHT_KEY.into()),
+                    large_text: Some("Feedless".into()),
+                    small_image: None,
+                    small_text: None,
+                }),
+                instance: false,
+            }
+        }
+        let prev = Some(Some(main_activity("Scrolling")));
+        // dots-only change is cosmetic.
+        assert!(!priority_change(
+            &prev,
+            &Some(main_activity("Scrolling..."))
+        ));
+        // identical is not priority.
+        assert!(!priority_change(&prev, &Some(main_activity("Scrolling"))));
+        // timestamps-only (values) change is cosmetic.
+        let mut moved = main_activity("Scrolling");
+        moved.timestamps = Some(Timestamps {
+            start: Some(9_999),
+            end: Some(19_999),
+        });
+        assert!(!priority_change(&prev, &Some(moved)));
+        // type change is priority.
+        let mut watching = main_activity("Scrolling");
+        watching.activity_type = ACTIVITY_TYPE_WATCHING;
+        assert!(priority_change(&prev, &Some(watching)));
+        // details change is priority.
+        let mut titled = main_activity("Scrolling");
+        titled.details = Some("A title".into());
+        assert!(priority_change(&prev, &Some(titled)));
+        // state base change (not dots) is priority.
+        assert!(priority_change(&prev, &Some(main_activity("In settings"))));
+        // assets change (theme logo swap) is priority.
+        let mut themed = main_activity("Scrolling");
+        themed.assets.as_mut().unwrap().large_image = Some(LOGO_DARK_KEY.into());
+        assert!(priority_change(&prev, &Some(themed)));
+        // timestamps presence change is priority.
+        let mut bare = main_activity("Scrolling");
+        bare.timestamps = None;
+        assert!(priority_change(&prev, &Some(bare)));
+        // None transitions are priority; None->None is not.
+        assert!(priority_change(&prev, &None));
+        assert!(priority_change(
+            &Some(None),
+            &Some(main_activity("Scrolling"))
+        ));
+        assert!(!priority_change(&Some(None), &None));
+        // nothing sent yet is priority.
+        assert!(priority_change(&None, &Some(main_activity("Scrolling"))));
+        assert!(priority_change(&None, &None));
     }
 
     #[test]

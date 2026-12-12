@@ -679,7 +679,7 @@ impl FeedlessApp {
             self.presence_last_at = None;
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(1000));
         let now_ms = chrono::Utc::now().timestamp_millis();
         let playing_now = self.playing.is_some();
         if self.presence_was_playing && !playing_now {
