@@ -3,7 +3,9 @@
 ;   /DDistDir=<absolute path to staged dist/>
 ;   /DAppVersion=<version without leading v>
 ; secrets are embedded in feedless-yt.exe at build time; no config or
-; secret files are shipped.
+; secret files are shipped. {app} is the app-data dir
+; (%LOCALAPPDATA%\jotaroxyz\feedless-yt): uninstall removes only the
+; installed files and leaves state/logs/caches in place.
 
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -17,7 +19,7 @@ AppId={{6240905C-58DF-4385-81AF-6B77390B8105}
 AppName=Feedless
 AppPublisher=Feedless
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\Feedless
+DefaultDirName={localappdata}\jotaroxyz\feedless-yt
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -27,17 +29,82 @@ Compression=lzma2
 SolidCompression=yes
 SetupIconFile=..\assets\icon.ico
 WizardStyle=modern
+UninstallDisplayIcon={app}\feedless-yt.exe
+; install dir is fixed (%LOCALAPPDATA%\jotaroxyz\feedless-yt): no
+; dir page, the path is shown read-only on the shortcuts page instead.
+; shortcuts page is custom [Code]; no [Tasks] page, no program-group page
+; the ready memo lists the chosen shortcuts via {code:ShortcutsMemo}
+DisableProgramGroupPage=yes
+DisableDirPage=yes
 
 [Files]
 Source: "{#DistDir}\feedless-yt.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Feedless"; Filename: "{app}\feedless-yt.exe"
-Name: "{autodesktop}\Feedless"; Filename: "{app}\feedless-yt.exe"; Tasks: desktopicon
-
-[Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "{autoprograms}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: AddToStart
+Name: "{autodesktop}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: CreateDesktopShortcut
 
 [Run]
 Filename: "{app}\feedless-yt.exe"; Description: "Launch Feedless"; Flags: nowait postinstall skipifsilent unchecked
+
+[Code]
+var
+  StartCheckBox: TNewCheckBox;
+  DesktopCheckBox: TNewCheckBox;
+
+procedure InitializeWizard;
+var
+  Page: TWizardPage;
+  PathLabel: TNewStaticText;
+begin
+  Page := CreateCustomPage(wpWelcome,
+    'Additional Shortcuts', 'Where should Setup place Feedless shortcuts?');
+
+  PathLabel := TNewStaticText.Create(Page);
+  PathLabel.Top := ScaleY(8);
+  PathLabel.Width := Page.SurfaceWidth;
+  PathLabel.AutoSize := False;
+  PathLabel.WordWrap := True;
+  PathLabel.Caption := 'Feedless will be installed to: ' +
+    ExpandConstant('{localappdata}\jotaroxyz\feedless-yt');
+  PathLabel.Parent := Page.Surface;
+
+  StartCheckBox := TNewCheckBox.Create(Page);
+  StartCheckBox.Top := PathLabel.Top + PathLabel.Height + ScaleY(16);
+  StartCheckBox.Width := Page.SurfaceWidth;
+  StartCheckBox.Height := ScaleY(17);
+  StartCheckBox.Caption := '&Add to Start';
+  StartCheckBox.Checked := True;
+  StartCheckBox.Parent := Page.Surface;
+
+  DesktopCheckBox := TNewCheckBox.Create(Page);
+  DesktopCheckBox.Top := StartCheckBox.Top + StartCheckBox.Height + ScaleY(8);
+  DesktopCheckBox.Width := Page.SurfaceWidth;
+  DesktopCheckBox.Height := ScaleY(17);
+  DesktopCheckBox.Caption := 'Create a Desktop &Shortcut';
+  DesktopCheckBox.Parent := Page.Surface;
+end;
+
+function AddToStart: Boolean;
+begin
+  Result := StartCheckBox.Checked;
+end;
+
+function CreateDesktopShortcut: Boolean;
+begin
+  Result := DesktopCheckBox.Checked;
+end;
+
+function ShortcutsMemo(Param: String): String;
+var
+  NL, S: String;
+begin
+  NL := #13#10;
+  S := 'Destination:' + NL + '    ' + ExpandConstant('{localappdata}\jotaroxyz\feedless-yt');
+  if AddToStart then
+    S := S + NL + 'Add to Start';
+  if CreateDesktopShortcut then
+    S := S + NL + 'Create a Desktop Shortcut';
+  Result := S;
+end;

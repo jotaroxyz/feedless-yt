@@ -8,17 +8,17 @@
 
 ## Local Contracts
 
-- `DistDir` / `AppVersion` defines come from the workflow (absolute staged `dist/`, tag without leading `v` else `0.1.0`); install is per-user (`{localappdata}\Programs\Feedless`, lowest privileges, x64compatible).
+- `DistDir` / `AppVersion` defines come from the workflow (absolute staged `dist/`, tag without leading `v` else `0.1.0`); install is per-user (`{localappdata}\jotaroxyz\feedless-yt`, lowest privileges, x64compatible) — the same dir as the app-data dir, so uninstall removes only installed files and leaves state/logs/caches. the dir page is disabled (`DisableDirPage=yes`, `DefaultDirName` fixed): the path is read-only info on the shortcuts page and in the ready memo, not user-editable. note: `/DIR=` on the command line still wins in Inno Setup (there is no supported way to override it from [Code]); interactive users cannot change it.
 - `WebView2Loader.dll` (x64, from `webview2-com-sys` build output) must sit beside `feedless-yt.exe` in `dist/` and in `{app}`; GNU builds do not embed it.
-- desktop shortcut task is unchecked by default; postinstall launch is unchecked.
+- shortcuts are a custom [Code] page (`Additional Shortcuts`, after the welcome page since the dir page is disabled): both checkboxes on one page — `Add to Start` (checked by default → `{autoprograms}\Feedless`) and `Create a Desktop Shortcut` (unchecked by default → `{autodesktop}\Feedless`); no `[Tasks]`/program-group page. postinstall launch is unchecked.
 
 ## Work Guidance
 
-- keep the `.iss` declarative: staging, secret presence, and ISCC location belong to the workflow, not the script.
+- keep the `.iss` declarative apart from the shortcuts page and the `Check:`/`Memo` functions it needs: staging, secret presence, and ISCC location belong to the workflow, not the script.
 
 ## Verification
 
-- the release workflow's ISCC compile is the check; not locally verifiable without Inno Setup 6 installed.
+- the release workflow's ISCC compile is the check (it installs Inno Setup 6 via Chocolatey when ISCC is absent, and on `v*` tags publishes the exe, dll, and installer to the GitHub release); locally, stage `dist/` and run ISCC from a local Inno Setup 6 install.
 
 ## Child DOX Index
 

@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   release:
@@ -38,6 +38,15 @@ jobs:
           FEEDLESS_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           FEEDLESS_DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
         run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $candidates = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          $found = $candidates | Where-Object { Test-Path $_ }
+          if (-not $found -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Stage dist and build installer
         shell: pwsh
         run: |
@@ -58,6 +67,20 @@ jobs:
           if (-not $iscc) { Write-Error 'ISCC.exe not found; install Inno Setup 6 or add it to PATH'; exit 1 }
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.1.0' }
           & $iscc "/DDistDir=$dist" "/DAppVersion=$version" 'installer/feedless.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @('dist/feedless-yt.exe', 'dist/WebView2Loader.dll') + @(Get-ChildItem 'installer/Output/*.exe' | ForEach-Object FullName)
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Feedless $tag" --generate-notes --verify-tag
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:

@@ -1,4 +1,6 @@
 /target
+/dist/
+/installer/Output/
 .env
 !.env.example
 *.secret
