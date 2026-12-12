@@ -20,6 +20,7 @@ pub(crate) struct Preferences {
     pub(crate) cookie_setup_completed: bool,
     // playback volume 0..=100; none until the user sets one in the player.
     pub(crate) volume: Option<u8>,
+    pub(crate) discord_presence: bool,
 }
 
 impl Preferences {
@@ -109,6 +110,61 @@ pub(crate) fn load_client(path: &Path) -> Result<Option<OAuthClient>> {
             path.display()
         )
     })
+}
+
+pub(crate) fn discover_discord_app_id() -> Result<Option<String>> {
+    #[cfg(debug_assertions)]
+    let development = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("discord_app_id.json"));
+    #[cfg(not(debug_assertions))]
+    let development: Option<PathBuf> = None;
+    load_discord_app_id_from(std::env::current_exe, development.as_deref())
+}
+
+fn load_discord_app_id_from(
+    executable: impl FnOnce() -> std::io::Result<PathBuf>,
+    development: Option<&Path>,
+) -> Result<Option<String>> {
+    let executable = executable().map_err(|_| {
+        anyhow!("Could not resolve executable path for Discord app id configuration")
+    })?;
+    let runtime = executable
+        .parent()
+        .ok_or_else(|| {
+            anyhow!("Could not find executable directory for Discord app id configuration")
+        })?
+        .join("discord_app_id.json");
+    match load_discord_app_id(&runtime)? {
+        Some(id) => Ok(Some(id)),
+        None => development.map(load_discord_app_id).unwrap_or(Ok(None)),
+    }
+}
+
+pub(crate) fn load_discord_app_id(path: &Path) -> Result<Option<String>> {
+    let input = match fs::read_to_string(path) {
+        Ok(input) => input,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(anyhow!("Could not read Discord app id configuration")),
+    };
+    parse_discord_app_id(&input).map(Some)
+}
+
+fn parse_discord_app_id(input: &str) -> Result<String> {
+    let value: serde_json::Value = serde_json::from_str(input)
+        .map_err(|_| anyhow!("Discord app id JSON is not valid JSON"))?;
+    let candidate = match &value {
+        serde_json::Value::String(text) => Some(text.as_str()),
+        serde_json::Value::Object(map) => map
+            .get("client_id")
+            .or_else(|| map.get("app_id"))
+            .and_then(|value| value.as_str()),
+        _ => None,
+    }
+    .ok_or_else(|| anyhow!("Discord app id JSON must contain a client_id or app_id"))?;
+    let trimmed = candidate.trim();
+    if !(17..=20).contains(&trimmed.len()) || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(anyhow!("Discord app id must be 17 to 20 digits"));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn app_data_dir_from(mut base: PathBuf) -> PathBuf {
@@ -215,8 +271,8 @@ fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_data_dir_from, load_client, load_client_from, load_state, parse_client, save_json,
-        state_path,
+        app_data_dir_from, load_client, load_client_from, load_discord_app_id_from, load_state,
+        parse_client, parse_discord_app_id, save_json, state_path,
     };
     use crate::model::{LocalState, Profile, Subscription, Video};
     use chrono::{DateTime, Utc};
@@ -468,6 +524,70 @@ mod tests {
         assert_eq!(loaded.videos[0].video_id, "Abc_-012345");
         assert_eq!(loaded.videos[0].channel_id, "channel-a");
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn discord_app_id_missing_runtime_is_optional() {
+        let (directory, executable, _) = config_paths("discord-missing");
+        assert!(load_discord_app_id_from(|| Ok(executable), None)
+            .unwrap()
+            .is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn discord_app_id_runtime_precedes_development_and_shapes_parse() {
+        let (directory, executable, development) = config_paths("discord-shapes");
+        let runtime = executable.with_file_name("discord_app_id.json");
+        fs::write(&development, r#"{"client_id":"11111111111111111"}"#).unwrap();
+        for (contents, expected) in [
+            (r#"{"client_id":"22222222222222222"}"#, "22222222222222222"),
+            (r#"{"app_id":"333333333333333333"}"#, "333333333333333333"),
+            (r#""4444444444444444444""#, "4444444444444444444"),
+            (
+                r#"{"client_id":" 55555555555555555 "}"#,
+                "55555555555555555",
+            ),
+        ] {
+            fs::write(&runtime, contents).unwrap();
+            assert_eq!(
+                load_discord_app_id_from(|| Ok(executable.clone()), Some(&development))
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        fs::remove_file(&runtime).unwrap();
+        assert_eq!(
+            load_discord_app_id_from(|| Ok(executable), Some(&development))
+                .unwrap()
+                .as_deref(),
+            Some("11111111111111111")
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn discord_app_id_invalid_runtime_is_authoritative_without_leaking_value() {
+        let (directory, executable, development) = config_paths("discord-invalid");
+        let runtime = executable.with_file_name("discord_app_id.json");
+        fs::write(&development, r#"{"client_id":"11111111111111111"}"#).unwrap();
+        let secret = "123456789012345678";
+        for contents in [
+            "{".to_owned(),
+            "{}".to_owned(),
+            format!(r#"{{"client_id":"{secret}x"}}"#),
+            r#"{"client_id":123}"#.to_owned(),
+            "\"short\"".to_owned(),
+        ] {
+            fs::write(&runtime, &contents).unwrap();
+            let error = load_discord_app_id_from(|| Ok(executable.clone()), Some(&development))
+                .unwrap_err();
+            assert!(!error.to_string().contains(secret), "{error}");
+        }
+        assert!(parse_discord_app_id(r#"{"app_id":"1234567890123456"}"#).is_err());
+        assert!(parse_discord_app_id(r#"{"app_id":"123456789012345678901"}"#).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

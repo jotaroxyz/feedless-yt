@@ -679,9 +679,11 @@ if (typeof module !== "undefined" && module.exports) {
                 const duration = Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
                 if (!force && Math.abs(position - lastReported) < 5) return;
                 lastReported = position;
-                send(`feedless:progress:${position}:${duration}`);
+                const playing = !video.paused && !video.ended;
+                send(`feedless:progress:${position}:${duration}:${playing ? 1 : 0}`);
             }
             video.addEventListener("timeupdate", () => reportProgress());
+            video.addEventListener("play", () => reportProgress(true));
             video.addEventListener("pause", () => reportProgress(true));
             video.addEventListener("seeked", () => reportProgress(true));
             video.addEventListener("ended", () => reportProgress(true));

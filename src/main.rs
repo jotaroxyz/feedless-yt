@@ -14,6 +14,7 @@ mod logging;
 mod model;
 #[cfg(target_os = "windows")]
 mod player;
+mod presence;
 mod private;
 mod process;
 mod rss;

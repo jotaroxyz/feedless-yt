@@ -5,11 +5,13 @@
 ## ownership
 
 - header logos, png/ico application icons, [generate_logos.py](generate_logos.py), `icon.rc`, and [README.md](README.md); fonts are delegated below.
+- [discord/](discord/README.md) owns Discord Rich Presence portal upload assets (`logo_light.png`, `logo_dark.png`, `sleeping.png`); keys must match `src/presence.rs` exactly.
 - consumers: [../build.rs](../build.rs), [../src/main.rs](../src/main.rs), and [../src/app/ui.rs](../src/app/ui.rs).
 
 ## local contracts
 
 - preserve transparent, centered, aspect-correct theme variants and synchronized window/executable icon artwork; [README.md](README.md) owns source mapping, dimensions, tool requirements and regeneration instructions.
+- `discord/logo_light.png` copies `header-logo-dark.png` and `discord/logo_dark.png` copies `header-logo.png` (light/dark artwork swapped for portal keys); `discord/sleeping.png` is a generated 512×512 transparent crescent. regenerate the logo copies from the header logos whenever they change; [discord/README.md](discord/README.md) owns portal/upload and app-id instructions.
 - preserve the user-provided root svg originals byte-for-byte.
 - keep `icon.rc` icon-only so the toolchain manifest remains intact.
 

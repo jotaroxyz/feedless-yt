@@ -344,13 +344,20 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     }
     video.currentTime = 47;
     video.duration = 100;
+    video.paused = false;
     video.emit("timeupdate");
     assert.equal(els.time.textContent, "0:47 / 1:40");
     video.currentTime = 48;
     video.emit("timeupdate");
-    assert.deepEqual(messages, ["feedless:progress:47:100"]);
+    assert.deepEqual(messages, ["feedless:progress:47:100:1"]);
+    video.paused = true;
     video.emit("pause");
-    assert.equal(messages.at(-1), "feedless:progress:48:100");
+    assert.equal(messages.at(-1), "feedless:progress:48:100:0");
+    video.paused = false;
+    video.readyState = 4;
+    audio.readyState = 4;
+    video.emit("play");
+    assert.equal(messages.at(-1), "feedless:progress:48:100:1");
     // scrubbing previews the target time before committing the seek.
     els.seek.value = "30";
     els.seek.emit("input");

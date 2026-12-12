@@ -1508,6 +1508,18 @@ impl FeedlessApp {
                                         }
                                     });
                                 }
+                                let ui = &mut columns[1];
+                                ui.label(section_title("Discord Rich Presence", 18.0));
+                                let enabled = self.preferences.discord_presence;
+                                if presence_switch(ui, enabled).clicked() {
+                                    self.set_discord_presence(!enabled);
+                                }
+                                if enabled && self.presence_app_id.is_none() {
+                                    ui.label(
+                                        RichText::new("Add discord_app_id.json beside the app")
+                                            .weak(),
+                                    );
+                                }
                             });
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
@@ -1971,6 +1983,57 @@ fn theme_swatch(ui: &mut egui::Ui, theme: Theme, selected: bool) -> egui::Respon
     } else {
         response.on_hover_text(description)
     }
+}
+
+fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let (_, rect) = ui.allocate_space(Vec2::new(44.0, 24.0));
+    let id = egui::Id::new("discord_presence_switch");
+    let response = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    #[cfg(test)]
+    tests::record_discord_toggle(&response, ui.clip_rect());
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            ui.is_enabled(),
+            enabled,
+            "Discord Rich Presence",
+        )
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let visuals = &ui.visuals().widgets.inactive;
+    let fill = if enabled {
+        ui.visuals().hyperlink_color
+    } else {
+        visuals.bg_fill
+    };
+    let fill = if ui.is_enabled() {
+        fill
+    } else {
+        fill.gamma_multiply(0.5)
+    };
+    ui.painter().rect(rect, 12.0, fill, visuals.bg_stroke);
+    let progress = ui
+        .ctx()
+        .animate_bool_with_time(id.with("knob"), enabled, 0.18);
+    let eased = egui::emath::easing::quadratic_in_out(progress);
+    let knob_x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), eased);
+    ui.painter()
+        .circle_filled(egui::pos2(knob_x, rect.center().y), 9.0, Color32::WHITE);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            14.0,
+            Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
+        );
+    }
+    response.on_hover_text("Discord Rich Presence")
 }
 
 fn profile_menu_button(
@@ -2438,6 +2501,7 @@ mod tests {
         cookie_refresh: Option<ResponseRecord>,
         channels: HashMap<String, ResponseRecord>,
         themes: HashMap<Theme, ResponseRecord>,
+        discord_toggle: Option<ResponseRecord>,
         scrolls: HashMap<bool, SettingsScrollRecord>,
         #[cfg(not(windows))]
         final_input: Option<ResponseRecord>,
@@ -2563,6 +2627,21 @@ mod tests {
 
     fn settings_theme(theme: Theme) -> ResponseRecord {
         SETTINGS_FRAME.with_borrow(|frame| frame.themes[&theme])
+    }
+
+    pub(super) fn record_discord_toggle(response: &egui::Response, clip: egui::Rect) {
+        SETTINGS_FRAME.with_borrow_mut(|frame| {
+            frame.discord_toggle = Some(ResponseRecord {
+                id: response.id,
+                rect: response.rect,
+                clip,
+                enabled: response.enabled(),
+            });
+        });
+    }
+
+    fn settings_discord_toggle() -> ResponseRecord {
+        SETTINGS_FRAME.with_borrow(|frame| frame.discord_toggle.expect("discord toggle response"))
     }
 
     pub(super) fn record_card(video: &Video, response: &egui::Response, clip: egui::Rect) {
@@ -5787,6 +5866,7 @@ mod tests {
                 theme: Theme::LightRose,
                 cookie_setup_completed: false,
                 volume: None,
+                discord_presence: false,
             },
         )
         .unwrap();
@@ -7395,6 +7475,45 @@ mod tests {
         }
         assert_eq!(reached.len(), 10);
         assert!(app.settings_open);
+    }
+
+    #[test]
+    fn settings_discord_toggle_in_right_column_flips_and_persists_preference() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(1100.0, 760.0);
+        let mut app = settings_app(&ctx, 2);
+        let path = synthetic_path("discord-toggle");
+        app.state_path = Some(path.clone());
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        assert!(has_text(&output, "Discord Rich Presence"));
+        let available = header_text(&output, "Available channels · click to add");
+        let toggle = settings_discord_toggle();
+        assert!(toggle.rect.center().x > size.x / 2.0);
+        assert!(toggle.rect.left() >= available.pos.x - 1.0);
+        assert!(toggle.rect.top() > available.pos.y);
+        assert!(!app.preferences.discord_presence);
+        settings_click(&ctx, &mut app, settings_discord_toggle().rect.center());
+        assert!(app.preferences.discord_presence);
+        assert!(
+            load_preferences(&Some(path.clone()))
+                .unwrap()
+                .discord_presence
+        );
+        settings_click(&ctx, &mut app, settings_discord_toggle().rect.center());
+        assert!(!app.preferences.discord_presence);
+        assert!(
+            !load_preferences(&Some(path.clone()))
+                .unwrap()
+                .discord_presence
+        );
+        let preferences = preferences_path(&app.state_path).unwrap();
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        if preferences.exists() {
+            fs::remove_file(preferences).unwrap();
+        }
     }
 
     #[test]

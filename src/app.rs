@@ -10,8 +10,9 @@ use crate::{
     },
     rss,
     storage::{
-        clear_saved_feed, delete_credentials, discover_client, load_credentials, load_preferences,
-        load_state, preferences_path, save_credentials, save_json, state_path, Preferences,
+        clear_saved_feed, delete_credentials, discover_client, discover_discord_app_id,
+        load_credentials, load_preferences, load_state, preferences_path, save_credentials,
+        save_json, state_path, Preferences,
     },
     stream,
     theme::{apply_theme, configure_ui, Theme},
@@ -130,10 +131,13 @@ struct PlaybackState {
     subscriber_count: Option<u64>,
     fullscreen: bool,
     last_progress_save: Option<Instant>,
+    progress_anchor: Option<crate::presence::Anchor>,
+    started_ms: i64,
 }
 
 impl PlaybackState {
     fn stop(&mut self) {
+        self.progress_anchor = None;
         self.cancel.store(true, Ordering::Release);
         self.result = None;
         if let Some(media) = self.media.take() {
@@ -253,6 +257,15 @@ pub(crate) struct FeedlessApp {
     pending_feed_refresh: bool,
     state_path: Option<PathBuf>,
     preferences: Preferences,
+    presence: Option<crate::presence::Handle>,
+    presence_app_id: Option<String>,
+    presence_id_missing_logged: bool,
+    presence_discovery_at: Option<Instant>,
+    presence_last: Option<crate::presence::Activity>,
+    presence_last_at: Option<Instant>,
+    presence_main_since_ms: Option<i64>,
+    presence_was_playing: bool,
+    last_input_at: Option<Instant>,
     #[cfg(windows)]
     cookie_setup: Option<CookieSetup>,
     cleanup_pending: bool,
@@ -330,6 +343,8 @@ impl FeedlessApp {
         }
         #[cfg(windows)]
         app.start_cookie_refresh(&cc.egui_ctx);
+        app.last_input_at = Some(Instant::now());
+        app.presence_main_since_ms = Some(chrono::Utc::now().timestamp_millis());
         app
     }
 
@@ -355,6 +370,14 @@ impl FeedlessApp {
         state.subscriber_count = None;
         state.fullscreen = false;
         state.last_progress_save = None;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        state.started_ms = now_ms;
+        state.progress_anchor = Some(crate::presence::Anchor {
+            report_ms: now_ms,
+            position_secs: resume_position_seconds(&self.watch_progress, video),
+            duration_secs: video.duration.unwrap_or(0),
+            paused: false,
+        });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         let start_seconds = resume_position_seconds(&self.watch_progress, video);
         logging::info(format!("opening video {}", video.video_id));
@@ -395,7 +418,7 @@ impl FeedlessApp {
 
     #[cfg(target_os = "windows")]
     fn flush_playback_progress(&mut self) {
-        let Some((position, duration)) = self
+        let Some((position, duration, playing)) = self
             .player
             .as_ref()
             .and_then(|player| player.take_progress())
@@ -405,6 +428,14 @@ impl FeedlessApp {
         let Some(video) = self.playing.clone() else {
             return;
         };
+        if let Some(state) = &mut self.playback {
+            state.progress_anchor = Some(crate::presence::Anchor {
+                report_ms: chrono::Utc::now().timestamp_millis(),
+                position_secs: position,
+                duration_secs: duration,
+                paused: !playing,
+            });
+        }
         if record_watch_progress(
             &mut self.watch_history,
             &mut self.watch_progress,
@@ -467,7 +498,19 @@ impl FeedlessApp {
                     self.save_preferences();
                 }
             }
-            if let Some((position, duration)) = progress {
+            if let Some((position, duration, playing)) = progress {
+                // WebView2 input is invisible to egui; player progress
+                // reports are the only sign of watching activity, so they
+                // refresh the AFK clock on every report.
+                self.last_input_at = Some(Instant::now());
+                if let Some(state) = &mut self.playback {
+                    state.progress_anchor = Some(crate::presence::Anchor {
+                        report_ms: chrono::Utc::now().timestamp_millis(),
+                        position_secs: position,
+                        duration_secs: duration,
+                        paused: !playing,
+                    });
+                }
                 if let Some(video) = self.playing.clone() {
                     let due = self
                         .playback
@@ -605,6 +648,147 @@ impl FeedlessApp {
         apply_theme(ctx, theme);
         self.save_preferences();
         ctx.request_repaint();
+    }
+
+    pub(crate) fn set_discord_presence(&mut self, enabled: bool) {
+        self.preferences.discord_presence = enabled;
+        if enabled {
+            // elapsed starts at enable-time, not pre-enable/login time.
+            self.presence_main_since_ms = Some(chrono::Utc::now().timestamp_millis());
+            self.presence_was_playing = self.playing.is_some();
+        } else {
+            self.presence = None;
+            self.presence_last = None;
+            self.presence_last_at = None;
+            self.presence_id_missing_logged = false;
+            self.presence_discovery_at = None;
+        }
+        self.save_preferences();
+    }
+
+    fn track_input(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input_has_activity(&input.events)) {
+            self.last_input_at = Some(Instant::now());
+        }
+    }
+
+    fn sync_presence(&mut self, ctx: &egui::Context) {
+        if !self.preferences.discord_presence {
+            self.presence = None;
+            self.presence_last = None;
+            self.presence_last_at = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let playing_now = self.playing.is_some();
+        if self.presence_was_playing && !playing_now {
+            self.presence_main_since_ms = Some(now_ms);
+        }
+        self.presence_was_playing = playing_now;
+        if self.presence_main_since_ms.is_none() {
+            self.presence_main_since_ms = Some(now_ms);
+        }
+        if !playing_now && self.screen != Screen::Feed {
+            if self.presence_last.is_some() {
+                if let Some(handle) = &self.presence {
+                    handle.set(None);
+                }
+                self.presence_last = None;
+                self.presence_last_at = None;
+            }
+            return;
+        }
+        if self.presence_app_id.is_none() {
+            // discovery runs once per enable (toggle-on); retrying file IO
+            // on the UI thread every 30s is not worth it. the
+            // presence_discovery_at stamp records the attempt.
+            if self.presence_discovery_at.is_some() {
+                return;
+            }
+            self.presence_discovery_at = Some(Instant::now());
+            match discover_discord_app_id() {
+                Ok(Some(id)) => {
+                    self.presence_app_id = Some(id);
+                    self.presence_id_missing_logged = false;
+                }
+                Ok(None) => {
+                    if !self.presence_id_missing_logged {
+                        logging::debug("Discord presence: discord_app_id.json not found");
+                        self.presence_id_missing_logged = true;
+                    }
+                    return;
+                }
+                Err(_) => {
+                    if !self.presence_id_missing_logged {
+                        logging::warn(
+                            "Discord presence: could not read Discord app id configuration",
+                        );
+                        self.presence_id_missing_logged = true;
+                    }
+                    return;
+                }
+            }
+        }
+        if self.presence.is_none() {
+            self.presence = Some(crate::presence::Handle::new(
+                self.presence_app_id.clone().unwrap_or_default(),
+            ));
+        }
+        let anchor = self
+            .playback
+            .as_ref()
+            .and_then(|state| state.progress_anchor);
+        let opened_ms = self
+            .playback
+            .as_ref()
+            .map(|state| state.started_ms)
+            .filter(|started| *started != 0)
+            .unwrap_or(now_ms);
+        let video = self
+            .playing
+            .as_ref()
+            .map(|video| crate::presence::VideoSnap {
+                title: video.title.clone(),
+                channel: video.channel_title.clone(),
+                video_id: video.video_id.clone(),
+                thumbnail_url: video_thumbnail_url(video).map(|url| url.into_owned()),
+                anchor,
+                opened_ms,
+                duration_secs: video.duration,
+            });
+        let activity = crate::presence::build_activity(&crate::presence::Snapshot {
+            dark: self.preferences.theme.palette().dark,
+            client_id: self.presence_app_id.clone().unwrap_or_default(),
+            now_ms,
+            video: video.clone(),
+            settings_visible: self.settings_visible(),
+            sleeping: crate::presence::is_sleeping(self.last_input_at, Instant::now()),
+            main_since_ms: self.presence_main_since_ms.unwrap_or(now_ms),
+        });
+        // paused video: re-sending identical text only re-anchors the bar;
+        // throttle those to one resend per 5 s.
+        let paused = video
+            .as_ref()
+            .and_then(|video| video.anchor)
+            .is_some_and(|anchor| anchor.paused);
+        if let (Some(last), Some(sent_at)) = (&self.presence_last, self.presence_last_at) {
+            let mut current = activity.clone();
+            let mut previous = last.clone();
+            current.timestamps = None;
+            previous.timestamps = None;
+            if paused && current == previous && sent_at.elapsed() < Duration::from_secs(5) {
+                return;
+            }
+            if *last == activity {
+                return;
+            }
+        }
+        if let Some(handle) = &self.presence {
+            handle.set(Some(activity.clone()));
+        }
+        self.presence_last = Some(activity);
+        self.presence_last_at = Some(Instant::now());
     }
 
     fn save_preferences(&mut self) {
@@ -1177,6 +1361,8 @@ impl FeedlessApp {
         self.playback = None;
         self.playing = None;
         self.player_bounds = None;
+        // returning to the feed counts as activity, not instant AFK.
+        self.last_input_at = Some(Instant::now());
     }
 
     fn open_settings(&mut self, ctx: &egui::Context) {
@@ -1225,6 +1411,8 @@ impl FeedlessApp {
                     subscriber_count: None,
                     fullscreen: false,
                     last_progress_save: None,
+                    progress_anchor: None,
+                    started_ms: 0,
                 });
             }
             self.start_stream(video, ctx);
@@ -1303,6 +1491,7 @@ impl FeedlessApp {
 
 impl eframe::App for FeedlessApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.presence = None;
         #[cfg(windows)]
         {
             self.flush_playback_progress();
@@ -1318,6 +1507,7 @@ impl eframe::App for FeedlessApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.track_input(ctx);
         self.poll_events(ctx);
         #[cfg(windows)]
         self.poll_cookie_setup();
@@ -1376,6 +1566,7 @@ impl eframe::App for FeedlessApp {
         }
         #[cfg(target_os = "windows")]
         self.sync_player(ctx, _frame);
+        self.sync_presence(ctx);
         #[cfg(windows)]
         if self.cookie_check.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -1398,6 +1589,20 @@ fn default_cookie_snapshot(
 
 fn feed_shortcuts_enabled(screen: Screen, settings_visible: bool) -> bool {
     screen == Screen::Feed && !settings_visible
+}
+
+fn input_has_activity(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::PointerMoved(_)
+                | egui::Event::PointerButton { .. }
+                | egui::Event::Key { .. }
+                | egui::Event::MouseWheel { .. }
+                | egui::Event::Touch { .. }
+                | egui::Event::Text(_)
+        )
+    })
 }
 
 fn spawn_login(client: OAuthClient, tx: Sender<Event>) {
@@ -1593,8 +1798,8 @@ fn spawn_logout(refresh_token: Option<String>, state_path: PathBuf, tx: Sender<E
 #[cfg(test)]
 mod tests {
     use super::{
-        feed_shortcuts_enabled, run_logout, run_metadata_operation, spawn_feed, ActiveJob, Event,
-        FeedOwnerHandle, FeedlessApp, LogoutOutcome, PlaybackState, Screen,
+        feed_shortcuts_enabled, input_has_activity, run_logout, run_metadata_operation, spawn_feed,
+        ActiveJob, Event, FeedOwnerHandle, FeedlessApp, LogoutOutcome, PlaybackState, Screen,
     };
     use crate::auth::{Credentials, OAuthClient, Session};
     use crate::model::{
@@ -1799,6 +2004,37 @@ mod tests {
         let refresh = app.feed_owner.as_ref().unwrap().cancellation();
         app.close_settings(&ctx);
         assert!(app.owns_feed(&refresh));
+    }
+
+    #[test]
+    fn input_activity_recognizes_pointer_keyboard_wheel_touch_and_text() {
+        let pos = egui::pos2(1.0, 2.0);
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::Text("x".into())],
+        ] {
+            assert!(input_has_activity(&events));
+        }
+        assert!(!input_has_activity(&[]));
+        assert!(!input_has_activity(&[egui::Event::WindowFocused(true)]));
     }
 
     #[test]
@@ -2761,6 +2997,8 @@ mod tests {
                 subscriber_count: None,
                 fullscreen: false,
                 last_progress_save: None,
+                progress_anchor: None,
+                started_ms: 0,
             }),
             ..Default::default()
         };
@@ -2794,6 +3032,8 @@ mod tests {
                 subscriber_count: None,
                 fullscreen: false,
                 last_progress_save: None,
+                progress_anchor: None,
+                started_ms: 0,
             }),
             ..Default::default()
         };
@@ -2964,10 +3204,11 @@ mod tests {
             assert_eq!(load_preferences(&state).unwrap().theme, theme);
             let value: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(value.as_object().unwrap().len(), 4);
+            assert_eq!(value.as_object().unwrap().len(), 5);
             assert_eq!(value["cookies"], "DefaultBrowser");
             assert_eq!(value["cookie_setup_completed"], false);
             assert_eq!(value["volume"], serde_json::Value::Null);
+            assert_eq!(value["discord_presence"], false);
             assert_eq!(value["theme"], serde_json::to_value(theme).unwrap());
             assert!(!path.with_extension("tmp").exists());
             let mut restored = FeedlessApp {

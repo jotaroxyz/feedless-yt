@@ -18,7 +18,7 @@ enum Message {
     Refresh,
     Fullscreen(bool),
     Error,
-    Progress(u64, u64),
+    Progress(u64, u64, bool),
     Volume(u8),
 }
 
@@ -27,7 +27,7 @@ pub struct Player {
     refresh_requested: Arc<AtomicBool>,
     fullscreen_requested: Arc<AtomicU8>,
     error: Arc<AtomicBool>,
-    progress: Arc<Mutex<Option<(u64, u64)>>>,
+    progress: Arc<Mutex<Option<(u64, u64, bool)>>>,
     volume: Arc<Mutex<Option<u8>>>,
     bounds: Rect,
     clip: Rect,
@@ -53,7 +53,7 @@ impl Player {
         let refresh = refresh_requested.clone();
         let fullscreen = fullscreen_requested.clone();
         let failed = error.clone();
-        let progress = Arc::new(Mutex::new(None::<(u64, u64)>));
+        let progress = Arc::new(Mutex::new(None::<(u64, u64, bool)>));
         let reported = progress.clone();
         let volume = Arc::new(Mutex::new(None::<u8>));
         let reported_volume = volume.clone();
@@ -91,9 +91,9 @@ impl Player {
                         fullscreen.store(if value { 2 } else { 1 }, Ordering::Relaxed);
                     }
                     Message::Error => failed.store(true, Ordering::Relaxed),
-                    Message::Progress(position, duration) => {
+                    Message::Progress(position, duration, playing) => {
                         if let Ok(mut slot) = reported.lock() {
-                            *slot = Some((position, duration));
+                            *slot = Some((position, duration, playing));
                         }
                     }
                     Message::Volume(value) => {
@@ -141,7 +141,7 @@ impl Player {
             .then(|| PLAYBACK_ERROR.to_owned())
     }
 
-    pub fn take_progress(&self) -> Option<(u64, u64)> {
+    pub fn take_progress(&self) -> Option<(u64, u64, bool)> {
         self.progress.lock().ok().and_then(|mut slot| slot.take())
     }
 
@@ -298,7 +298,7 @@ fn same_document(trusted: &Url, input: &str) -> bool {
 }
 
 fn ipc_message(trusted: &Url, source: &str, body: &str) -> Option<Message> {
-    if body.len() > 32 || !same_document(trusted, source) {
+    if body.len() > 48 || !same_document(trusted, source) {
         return None;
     }
     match body {
@@ -315,8 +315,14 @@ fn progress_message(body: &str) -> Option<Message> {
         .strip_prefix("feedless:progress:")?
         .split(':')
         .collect();
-    let [position, duration] = fields.as_slice() else {
-        return None;
+    let (position, duration, playing) = match fields.as_slice() {
+        [position, duration] => (position, duration, true),
+        [position, duration, flag] => match *flag {
+            "1" => (position, duration, true),
+            "0" => (position, duration, false),
+            _ => return None,
+        },
+        _ => return None,
     };
     let parse = |value: &str| -> Option<u64> {
         if value.is_empty() || value.len() > 10 || !value.bytes().all(|byte| byte.is_ascii_digit())
@@ -325,7 +331,11 @@ fn progress_message(body: &str) -> Option<Message> {
         }
         value.parse().ok()
     };
-    Some(Message::Progress(parse(position)?, parse(duration)?))
+    Some(Message::Progress(
+        parse(position)?,
+        parse(duration)?,
+        playing,
+    ))
 }
 
 fn volume_message(body: &str) -> Option<Message> {
@@ -455,7 +465,18 @@ mod tests {
             ("feedless:fullscreen:true", Message::Fullscreen(true)),
             ("feedless:fullscreen:false", Message::Fullscreen(false)),
             ("feedless:playback-error", Message::Error),
-            ("feedless:progress:123:456", Message::Progress(123, 456)),
+            (
+                "feedless:progress:123:456",
+                Message::Progress(123, 456, true),
+            ),
+            (
+                "feedless:progress:123:456:1",
+                Message::Progress(123, 456, true),
+            ),
+            (
+                "feedless:progress:123:456:0",
+                Message::Progress(123, 456, false),
+            ),
             ("feedless:volume:0", Message::Volume(0)),
             ("feedless:volume:42", Message::Volume(42)),
             ("feedless:volume:100", Message::Volume(100)),
@@ -469,6 +490,8 @@ mod tests {
             "{\"error\":\"secret\"}",
             "feedless:progress:123",
             "feedless:progress:123:456:789",
+            "feedless:progress:123:456:2",
+            "feedless:progress:123:456:",
             "feedless:progress:-1:456",
             "feedless:progress:1.5:456",
             "feedless:progress:99999999999:456",
