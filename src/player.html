@@ -38,6 +38,7 @@ button svg{width:20px;height:20px;display:block;fill:#fff}
 #menu[hidden]{display:none}
 #menu button{text-align:left;font-size:13px;padding:7px 9px}
 #menu button[aria-current="true"]{font-weight:700}
+#popupDim{position:absolute;inset:0;background:rgba(0,0,0,.72);opacity:0;pointer-events:none;transition:opacity .2s ease}
 </style>
 </head>
 <body>
@@ -57,6 +58,7 @@ button svg{width:20px;height:20px;display:block;fill:#fff}
 </div>
 <div id="menu" hidden></div>
 </div>
+<div id="popupDim"></div>
 </div>
 <script>
 "use strict";
@@ -82,6 +84,7 @@ function initialQualityIndex(count, value) {
 
 function pairedTransport(video, audio, send) {
     let wanted = false;
+    let popupPaused = false;
     let failed = false;
     let holding = false;
     let generation = 0;
@@ -122,7 +125,7 @@ function pairedTransport(video, audio, send) {
         }
     }
     function reconcile() {
-        if (failed || !wanted || !ready()) {
+        if (failed || !wanted || popupPaused || !ready()) {
             pause();
             return;
         }
@@ -134,14 +137,14 @@ function pairedTransport(video, audio, send) {
             if (item === video) internalPlays++;
             try {
                 return Promise.resolve(item.play()).then(() => {
-                    if (attempt !== generation || !wanted || failed || !ready()) pause();
+                    if (attempt !== generation || !wanted || popupPaused || failed || !ready()) pause();
                 });
             } catch (error) {
                 return Promise.reject(error);
             }
         });
         Promise.all(promises).then(() => {
-            if (attempt !== generation || !wanted || failed || !ready()) pause();
+            if (attempt !== generation || !wanted || popupPaused || failed || !ready()) pause();
         }, () => {
             // cancellation during pause, seek, or buffering is expected.
             if (attempt === generation && wanted && ready()) fail();
@@ -211,6 +214,13 @@ function pairedTransport(video, audio, send) {
     mirror();
     return {
         fail,
+        // app popup up: hold playback (resuming only a wanted stream) so
+        // the native window is never hidden to stop the video.
+        setPopupPaused(value) {
+            popupPaused = value;
+            if (value) { generation++; pause(); }
+            else reconcile();
+        },
         hold(value) { holding = value; },
         tick() {
             if (audio && wanted && !failed && !starting && ready() && !video.paused &&
@@ -236,6 +246,7 @@ if (typeof module !== "undefined" && module.exports) {
     const fullscreenBtn = document.getElementById("fullscreenBtn");
     const volumeSlider = document.getElementById("volume");
     const volumeBtn = document.getElementById("volumeBtn");
+    const popupDim = document.getElementById("popupDim");
     const send = message => window.ipc.postMessage(message);
     const playSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
     const pauseSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';
@@ -246,6 +257,23 @@ if (typeof module !== "undefined" && module.exports) {
     const mutedSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16 9l6 6M22 9l-6 6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>';
     let fullscreen = false;
     let transport;
+    // the Rust side installs feedlessSetPopupPaused as an initialization
+    // script, so a pause requested before this script runs is not lost.
+    let popupPaused = window.__feedlessPopupPaused === true;
+    window.__feedlessOnPopupPaused = value => {
+        popupPaused = value;
+        // the window stays visible behind the modal; its controls go inert
+        // and the video dims with the rest of the page (egui paint cannot
+        // cover the native child, so the page dims itself).
+        stage.style.pointerEvents = value ? "none" : "";
+        popupDim.style.opacity = value ? "1" : "0";
+        if (transport) transport.setPopupPaused(value);
+    };
+    if (!window.feedlessSetPopupPaused) {
+        window.feedlessSetPopupPaused = value => window.__feedlessOnPopupPaused(value);
+    }
+    stage.style.pointerEvents = popupPaused ? "none" : "";
+    popupDim.style.opacity = popupPaused ? "1" : "0";
     let reported = false;
     let menuOpen = false;
     let scrubbing = false;
@@ -337,7 +365,7 @@ if (typeof module !== "undefined" && module.exports) {
         } catch (_) { fail(); }
     }
     function togglePlay() {
-        if (buffering) return;
+        if (buffering || popupPaused) return;
         if (video.paused || video.ended) playVideo();
         else video.pause();
     }
@@ -605,12 +633,12 @@ if (typeof module !== "undefined" && module.exports) {
         } else if (event.target === seek || event.target === volumeSlider) {
             return;
         } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            if (popupPaused || event.ctrlKey || event.metaKey || event.altKey) return;
             event.preventDefault();
             showControls();
             seekBy(event.key === "ArrowLeft" ? -5 : 5);
         } else if (event.key === " " || event.key === "k" || event.key === "K") {
-            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            if (popupPaused || event.ctrlKey || event.metaKey || event.altKey) return;
             if (event.target && event.target.tagName === "BUTTON") return;
             event.preventDefault();
             if (!event.repeat) togglePlay();
@@ -625,6 +653,7 @@ if (typeof module !== "undefined" && module.exports) {
         }).then(info => {
             if (!info || typeof info.audio !== "boolean") throw new Error("invalid media");
             transport = pairedTransport(video, info.audio ? audio : null, send);
+            if (popupPaused) transport.setPopupPaused(true);
             const initialVolume = clampVolumePercent(
                 typeof info.volume === "number" ? info.volume * 100 : 100);
             if (initialVolume > 0) lastNonZeroVolume = initialVolume;

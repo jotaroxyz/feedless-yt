@@ -140,6 +140,37 @@ test("a user pause survives an outstanding audio play promise", async () => {
     assert.deepEqual(messages, []);
 });
 
+test("popup pause holds both streams and resumes only a wanted stream", async () => {
+    const { video, audio, messages, transport } = setup();
+    await video.play();
+    await flush();
+    assert.equal(audio.paused, false);
+    transport.setPopupPaused(true);
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(audio.paused, true);
+    // a play attempt completing under the popup must not restart either stream.
+    video.paused = false;
+    audio.paused = false;
+    video.emit("canplay");
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(audio.paused, true);
+    transport.setPopupPaused(false);
+    await flush();
+    assert.equal(video.paused, false);
+    assert.equal(audio.paused, false);
+    // a user pause is not undone by the popup clearing.
+    video.pause();
+    await flush();
+    transport.setPopupPaused(true);
+    transport.setPopupPaused(false);
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(audio.paused, true);
+    assert.deepEqual(messages, []);
+});
+
 test("seek while paused stays paused; a playing seek resumes only after both are ready", async () => {
     const { video, audio } = setup();
     video.currentTime = 20;
@@ -255,7 +286,7 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     const audio = new Media();
     const events = new Map();
     const els = {};
-    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn", "volume", "volumeBtn"]) {
+    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn", "volume", "volumeBtn", "popupDim"]) {
         els[id] = new El();
     }
     const messages = [];
@@ -454,6 +485,16 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(messages.filter(message => message === "feedless:refresh-feed").length, 1);
     assert.equal(prevented, 8);
     assert.equal(stopped, 2);
+    // a modal popup dims the video in-page and inertizes the stage.
+    page.window.feedlessSetPopupPaused(true);
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(audio.paused, true);
+    assert.equal(els.popupDim.style.opacity, "1");
+    assert.equal(els.stage.style.pointerEvents, "none");
+    page.window.feedlessSetPopupPaused(false);
+    assert.equal(els.popupDim.style.opacity, "0");
+    assert.equal(els.stage.style.pointerEvents, "");
 });
 
 test("held transport ignores media errors until released", async () => {

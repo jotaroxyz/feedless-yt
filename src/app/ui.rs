@@ -271,7 +271,7 @@ impl FeedlessApp {
             frame.inner_margin = egui::Margin::ZERO;
         }
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            if self.settings_visible() {
+            if self.modal_visible() {
                 ui.disable();
             } else {
                 if let Some(error) = &self.error {
@@ -329,7 +329,7 @@ impl FeedlessApp {
         egui::TopBottomPanel::top("header")
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| {
-                if self.settings_visible() {
+                if self.modal_visible() {
                     ui.disable();
                 }
                 ui.horizontal_centered(|ui| {
@@ -569,6 +569,15 @@ impl FeedlessApp {
             },
         );
         self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
+        #[cfg(target_os = "windows")]
+        {
+            // the native player clips this rect out instead of hiding.
+            self.profile_popup_rect = if self.profile_open {
+                egui::containers::AreaState::load(ui.ctx(), popup_id).map(|state| state.rect())
+            } else {
+                None
+            };
+        }
         response.on_hover_text(&self.profile.name);
     }
 
@@ -1178,24 +1187,6 @@ impl FeedlessApp {
             return;
         }
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("settings_backdrop"))
-            .fade_in(false)
-            .order(egui::Order::Middle)
-            .constrain_to(screen)
-            .sense(egui::Sense {
-                focusable: false,
-                ..egui::Sense::click()
-            })
-            .fixed_pos(screen.min)
-            .movable(false)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    rect,
-                    0.0,
-                    Color32::from_black_alpha(184).gamma_multiply(self.settings_visibility),
-                );
-            });
         let frame = settings_window_frame(&ctx.style());
         let size = (screen.size() - Vec2::splat(24.0) - frame.total_margin().sum())
             .min(Vec2::new(720.0, 640.0))
@@ -1204,25 +1195,32 @@ impl FeedlessApp {
         let measured_size = egui::containers::AreaState::load(ctx, id)
             .map(|state| state.rect().size())
             .unwrap_or(size + frame.total_margin().sum());
-        let popup = egui::Window::new("Settings")
-            .id(id)
-            .fade_in(false)
-            .fade_out(false)
-            .order(egui::Order::Foreground)
-            .constrain(false)
-            .fixed_pos(screen.center() - measured_size * 0.5)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .frame(frame.multiply_with_opacity(self.settings_visibility))
-            .fixed_size(size)
-            .show(ctx, |ui| {
+        // a raised cookie popup dims this window, so its controls go inert
+        // beneath it even while settings itself is open.
+        #[cfg(windows)]
+        let inert = !self.settings_open || self.cookie_popup_open();
+        #[cfg(not(windows))]
+        let inert = !self.settings_open;
+        let popup = super::popup::show_modal(
+            ctx,
+            super::popup::ModalSpec {
+                window_id: id,
+                backdrop_id: egui::Id::new("settings_backdrop"),
+                title: "Settings",
+                level: super::popup::ModalLevel::Base,
+                opacity: self.settings_visibility,
+                frame: frame.multiply_with_opacity(self.settings_visibility),
+                sizing: super::popup::ModalSizing::Fixed {
+                    pos: screen.center() - measured_size * 0.5,
+                    size,
+                },
+            },
+            |ui| {
                 ui.multiply_opacity(self.settings_visibility);
                 // UiBuilder disables interaction without adding egui's disabled-color tint.
                 ui.scope_builder(
                     egui::UiBuilder {
-                        disabled: !self.settings_open,
+                        disabled: inert,
                         ..Default::default()
                     },
                     |ui| {
@@ -1230,7 +1228,8 @@ impl FeedlessApp {
                         self.settings_view(ui, ctx);
                     },
                 );
-            });
+            },
+        );
         if popup.is_some_and(|popup| (popup.response.rect.size() - measured_size).length() > 0.1) {
             ctx.request_discard("center settings using its measured content height");
         }
@@ -1247,35 +1246,22 @@ impl FeedlessApp {
             self.start_cookie_check(ctx);
         }
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("cookie_setup_backdrop"))
-            .fade_in(false)
-            .order(egui::Order::Middle)
-            .constrain_to(screen)
-            .sense(egui::Sense {
-                focusable: false,
-                ..egui::Sense::click()
-            })
-            .fixed_pos(screen.min)
-            .movable(false)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(184));
-            });
         let width = (screen.width() - 48.0).clamp(1.0, 560.0);
         let frame = settings_window_frame(&ctx.style());
-        egui::Window::new("Connect your browser")
-            .id(egui::Id::new("cookie_setup_popup"))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .constrain(false)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width(width);
+        // raised over Settings when opened from it, so the settings window
+        // is dimmed along with the page behind both.
+        super::popup::show_modal(
+            ctx,
+            super::popup::ModalSpec {
+                window_id: egui::Id::new("cookie_setup_popup"),
+                backdrop_id: egui::Id::new("cookie_setup_backdrop"),
+                title: "Connect your browser",
+                level: super::popup::ModalLevel::over(self.settings_visible()),
+                opacity: 1.0,
+                frame,
+                sizing: super::popup::ModalSizing::Centered { width },
+            },
+            |ui| {
                 if let Some(error) = &self.error {
                     alert(ui, error, true);
                 }
@@ -1356,9 +1342,7 @@ impl FeedlessApp {
                                     self.cookie_status,
                                     CookieStatus::Connected | CookieStatus::SavedSession
                                 ),
-                                |ui| {
-                                    animated_button(ui, egui::Button::new("Continue"))
-                                },
+                                |ui| animated_button(ui, egui::Button::new("Continue")),
                             )
                             .inner;
                         if next.clicked() {
@@ -1371,7 +1355,8 @@ impl FeedlessApp {
                 } else if close {
                     self.cookie_popup_forced = false;
                 }
-            });
+            },
+        );
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2713,8 +2698,14 @@ mod tests {
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
     }
 
+    /// post-setup fixture: the first-run cookie modal would otherwise
+    /// (correctly) disable the header/page these tests drive directly.
+    fn completed_setup(app: &mut FeedlessApp) {
+        app.preferences.cookie_setup_completed = true;
+    }
+
     fn scrolling_app(count: usize) -> FeedlessApp {
-        FeedlessApp {
+        let mut app = FeedlessApp {
             screen: Screen::Feed,
             selected_channels: HashSet::from(["channel-a".into()]),
             videos: (0..count)
@@ -2726,7 +2717,9 @@ mod tests {
                 })
                 .collect(),
             ..Default::default()
-        }
+        };
+        completed_setup(&mut app);
+        app
     }
 
     fn feed_frame(
@@ -5076,6 +5069,7 @@ mod tests {
             playing: Some(synthetic_video("playing")),
             ..Default::default()
         };
+        completed_setup(&mut app);
         let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
         let (mesh, _) = header_logo_shape(&output, &app);
         let point = mesh.calc_bounds().center();
@@ -5253,6 +5247,7 @@ mod tests {
                     playing: Some(synthetic_video("example")),
                     ..Default::default()
                 };
+                completed_setup(&mut app);
                 if with_photo {
                     let url = "https://example.com/avatar.png";
                     app.profile.photo_url = Some(url.into());
@@ -5556,6 +5551,7 @@ mod tests {
             playing: Some(synthetic_video("example")),
             ..Default::default()
         };
+        completed_setup(&mut app);
         let key = |key| {
             [true, false]
                 .map(|pressed| egui::Event::Key {
@@ -5619,7 +5615,7 @@ mod tests {
         });
         assert!(app.settings_open);
         assert!(!app.profile_open);
-        assert!(app.playing.is_none());
+        assert!(app.playing.is_some(), "settings overlays the player");
     }
 
     #[test]
@@ -5685,6 +5681,7 @@ mod tests {
                 error: Some("previous feed error".into()),
                 ..Default::default()
             };
+            completed_setup(&mut app);
             if startup_read {
                 app.restore_preferences(&ctx);
             } else {
@@ -5695,6 +5692,8 @@ mod tests {
             } else {
                 Theme::LightTeal
             };
+            // restore_preferences replaced preferences with defaults
+            completed_setup(&mut app);
             let preference_error = app.preference_error.clone().unwrap();
             assert!(preference_error.contains(if startup_read {
                 "Could not read theme preferences"
@@ -5754,6 +5753,7 @@ mod tests {
             error: Some("unrelated error".into()),
             ..Default::default()
         };
+        completed_setup(&mut app);
         app.set_theme(&ctx, Theme::LightBlue);
         let failure = app.preference_error.clone().unwrap();
         let output = ctx.run(header_input(760.0, vec![]), |ctx| {
@@ -7053,6 +7053,77 @@ mod tests {
         assert!(app.preferences.cookie_setup_completed);
         let output = popup_frame(&ctx, &mut app, size, vec![]);
         assert!(!has_text(&output, "Connect your browser"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cookie_popup_over_settings_dims_the_settings_window() {
+        let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let size = Vec2::new(1100.0, 760.0);
+        let mut app = settings_app(&ctx, 2);
+        app.playing = Some(synthetic_video("playing"));
+        app.cookie_status = super::CookieStatus::NotConnected;
+        app.cookie_popup_forced = true;
+        let mut output = None;
+        for _ in 0..25 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(ctx.input(|input| input.time) + 1.0 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.header(ctx);
+                    app.central_panel(ctx);
+                    app.settings_popup(ctx);
+                    app.cookie_setup_popup(ctx);
+                },
+            ));
+        }
+        let output = output.unwrap();
+        assert!(app.settings_open && app.cookie_popup_open());
+        assert!(app.playing.is_some(), "popup must not close the player");
+        assert!(app.modal_visible() && app.popup_visible());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let backdrops: Vec<_> = output
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill.r() == 0
+                        && rect.fill.g() == 0
+                        && rect.fill.b() == 0
+                        && rect.fill.a() > 0
+                        && rect.rect == screen =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(backdrops.len(), 2, "one backdrop per modal level");
+        let text_index = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .position(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let settings_title = text_index("Settings");
+        let cookie_title = text_index("Connect your browser");
+        assert!(
+            backdrops[0] < settings_title && settings_title < backdrops[1],
+            "raised backdrop must paint over the settings window"
+        );
+        assert!(
+            backdrops[1] < cookie_title,
+            "cookie window sits over its backdrop"
+        );
     }
 
     #[test]

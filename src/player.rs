@@ -32,7 +32,8 @@ pub struct Player {
     bounds: Rect,
     clip: Rect,
     zoom: f32,
-    visible: bool,
+    excluded: Option<Rect>,
+    popup_paused: bool,
 }
 
 impl Player {
@@ -71,6 +72,9 @@ impl Player {
             } else {
                 wry::Theme::Light
             })
+            .with_initialization_script(
+                "window.__feedlessPopupPaused=false;window.feedlessSetPopupPaused=v=>{window.__feedlessPopupPaused=v;if(window.__feedlessOnPopupPaused)window.__feedlessOnPopupPaused(v);};",
+            )
             .with_incognito(true)
             .with_browser_accelerator_keys(false)
             .with_navigation_handler(move |url| same_document(&navigation, &url))
@@ -112,9 +116,10 @@ impl Player {
             bounds,
             clip,
             zoom: ctx.zoom_factor(),
-            visible: true,
+            excluded: None,
+            popup_paused: false,
         };
-        player.apply_clip(bounds, clip, ctx.zoom_factor())?;
+        player.apply_clip(bounds, clip, ctx.zoom_factor(), None)?;
         Ok(player)
     }
 
@@ -152,38 +157,100 @@ impl Player {
             .map_err(|_| anyhow::anyhow!("Cannot sync player fullscreen"))
     }
 
-    pub fn set_bounds(&mut self, bounds: Rect, clip: Rect, zoom: f32, visible: bool) -> Result<()> {
-        if self.bounds != bounds || self.clip != clip || self.zoom != zoom {
+    pub fn set_bounds(
+        &mut self,
+        bounds: Rect,
+        clip: Rect,
+        zoom: f32,
+        excluded: Option<Rect>,
+    ) -> Result<()> {
+        if self.bounds != bounds
+            || self.clip != clip
+            || self.zoom != zoom
+            || self.excluded != excluded
+        {
             self.view.set_bounds(logical_bounds(bounds, zoom))?;
-            self.apply_clip(bounds, clip, zoom)?;
+            self.apply_clip(bounds, clip, zoom, excluded)?;
             self.bounds = bounds;
             self.clip = clip;
             self.zoom = zoom;
-        }
-        if self.visible != visible {
-            self.view.set_visible(visible)?;
-            self.visible = visible;
+            self.excluded = excluded;
         }
         Ok(())
     }
 
-    fn apply_clip(&self, bounds: Rect, clip: Rect, zoom: f32) -> Result<()> {
+    /// pause/resume the media for an app popup; never hides the window,
+    /// so an occluded/hidden WebView cannot interrupt playback.
+    pub fn set_popup_paused(&mut self, value: bool) -> Result<()> {
+        if self.popup_paused == value {
+            return Ok(());
+        }
+        self.view
+            .evaluate_script(&format!(
+                "window.feedlessSetPopupPaused && window.feedlessSetPopupPaused({value})"
+            ))
+            .map_err(|_| anyhow::anyhow!("Cannot sync player popup pause"))?;
+        self.popup_paused = value;
+        Ok(())
+    }
+
+    fn apply_clip(
+        &self,
+        bounds: Rect,
+        clip: Rect,
+        zoom: f32,
+        excluded: Option<Rect>,
+    ) -> Result<()> {
         // egui clips by repainting; the native child is only clipped by the
-        // parent window, so region-clip it to the visible content area.
-        // the region uses physical pixels relative to the view origin.
+        // parent window, so region-clip it to the visible content area,
+        // minus any popup rect it would otherwise paint over. the region
+        // uses physical pixels relative to the view origin.
         let hwnd = self.view.hwnd().0;
-        let (x1, y1, x2, y2) = unsafe {
+        let scale = unsafe {
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
-            let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
-            region_rect(
-                logical_bounds(bounds, zoom),
-                logical_bounds(clip, zoom),
-                scale,
-            )
+            if dpi == 0 {
+                1.0
+            } else {
+                f64::from(dpi) / 96.0
+            }
         };
-        let region = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2) };
+        let mut pieces = visible_pieces(bounds, clip, excluded)
+            .into_iter()
+            .map(|piece| {
+                region_rect(
+                    logical_bounds(bounds, zoom),
+                    logical_bounds(piece, zoom),
+                    scale,
+                )
+            });
+        let region = match pieces.next() {
+            Some((x1, y1, x2, y2)) => unsafe {
+                windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2)
+            },
+            None => unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(0, 0, 0, 0) },
+        };
         if region.is_null() {
             bail!("Cannot clip the playback window");
+        }
+        for (x1, y1, x2, y2) in pieces {
+            let piece = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2) };
+            if piece.is_null() {
+                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
+                bail!("Cannot clip the playback window");
+            }
+            let combined = unsafe {
+                windows_sys::Win32::Graphics::Gdi::CombineRgn(
+                    region,
+                    region,
+                    piece,
+                    windows_sys::Win32::Graphics::Gdi::RGN_OR,
+                )
+            };
+            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(piece) };
+            if combined == 0 {
+                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
+                bail!("Cannot clip the playback window");
+            }
         }
         let applied = unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, region, 1) };
         if applied == 0 {
@@ -280,6 +347,38 @@ fn logical_xy(rect: wry::Rect) -> (f64, f64, f64, f64) {
         wry::dpi::Size::Physical(size) => (f64::from(size.width), f64::from(size.height)),
     };
     (x, y, width, height)
+}
+
+/// the parts of `bounds ∩ clip` left after subtracting `excluded` (a popup
+/// rect): top/bottom strips plus the left/right middles, empty pieces dropped.
+fn visible_pieces(view: Rect, clip: Rect, excluded: Option<Rect>) -> Vec<Rect> {
+    let visible = view.intersect(clip);
+    if visible.width() <= 0.0 || visible.height() <= 0.0 {
+        return Vec::new();
+    }
+    let Some(excluded) = excluded else {
+        return vec![visible];
+    };
+    let hole = visible.intersect(excluded);
+    if hole.width() <= 0.0 || hole.height() <= 0.0 {
+        return vec![visible];
+    }
+    let pieces = [
+        Rect::from_min_max(visible.min, egui::pos2(visible.max.x, hole.min.y)),
+        Rect::from_min_max(egui::pos2(visible.min.x, hole.max.y), visible.max),
+        Rect::from_min_max(
+            egui::pos2(visible.min.x, hole.min.y),
+            egui::pos2(hole.min.x, hole.max.y),
+        ),
+        Rect::from_min_max(
+            egui::pos2(hole.max.x, hole.min.y),
+            egui::pos2(visible.max.x, hole.max.y),
+        ),
+    ];
+    pieces
+        .into_iter()
+        .filter(|piece| piece.width() > 0.0 && piece.height() > 0.0)
+        .collect()
 }
 
 /// Intersection of the view with the clip rect, in physical pixels relative
@@ -397,6 +496,45 @@ mod tests {
         let (_, y1, _, y2) = region_rect(logical_bounds(view, 1.0), logical_bounds(past, 1.0), 1.0);
         assert_eq!(y2, y1);
         assert_eq!(y1, 0);
+    }
+
+    #[test]
+    fn visible_pieces_subtract_a_popup_rect() {
+        let view = Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(640.0, 360.0));
+        let clip = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1200.0, 600.0));
+        // visible is (100,100)-(740,440); no exclusion keeps it whole.
+        assert_eq!(
+            visible_pieces(view, clip, None),
+            vec![Rect::from_min_max(
+                egui::pos2(100.0, 100.0),
+                egui::pos2(740.0, 440.0)
+            )]
+        );
+        // a centered popup leaves four strips around it.
+        let hole = Rect::from_min_max(egui::pos2(300.0, 200.0), egui::pos2(500.0, 300.0));
+        assert_eq!(
+            visible_pieces(view, clip, Some(hole)),
+            vec![
+                Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(740.0, 200.0)),
+                Rect::from_min_max(egui::pos2(100.0, 300.0), egui::pos2(740.0, 440.0)),
+                Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(300.0, 300.0)),
+                Rect::from_min_max(egui::pos2(500.0, 200.0), egui::pos2(740.0, 300.0)),
+            ]
+        );
+        // a popup covering the whole visible area leaves nothing;
+        // a disjoint popup changes nothing.
+        assert!(visible_pieces(view, clip, Some(Rect::EVERYTHING)).is_empty());
+        let disjoint = Rect::from_min_max(egui::pos2(900.0, 500.0), egui::pos2(1000.0, 560.0));
+        assert_eq!(visible_pieces(view, clip, Some(disjoint)).len(), 1);
+        // a popup hanging over the top edge drops the top strip.
+        let overhang = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(640.0, 180.0));
+        assert_eq!(
+            visible_pieces(view, clip, Some(overhang)),
+            vec![Rect::from_min_max(
+                egui::pos2(100.0, 180.0),
+                egui::pos2(740.0, 440.0)
+            )]
+        );
     }
 
     #[test]

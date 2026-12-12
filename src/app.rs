@@ -33,6 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod popup;
 mod ui;
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.0;
@@ -226,6 +227,8 @@ pub(crate) struct FeedlessApp {
     preference_error: Option<String>,
     notice: Option<String>,
     profile_open: bool,
+    #[cfg(target_os = "windows")]
+    profile_popup_rect: Option<egui::Rect>,
     settings_open: bool,
     settings_visibility: f32,
     #[cfg(test)]
@@ -1180,11 +1183,9 @@ impl FeedlessApp {
         if self.settings_open || self.active_job == Some(ActiveJob::Logout) {
             return;
         }
-        let was_fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
-        self.close_player();
-        if was_fullscreen {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
+        // overlay over the current page: playback (even fullscreen) stays
+        // up behind the popup, paused; `sync_player` pauses the media and
+        // region-clips the popup rect out of the native child.
         self.profile_open = false;
         self.settings_open = true;
         if self.client.is_none()
@@ -1254,8 +1255,11 @@ impl FeedlessApp {
         let Some(bounds) = self.player_bounds else {
             return;
         };
-        // the native child is not clipped by egui paint, so clip it to the
-        // area below the header (the whole screen while fullscreen).
+        // the native child is not clipped by egui paint, so region-clip it
+        // to the area below the header (the whole screen while fullscreen)
+        // minus any popup rect; the window stays visible (hiding a WebView
+        // interrupts playback) and the media pauses only while a modal
+        // popup is up — the profile menu leaves it playing.
         let screen = ctx.screen_rect();
         let clip = if self.playback.as_ref().is_some_and(|state| state.fullscreen) {
             screen
@@ -1265,10 +1269,14 @@ impl FeedlessApp {
                 screen.max,
             )
         };
+        let modal_paused = self.modal_visible();
+        let excluded = self.popup_occlusion_rect(ctx);
         let result = if let Some(player) = &mut self.player {
-            player.set_bounds(bounds, clip, ctx.zoom_factor(), !self.profile_open)
-        } else if self.profile_open {
-            return;
+            let result = player.set_bounds(bounds, clip, ctx.zoom_factor(), excluded);
+            if result.is_ok() {
+                let _ = player.set_popup_paused(modal_paused);
+            }
+            result
         } else {
             player::Player::new(
                 frame,
@@ -1278,7 +1286,10 @@ impl FeedlessApp {
                 clip,
                 &self.preferences.theme.palette(),
             )
-            .map(|player| self.player = Some(player))
+            .map(|mut player| {
+                let _ = player.set_popup_paused(modal_paused);
+                self.player = Some(player);
+            })
         };
         if let Err(error) = result {
             self.player = None;
@@ -1318,12 +1329,8 @@ impl eframe::App for FeedlessApp {
         self.images.poll(ctx);
         self.settings_animation(ctx);
         let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
-        #[cfg(windows)]
-        let cookie_popup_open = self.cookie_popup_open();
-        #[cfg(not(windows))]
-        let cookie_popup_open = false;
         if refresh
-            && !cookie_popup_open
+            && !self.modal_visible()
             && feed_shortcuts_enabled(self.screen, self.settings_visible())
         {
             self.load_feed(ctx);
@@ -1331,7 +1338,7 @@ impl eframe::App for FeedlessApp {
         self.player_bounds = None;
         #[cfg(target_os = "windows")]
         if self.playing.is_some()
-            && !self.profile_open
+            && !self.popup_visible()
             && ctx.input(|input| input.modifiers.alt && input.key_pressed(egui::Key::Enter))
         {
             // the page handles this too when the webview has focus; whichever
@@ -1346,7 +1353,9 @@ impl eframe::App for FeedlessApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
         let fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
-        if fullscreen {
+        // a modal over a fullscreen player still renders (page and popup);
+        // the native child stays visible but paused and region-clipped around the popup for that pass.
+        if fullscreen && !self.modal_visible() {
             self.player_bounds = Some(ctx.screen_rect());
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 if let Some(state) = &mut self.playback {
@@ -1750,7 +1759,10 @@ mod tests {
             app.open_settings(&ctx);
             assert_eq!(app.settings_open, job != ActiveJob::Logout);
             assert_eq!(app.profile_open, job == ActiveJob::Logout);
-            assert_eq!(app.playing.is_some(), job == ActiveJob::Logout);
+            assert!(
+                app.playing.is_some(),
+                "settings overlays, never closes, playback"
+            );
             assert_eq!(app.active_job, Some(job));
             assert!(app.pending_feed_refresh);
             tx.send(Event::Subscriptions(Err("original receiver".into())))
@@ -2735,7 +2747,7 @@ mod tests {
     }
 
     #[test]
-    fn in_main_playback_persists_and_settings_closes_it_locally() {
+    fn in_main_playback_persists_and_settings_opens_over_it() {
         let ctx = egui::Context::default();
         let path = synthetic_path("in-main-playback");
         let mut app = FeedlessApp {
@@ -2759,7 +2771,10 @@ mod tests {
         assert!(preferences_path(&app.state_path).unwrap().exists());
         app.open_settings(&ctx);
         assert!(app.settings_open);
-        assert!(app.playback.is_none() && app.playing.is_none());
+        assert!(
+            app.playback.is_some() && app.playing.is_some(),
+            "settings must overlay the player, not close it"
+        );
         assert!(app.client.is_none());
         let preferences = preferences_path(&app.state_path).unwrap();
         fs::remove_file(&path).unwrap();
@@ -3078,16 +3093,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_logout_clear_player_state() {
+    fn settings_preserves_player_state_and_logout_clears_it() {
         let mut app = FeedlessApp {
             playing: Some(synthetic_video("example")),
-            player_bounds: Some(egui::Rect::EVERYTHING),
             ..Default::default()
         };
         app.open_settings(&egui::Context::default());
         assert!(app.settings_open);
-        assert!(app.playing.is_none());
-        assert!(app.player_bounds.is_none());
+        assert!(app.playing.is_some(), "settings must overlay the player");
         let (tx, rx) = mpsc::channel();
         app.playing = Some(synthetic_video("example"));
         app.profile = Profile {
@@ -3221,6 +3234,7 @@ mod tests {
         assert!(app.owns_feed(&cancellation));
         assert_eq!(app.active_job, Some(ActiveJob::Feed));
         assert!(app.error.is_none());
+        assert!(app.modal_visible());
     }
 
     #[test]
