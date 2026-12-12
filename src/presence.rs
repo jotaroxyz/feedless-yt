@@ -164,6 +164,26 @@ fn valid_video_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+// discord's mp proxy takes the external URL percent-encoded as a single
+// path segment: keep unreserved [A-Za-z0-9._~-], encode everything else
+// (including ':' and '/') as uppercase %XX.
+fn percent_encode_url(raw: &str) -> String {
+    let mut encoded = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'~' | b'-' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn mp_external(client_id: &str, raw_url: &str) -> String {
+    format!("mp:external/{client_id}/{}", percent_encode_url(raw_url))
+}
+
 fn external_thumbnail(client_id: &str, thumbnail_url: &str) -> Option<String> {
     let mut url = Url::parse(thumbnail_url).ok()?;
     let host = url.host_str()?;
@@ -176,7 +196,7 @@ fn external_thumbnail(client_id: &str, thumbnail_url: &str) -> Option<String> {
     }
     url.set_query(None);
     url.set_fragment(None);
-    Some(format!("mp:external/{client_id}/{url}"))
+    Some(mp_external(client_id, url.as_str()))
 }
 
 fn video_large_image(
@@ -188,7 +208,10 @@ fn video_large_image(
     // canonical first: stored feed URLs may be vi_webp/maxresdefault or
     // signed variants Discord's mp proxy rejects (blank large image).
     if valid_video_id(video_id) {
-        return format!("mp:external/{client_id}/https://i.ytimg.com/vi/{video_id}/mqdefault.jpg");
+        return mp_external(
+            client_id,
+            &format!("https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"),
+        );
     }
     if let Some(url) = thumbnail_url.and_then(|url| external_thumbnail(client_id, url)) {
         return url;
@@ -196,14 +219,13 @@ fn video_large_image(
     logo_key(dark).to_owned()
 }
 
-fn video_timestamps(video: &VideoSnap, now_ms: i64) -> Option<Timestamps> {
+fn video_timestamps(video: &VideoSnap, _now_ms: i64) -> Option<Timestamps> {
     match video.anchor {
+        // paused: omit timestamps entirely (no bar, no warp on resend);
+        // presence text stays. playing anchors below keep the bar.
+        Some(anchor) if anchor.paused => None,
         Some(anchor) => {
-            let report = if anchor.paused {
-                now_ms
-            } else {
-                anchor.report_ms
-            };
+            let report = anchor.report_ms;
             let start = report - (anchor.position_secs as i64) * 1000;
             let end = if anchor.duration_secs > anchor.position_secs {
                 Some(start + (anchor.duration_secs as i64) * 1000)
@@ -805,7 +827,7 @@ mod tests {
         // canonical mqdefault wins over the stored hqdefault URL.
         assert_eq!(
             value["assets"]["large_image"],
-            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg"
+            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
         );
         assert_eq!(value["assets"]["small_image"], LOGO_LIGHT_KEY);
         assert_eq!(value["assets"]["small_text"], "Feedless");
@@ -827,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn video_timestamps_paused_anchor_reanchors_at_now() {
+    fn video_timestamps_paused_anchor_omits_timestamps() {
         let (mut snap, mut video) = video_snapshot();
         video.anchor = Some(Anchor {
             report_ms: 50_000,
@@ -837,9 +859,16 @@ mod tests {
         });
         snap.video = Some(video.clone());
         let activity = build_activity(&snap);
-        assert_eq!(activity.timestamps.as_ref().unwrap().start, Some(0));
-        assert_eq!(activity.timestamps.as_ref().unwrap().end, Some(100_000));
-        // finished position ends at the (re-anchored) report time.
+        assert_eq!(activity.timestamps, None);
+        let value = serde_json::to_value(&activity).unwrap();
+        assert!(value.get("timestamps").is_none());
+        assert_eq!(activity.details.as_deref(), Some("A title"));
+        // resending later at a different now_ms must not warp anything:
+        // rebuilding the same paused snapshot is identical.
+        snap.now_ms = 999_999;
+        let rebuilt = build_activity(&snap);
+        assert_eq!(rebuilt, activity);
+        // playing anchor at finished position still ends at report time.
         video.anchor = Some(Anchor {
             report_ms: 50_000,
             position_secs: 100,
@@ -850,6 +879,20 @@ mod tests {
         let activity = build_activity(&snap);
         assert_eq!(activity.timestamps.as_ref().unwrap().start, Some(-50_000));
         assert_eq!(activity.timestamps.as_ref().unwrap().end, Some(50_000));
+    }
+
+    #[test]
+    fn percent_encode_url_keeps_unreserved_and_uppercases_hex() {
+        assert_eq!(percent_encode_url("Az09._~-"), "Az09._~-");
+        assert_eq!(
+            percent_encode_url("https://i.ytimg.com/vi/x.jpg"),
+            "https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx.jpg"
+        );
+        assert_eq!(percent_encode_url("a b?c=d"), "a%20b%3Fc%3Dd");
+        assert_eq!(
+            mp_external("123", "https://i.ytimg.com/vi/x.jpg"),
+            "mp:external/123/https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx.jpg"
+        );
     }
 
     #[test]
@@ -872,7 +915,7 @@ mod tests {
                 "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?sqp=secret#frag"
             )
             .as_deref(),
-            Some("mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg")
+            Some("mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fhqdefault.jpg")
         );
         for url in [
             "http://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg",
@@ -894,7 +937,7 @@ mod tests {
                 "Abc_-012345",
                 true
             ),
-            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg"
+            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
         );
         // invalid id + valid stored ytimg url -> stored url.
         assert_eq!(
@@ -904,7 +947,7 @@ mod tests {
                 "short",
                 true
             ),
-            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg"
+            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fhqdefault.jpg"
         );
         // invalid id + non-ytimg stored url -> logo (falls through).
         assert_eq!(
@@ -914,7 +957,7 @@ mod tests {
                 "Abc_-012345",
                 true
             ),
-            "mp:external/12345678901234567/https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg"
+            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
         );
         assert_eq!(
             video_large_image("12345678901234567", None, "short", true),

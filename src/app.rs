@@ -766,23 +766,11 @@ impl FeedlessApp {
             sleeping: crate::presence::is_sleeping(self.last_input_at, Instant::now()),
             main_since_ms: self.presence_main_since_ms.unwrap_or(now_ms),
         });
-        // paused video: re-sending identical text only re-anchors the bar;
-        // throttle those to one resend per 5 s.
-        let paused = video
-            .as_ref()
-            .and_then(|video| video.anchor)
-            .is_some_and(|anchor| anchor.paused);
-        if let (Some(last), Some(sent_at)) = (&self.presence_last, self.presence_last_at) {
-            let mut current = activity.clone();
-            let mut previous = last.clone();
-            current.timestamps = None;
-            previous.timestamps = None;
-            if paused && current == previous && sent_at.elapsed() < Duration::from_secs(5) {
-                return;
-            }
-            if *last == activity {
-                return;
-            }
+        // paused activities omit timestamps, so an unchanged pause is
+        // fully identical and the dedupe below suppresses resends;
+        // play<->pause still differs (timestamps presence) and sends.
+        if self.presence_last.as_ref() == Some(&activity) {
+            return;
         }
         if let Some(handle) = &self.presence {
             handle.set(Some(activity.clone()));
