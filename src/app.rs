@@ -753,8 +753,6 @@ impl FeedlessApp {
             .map(|video| crate::presence::VideoSnap {
                 title: video.title.clone(),
                 channel: video.channel_title.clone(),
-                video_id: video.video_id.clone(),
-                thumbnail_url: video_thumbnail_url(video).map(|url| url.into_owned()),
                 anchor,
                 opened_ms,
                 duration_secs: video.duration,

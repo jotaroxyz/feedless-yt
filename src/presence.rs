@@ -18,6 +18,8 @@ pub(crate) const ACTIVITY_TYPE_WATCHING: u32 = 3;
 
 pub(crate) const LOGO_LIGHT_KEY: &str = "logo_light";
 pub(crate) const LOGO_DARK_KEY: &str = "logo_dark";
+pub(crate) const LOGO_LIGHT_SM_KEY: &str = "logo_light_sm";
+pub(crate) const LOGO_DARK_SM_KEY: &str = "logo_dark_sm";
 pub(crate) const SLEEPING_KEY: &str = "sleeping";
 
 pub(crate) const AFK_AFTER: Duration = Duration::from_secs(300);
@@ -38,6 +40,22 @@ pub(crate) fn logo_key(dark: bool) -> &'static str {
     }
 }
 
+pub(crate) fn logo_sm_key(dark: bool) -> &'static str {
+    if dark {
+        LOGO_LIGHT_SM_KEY
+    } else {
+        LOGO_DARK_SM_KEY
+    }
+}
+
+pub(crate) fn theme_hover_text(dark: bool) -> &'static str {
+    if dark {
+        "This user is on dark theme!"
+    } else {
+        "Light theme, ew."
+    }
+}
+
 pub(crate) fn is_sleeping(last_input: Option<Instant>, now: Instant) -> bool {
     last_input.is_some_and(|last| now.duration_since(last) >= AFK_AFTER)
 }
@@ -54,8 +72,6 @@ pub(crate) struct Anchor {
 pub(crate) struct VideoSnap {
     pub(crate) title: String,
     pub(crate) channel: String,
-    pub(crate) video_id: String,
-    pub(crate) thumbnail_url: Option<String>,
     pub(crate) anchor: Option<Anchor>,
     pub(crate) opened_ms: i64,
     pub(crate) duration_secs: Option<u64>,
@@ -196,8 +212,8 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
             assets: Some(Assets {
                 large_image: Some(logo_key(snapshot.dark).into()),
                 large_text: Some("Now watching".into()),
-                small_image: Some(logo_key(snapshot.dark).into()),
-                small_text: Some("Feedless".into()),
+                small_image: Some(logo_sm_key(snapshot.dark).into()),
+                small_text: Some(theme_hover_text(snapshot.dark).into()),
             }),
             instance: false,
         };
@@ -219,7 +235,7 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
         }),
         assets: Some(Assets {
             large_image: Some(logo_key(snapshot.dark).into()),
-            large_text: Some("Feedless".into()),
+            large_text: Some(theme_hover_text(snapshot.dark).into()),
             small_image: snapshot.sleeping.then(|| SLEEPING_KEY.to_owned()),
             small_text: snapshot.sleeping.then(|| "Idle".to_owned()),
         }),
@@ -700,8 +716,6 @@ mod tests {
         let video = VideoSnap {
             title: "A title".into(),
             channel: "A channel".into(),
-            video_id: "Abc_-012345".into(),
-            thumbnail_url: Some("https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg".into()),
             anchor: None,
             opened_ms: 1_000,
             duration_secs: Some(100),
@@ -746,8 +760,8 @@ mod tests {
     }
 
     #[test]
-    fn video_activity_uses_static_theme_logo_for_both_images() {
-        let (mut snap, video) = video_snapshot();
+    fn video_activity_uses_static_theme_logo_and_padded_small() {
+        let (mut snap, _video) = video_snapshot();
         let activity = build_activity(&snap);
         assert_eq!(activity.activity_type, ACTIVITY_TYPE_WATCHING);
         assert_eq!(activity.details.as_deref(), Some("A title"));
@@ -756,27 +770,23 @@ mod tests {
         assert_eq!(value["instance"], false);
         assert_eq!(value["timestamps"]["start"], 1_000);
         assert_eq!(value["timestamps"]["end"], 101_000);
-        // external thumbnails dropped: large image is the theme logo,
-        // regardless of stored thumbnail_url or video_id.
         assert_eq!(value["assets"]["large_image"], LOGO_LIGHT_KEY);
-        assert_eq!(value["assets"]["small_image"], LOGO_LIGHT_KEY);
+        assert_eq!(value["assets"]["small_image"], LOGO_LIGHT_SM_KEY);
         assert_eq!(value["assets"]["large_text"], "Now watching");
-        assert_eq!(value["assets"]["small_text"], "Feedless");
-        snap.video = Some(VideoSnap {
-            thumbnail_url: None,
-            video_id: "short".into(),
-            ..video
-        });
-        let activity = build_activity(&snap);
-        assert_eq!(
-            activity.assets.as_ref().unwrap().large_image.as_deref(),
-            Some(LOGO_LIGHT_KEY)
-        );
+        assert_eq!(value["assets"]["small_text"], "This user is on dark theme!");
         snap.dark = false;
         let activity = build_activity(&snap);
         assert_eq!(
             activity.assets.as_ref().unwrap().large_image.as_deref(),
             Some(LOGO_DARK_KEY)
+        );
+        assert_eq!(
+            activity.assets.as_ref().unwrap().small_image.as_deref(),
+            Some(LOGO_DARK_SM_KEY)
+        );
+        assert_eq!(
+            activity.assets.as_ref().unwrap().small_text.as_deref(),
+            Some("Light theme, ew.")
         );
     }
 
@@ -844,6 +854,10 @@ mod tests {
     fn logo_keys_follow_theme() {
         assert_eq!(logo_key(true), "logo_light");
         assert_eq!(logo_key(false), "logo_dark");
+        assert_eq!(logo_sm_key(true), "logo_light_sm");
+        assert_eq!(logo_sm_key(false), "logo_dark_sm");
+        assert_eq!(theme_hover_text(true), "This user is on dark theme!");
+        assert_eq!(theme_hover_text(false), "Light theme, ew.");
     }
 
     #[test]
@@ -869,7 +883,7 @@ mod tests {
                 }),
                 assets: Some(Assets {
                     large_image: Some(LOGO_LIGHT_KEY.into()),
-                    large_text: Some("Feedless".into()),
+                    large_text: Some(theme_hover_text(true).into()),
                     small_image: None,
                     small_text: None,
                 }),
@@ -949,6 +963,18 @@ mod tests {
         let activity = build_activity(&snap);
         assert_eq!(activity.state.as_deref(), Some("Scrolling.."));
         assert_eq!(activity.assets.as_ref().unwrap().small_image, None);
+        // main large_text is the theme hover text in every main state
+        // (sleeping keeps the moon/'Idle' small image above).
+        assert_eq!(
+            activity.assets.as_ref().unwrap().large_text.as_deref(),
+            Some("This user is on dark theme!")
+        );
+        snap.dark = false;
+        let activity = build_activity(&snap);
+        assert_eq!(
+            activity.assets.as_ref().unwrap().large_text.as_deref(),
+            Some("Light theme, ew.")
+        );
     }
 
     #[test]

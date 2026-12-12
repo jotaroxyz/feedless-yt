@@ -5,7 +5,7 @@
 ## ownership
 
 - header logos, png/ico application icons, [generate_logos.py](generate_logos.py), `icon.rc`, and [README.md](README.md); fonts are delegated below.
-- [discord/](discord/README.md) owns Discord Rich Presence portal upload assets (`logo_light.png`, `logo_dark.png`, their 512×512 variants `logo_light_512.png`/`logo_dark_512.png`, `sleeping.png`); keys must match `src/presence.rs` exactly.
+- [discord/](discord/README.md) owns Discord Rich Presence portal upload assets (`logo_light`/`logo_dark` keys: `logo_light.png`/`logo_dark.png`, 512 and 1024 variants; padded small-badge `logo_light_sm`/`logo_dark_sm` keys: `logo_light_sm.png`/`logo_dark_sm.png`; `sleeping.png`); keys must match `src/presence.rs` exactly.
 - consumers: [../build.rs](../build.rs), [../src/main.rs](../src/main.rs), and [../src/app/ui.rs](../src/app/ui.rs).
 
 ## local contracts
