@@ -1,5 +1,6 @@
 /target
 .env
+!.env.example
 *.secret
 *.json
 !/browser-connector/manifest.json

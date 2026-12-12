@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Check release secrets are present
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
+        shell: pwsh
+        run: |
+          $missing = @()
+          if (-not $env:GOOGLE_CLIENT_ID) { $missing += 'GOOGLE_CLIENT_ID' }
+          if (-not $env:GOOGLE_CLIENT_SECRET) { $missing += 'GOOGLE_CLIENT_SECRET' }
+          if (-not $env:DISCORD_APP_ID) { $missing += 'DISCORD_APP_ID' }
+          if ($missing.Count -gt 0) {
+            Write-Error ("Missing required secrets: " + ($missing -join ', '))
+            exit 1
+          }
+      - name: Build release
+        env:
+          FEEDLESS_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          FEEDLESS_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          FEEDLESS_DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - name: Stage dist and build installer
+        shell: pwsh
+        run: |
+          $dist = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item 'target/x86_64-pc-windows-gnu/release/feedless-yt.exe' $dist
+          $dll = Get-ChildItem -Recurse -Path 'target' -Filter 'WebView2Loader.dll' |
+            Where-Object { $_.FullName -match 'webview2-com-sys-.*[/\\]out[/\\]x64[/\\]WebView2Loader\.dll$' } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $dll) { Write-Error 'WebView2Loader.dll (x64) not found in build output'; exit 1 }
+          Copy-Item $dll.FullName $dist
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            foreach ($candidate in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $candidate) { $iscc = $candidate; break }
+            }
+          }
+          if (-not $iscc) { Write-Error 'ISCC.exe not found; install Inno Setup 6 or add it to PATH'; exit 1 }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.1.0' }
+          & $iscc "/DDistDir=$dist" "/DAppVersion=$version" 'installer/feedless.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feedless-dist
+          path: |
+            dist/feedless-yt.exe
+            dist/WebView2Loader.dll
+            installer/Output/*.exe

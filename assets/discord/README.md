@@ -12,7 +12,7 @@ asset keys must match exactly (case-sensitive); renaming an asset in the portal 
 
 ## app id
 
-the app id is never committed and no real id ships in this repository. create `discord_app_id.json` beside the executable (the same place as `google_secret.json`; in debug builds only, a missing runtime file falls back to the package root). `.gitignore` already covers `*.json`.
+the app id is never committed and no real id ships in this repository. for builds, set `FEEDLESS_DISCORD_APP_ID` in the environment or in package-root `.env` (see `.env.example`); it is embedded at build time and used when no runtime file is present. alternatively create `discord_app_id.json` beside the executable (the same place as `google_secret.json`); a runtime file still overrides the embedded value (debug builds fall back to the package-root file only when the runtime file is missing). `.gitignore` already covers `*.json` and `.env`.
 
 accepted shapes (digits only, 17–20 characters after trimming):
 

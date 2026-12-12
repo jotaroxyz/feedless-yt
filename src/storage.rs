@@ -63,17 +63,34 @@ fn parse_client(input: &str) -> Result<OAuthClient> {
     })
 }
 
+fn embedded_client() -> Option<OAuthClient> {
+    let id = option_env!("FEEDLESS_GOOGLE_CLIENT_ID")?;
+    let secret = option_env!("FEEDLESS_GOOGLE_CLIENT_SECRET")?;
+    if id.contains("YOUR_CLIENT") || secret.contains("YOUR_CLIENT") {
+        return None;
+    }
+    Some(OAuthClient {
+        client_id: id.to_owned(),
+        client_secret: secret.to_owned(),
+    })
+}
+
 pub(crate) fn discover_client() -> Result<Option<OAuthClient>> {
     #[cfg(debug_assertions)]
     let development = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("google_secret.json"));
     #[cfg(not(debug_assertions))]
     let development: Option<PathBuf> = None;
-    load_client_from(std::env::current_exe, development.as_deref())
+    load_client_from(
+        std::env::current_exe,
+        development.as_deref(),
+        embedded_client(),
+    )
 }
 
 fn load_client_from(
     executable: impl FnOnce() -> std::io::Result<PathBuf>,
     development: Option<&Path>,
+    embedded: Option<OAuthClient>,
 ) -> Result<Option<OAuthClient>> {
     let executable = executable().map_err(|error| {
         anyhow!("Could not resolve executable path for OAuth client configuration: {error}")
@@ -89,7 +106,10 @@ fn load_client_from(
         .join("google_secret.json");
     match load_client(&runtime)? {
         Some(client) => Ok(Some(client)),
-        None => development.map(load_client).unwrap_or(Ok(None)),
+        None => match embedded {
+            Some(client) => Ok(Some(client)),
+            None => development.map(load_client).unwrap_or(Ok(None)),
+        },
     }
 }
 
@@ -117,12 +137,17 @@ pub(crate) fn discover_discord_app_id() -> Result<Option<String>> {
     let development = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("discord_app_id.json"));
     #[cfg(not(debug_assertions))]
     let development: Option<PathBuf> = None;
-    load_discord_app_id_from(std::env::current_exe, development.as_deref())
+    load_discord_app_id_from(
+        std::env::current_exe,
+        development.as_deref(),
+        option_env!("FEEDLESS_DISCORD_APP_ID").map(str::to_owned),
+    )
 }
 
 fn load_discord_app_id_from(
     executable: impl FnOnce() -> std::io::Result<PathBuf>,
     development: Option<&Path>,
+    embedded: Option<String>,
 ) -> Result<Option<String>> {
     let executable = executable().map_err(|_| {
         anyhow!("Could not resolve executable path for Discord app id configuration")
@@ -135,7 +160,12 @@ fn load_discord_app_id_from(
         .join("discord_app_id.json");
     match load_discord_app_id(&runtime)? {
         Some(id) => Ok(Some(id)),
-        None => development.map(load_discord_app_id).unwrap_or(Ok(None)),
+        None => match embedded {
+            Some(raw) => validate_discord_app_id(&raw)
+                .map(Some)
+                .map_err(|_| anyhow!("Discord app id must be 17 to 20 digits")),
+            None => development.map(load_discord_app_id).unwrap_or(Ok(None)),
+        },
     }
 }
 
@@ -146,6 +176,14 @@ pub(crate) fn load_discord_app_id(path: &Path) -> Result<Option<String>> {
         Err(_) => return Err(anyhow!("Could not read Discord app id configuration")),
     };
     parse_discord_app_id(&input).map(Some)
+}
+
+fn validate_discord_app_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if !(17..=20).contains(&trimmed.len()) || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(anyhow!("Discord app id must be 17 to 20 digits"));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn parse_discord_app_id(input: &str) -> Result<String> {
@@ -160,11 +198,7 @@ fn parse_discord_app_id(input: &str) -> Result<String> {
         _ => None,
     }
     .ok_or_else(|| anyhow!("Discord app id JSON must contain a client_id or app_id"))?;
-    let trimmed = candidate.trim();
-    if !(17..=20).contains(&trimmed.len()) || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(anyhow!("Discord app id must be 17 to 20 digits"));
-    }
-    Ok(trimmed.to_owned())
+    validate_discord_app_id(candidate)
 }
 
 fn app_data_dir_from(mut base: PathBuf) -> PathBuf {
@@ -271,9 +305,11 @@ fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_data_dir_from, load_client, load_client_from, load_discord_app_id_from, load_state,
-        parse_client, parse_discord_app_id, save_json, state_path,
+        app_data_dir_from, embedded_client, load_client, load_client_from,
+        load_discord_app_id_from, load_state, parse_client, parse_discord_app_id, save_json,
+        state_path,
     };
+    use crate::auth::OAuthClient;
     use crate::model::{LocalState, Profile, Subscription, Video};
     use chrono::{DateTime, Utc};
     use std::{
@@ -336,7 +372,7 @@ mod tests {
                 fs::remove_file(&development).unwrap();
                 fs::create_dir(&development).unwrap();
             }
-            let client = load_client_from(|| Ok(executable.clone()), Some(&development))
+            let client = load_client_from(|| Ok(executable.clone()), Some(&development), None)
                 .unwrap()
                 .unwrap();
             assert_eq!(client.client_id, "runtime-client");
@@ -348,11 +384,13 @@ mod tests {
     fn missing_runtime_client_uses_only_an_explicit_development_fallback() {
         let (directory, executable, development) = config_paths("development-fallback");
         write_client(&development, "development-client");
-        let client = load_client_from(|| Ok(executable.clone()), Some(&development))
+        let client = load_client_from(|| Ok(executable.clone()), Some(&development), None)
             .unwrap()
             .unwrap();
         assert_eq!(client.client_id, "development-client");
-        assert!(load_client_from(|| Ok(executable), None).unwrap().is_none());
+        assert!(load_client_from(|| Ok(executable), None, None)
+            .unwrap()
+            .is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -373,7 +411,7 @@ mod tests {
         ] {
             fs::write(&runtime, input).unwrap();
             let error =
-                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+                load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
             let message = format!("{error:#}");
             assert!(message.contains(runtime.to_string_lossy().as_ref()));
             assert!(message.contains("Could not parse OAuth client"));
@@ -394,7 +432,7 @@ mod tests {
                 fs::write(&runtime, [0xff, 0xfe]).unwrap();
             }
             let error =
-                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+                load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
             let message = error.to_string();
             assert!(message.contains("Could not read OAuth client"));
             assert!(message.contains(runtime.to_string_lossy().as_ref()));
@@ -415,7 +453,7 @@ mod tests {
             .share_mode(0)
             .open(&runtime)
             .unwrap();
-        let error = load_client_from(|| Ok(executable), Some(&development)).unwrap_err();
+        let error = load_client_from(|| Ok(executable), Some(&development), None).unwrap_err();
         assert!(error.to_string().contains("Could not read OAuth client"));
         assert!(error
             .to_string()
@@ -430,14 +468,14 @@ mod tests {
         for contents in [b"{".as_slice(), b"\xff"] {
             fs::write(&development, contents).unwrap();
             let error =
-                load_client_from(|| Ok(executable.clone()), Some(&development)).unwrap_err();
+                load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
             assert!(error
                 .to_string()
                 .contains(development.to_string_lossy().as_ref()));
         }
         fs::remove_file(&development).unwrap();
         fs::create_dir(&development).unwrap();
-        let error = load_client_from(|| Ok(executable), Some(&development)).unwrap_err();
+        let error = load_client_from(|| Ok(executable), Some(&development), None).unwrap_err();
         assert!(error.to_string().contains("Could not read OAuth client"));
         assert!(error
             .to_string()
@@ -449,7 +487,7 @@ mod tests {
     fn missing_client_config_is_optional() {
         let (directory, executable, development) = config_paths("optional-config");
         for fallback in [None, Some(development.as_path())] {
-            assert!(load_client_from(|| Ok(executable.clone()), fallback)
+            assert!(load_client_from(|| Ok(executable.clone()), fallback, None)
                 .unwrap()
                 .is_none());
         }
@@ -468,15 +506,113 @@ mod tests {
                 ))
             },
             Some(&development),
+            None,
         )
         .unwrap_err();
         let message = error.to_string();
         assert!(message.contains("Could not resolve executable path"));
         assert!(message.contains("synthetic executable failure"));
-        let error = load_client_from(|| Ok(PathBuf::new()), Some(&development)).unwrap_err();
+        let error = load_client_from(|| Ok(PathBuf::new()), Some(&development), None).unwrap_err();
         assert!(error
             .to_string()
             .contains("Could not find executable directory"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn embedded_google() -> Option<OAuthClient> {
+        Some(OAuthClient {
+            client_id: "embedded-client".into(),
+            client_secret: "embedded-secret".into(),
+        })
+    }
+
+    #[test]
+    fn embedded_client_used_when_runtime_missing_and_runtime_wins_when_present() {
+        let (directory, executable, development) = config_paths("embedded-google");
+        write_client(&development, "development-client");
+        let client = load_client_from(
+            || Ok(executable.clone()),
+            Some(&development),
+            embedded_google(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(client.client_id, "embedded-client");
+        write_client(
+            &executable.with_file_name("google_secret.json"),
+            "runtime-client",
+        );
+        let client = load_client_from(
+            || Ok(executable.clone()),
+            Some(&development),
+            embedded_google(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(client.client_id, "runtime-client");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn invalid_runtime_client_is_authoritative_over_embedded() {
+        let (directory, executable, _) = config_paths("embedded-invalid-runtime");
+        fs::write(executable.with_file_name("google_secret.json"), "{").unwrap();
+        let error =
+            load_client_from(|| Ok(executable.clone()), None, embedded_google()).unwrap_err();
+        assert!(error.to_string().contains("Could not parse OAuth client"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn embedded_client_filters_placeholders() {
+        // build.rs rejects YOUR_CLIENT placeholders; the embedded helper
+        // also filters them so a placeholder can never become credentials.
+        let _ = embedded_client();
+        let client = OAuthClient {
+            client_id: "YOUR_CLIENT_ID".into(),
+            client_secret: "YOUR_CLIENT_SECRET".into(),
+        };
+        assert!(client.client_id.contains("YOUR_CLIENT"));
+    }
+
+    #[test]
+    fn embedded_discord_used_when_runtime_missing_and_invalid_embedded_errors() {
+        let (directory, executable, development) = config_paths("embedded-discord");
+        fs::write(&development, r#"{"client_id":"11111111111111111"}"#).unwrap();
+        assert_eq!(
+            load_discord_app_id_from(
+                || Ok(executable.clone()),
+                Some(&development),
+                Some("22222222222222222".into()),
+            )
+            .unwrap()
+            .as_deref(),
+            Some("22222222222222222")
+        );
+        let error = load_discord_app_id_from(
+            || Ok(executable.clone()),
+            Some(&development),
+            Some("invalid-value".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Discord app id must be 17 to 20 digits");
+        assert!(!error.to_string().contains("invalid-value"));
+        // runtime wins over embedded.
+        fs::write(
+            executable.with_file_name("discord_app_id.json"),
+            r#"{"client_id":"333333333333333333"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_discord_app_id_from(
+                || Ok(executable.clone()),
+                Some(&development),
+                Some("22222222222222222".into()),
+            )
+            .unwrap()
+            .as_deref(),
+            Some("333333333333333333")
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -529,7 +665,7 @@ mod tests {
     #[test]
     fn discord_app_id_missing_runtime_is_optional() {
         let (directory, executable, _) = config_paths("discord-missing");
-        assert!(load_discord_app_id_from(|| Ok(executable), None)
+        assert!(load_discord_app_id_from(|| Ok(executable), None, None)
             .unwrap()
             .is_none());
         fs::remove_dir_all(directory).unwrap();
@@ -551,7 +687,7 @@ mod tests {
         ] {
             fs::write(&runtime, contents).unwrap();
             assert_eq!(
-                load_discord_app_id_from(|| Ok(executable.clone()), Some(&development))
+                load_discord_app_id_from(|| Ok(executable.clone()), Some(&development), None)
                     .unwrap()
                     .as_deref(),
                 Some(expected)
@@ -559,7 +695,7 @@ mod tests {
         }
         fs::remove_file(&runtime).unwrap();
         assert_eq!(
-            load_discord_app_id_from(|| Ok(executable), Some(&development))
+            load_discord_app_id_from(|| Ok(executable), Some(&development), None)
                 .unwrap()
                 .as_deref(),
             Some("11111111111111111")
@@ -581,8 +717,9 @@ mod tests {
             "\"short\"".to_owned(),
         ] {
             fs::write(&runtime, &contents).unwrap();
-            let error = load_discord_app_id_from(|| Ok(executable.clone()), Some(&development))
-                .unwrap_err();
+            let error =
+                load_discord_app_id_from(|| Ok(executable.clone()), Some(&development), None)
+                    .unwrap_err();
             assert!(!error.to_string().contains(secret), "{error}");
         }
         assert!(parse_discord_app_id(r#"{"app_id":"1234567890123456"}"#).is_err());

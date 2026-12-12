@@ -1516,7 +1516,9 @@ impl FeedlessApp {
                                 }
                                 if enabled && self.presence_app_id.is_none() {
                                     ui.label(
-                                        RichText::new("Add discord_app_id.json beside the app")
+                                        RichText::new(
+                                            "Set FEEDLESS_DISCORD_APP_ID in .env or add discord_app_id.json beside the app",
+                                        )
                                             .weak(),
                                     );
                                 }
