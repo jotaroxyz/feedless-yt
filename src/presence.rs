@@ -9,7 +9,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use url::Url;
 
 // activity types (Discord.ActivityTypes): Playing=0, Streaming=1,
 // Listening=2, Watching=3. older GameSDK docs listed Watching=2, which
@@ -65,7 +64,6 @@ pub(crate) struct VideoSnap {
 #[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
     pub(crate) dark: bool,
-    pub(crate) client_id: String,
     pub(crate) now_ms: i64,
     pub(crate) video: Option<VideoSnap>,
     pub(crate) settings_visible: bool,
@@ -157,68 +155,6 @@ fn priority_change(prev: &Option<Option<Activity>>, next: &Option<Activity>) -> 
     }
 }
 
-fn valid_video_id(id: &str) -> bool {
-    id.len() == 11
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-// discord's mp proxy takes the external URL percent-encoded as a single
-// path segment: keep unreserved [A-Za-z0-9._~-], encode everything else
-// (including ':' and '/') as uppercase %XX.
-fn percent_encode_url(raw: &str) -> String {
-    let mut encoded = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'~' | b'-' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
-}
-
-fn mp_external(client_id: &str, raw_url: &str) -> String {
-    format!("mp:external/{client_id}/{}", percent_encode_url(raw_url))
-}
-
-fn external_thumbnail(client_id: &str, thumbnail_url: &str) -> Option<String> {
-    let mut url = Url::parse(thumbnail_url).ok()?;
-    let host = url.host_str()?;
-    if url.scheme() != "https"
-        || !(host == "ytimg.com" || host.ends_with(".ytimg.com") || host == "img.youtube.com")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    url.set_query(None);
-    url.set_fragment(None);
-    Some(mp_external(client_id, url.as_str()))
-}
-
-fn video_large_image(
-    client_id: &str,
-    thumbnail_url: Option<&str>,
-    video_id: &str,
-    dark: bool,
-) -> String {
-    // canonical first: stored feed URLs may be vi_webp/maxresdefault or
-    // signed variants Discord's mp proxy rejects (blank large image).
-    if valid_video_id(video_id) {
-        return mp_external(
-            client_id,
-            &format!("https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"),
-        );
-    }
-    if let Some(url) = thumbnail_url.and_then(|url| external_thumbnail(client_id, url)) {
-        return url;
-    }
-    logo_key(dark).to_owned()
-}
-
 fn video_timestamps(video: &VideoSnap, _now_ms: i64) -> Option<Timestamps> {
     match video.anchor {
         // paused: omit timestamps entirely (no bar, no warp on resend);
@@ -255,13 +191,10 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
             details: non_empty_truncated(&video.title),
             state: non_empty_truncated(&video.channel),
             timestamps: video_timestamps(video, snapshot.now_ms),
+            // external thumbnails dropped: current clients reject
+            // mp:external; large image is the static theme logo. revisit later.
             assets: Some(Assets {
-                large_image: Some(video_large_image(
-                    &snapshot.client_id,
-                    video.thumbnail_url.as_deref(),
-                    &video.video_id,
-                    snapshot.dark,
-                )),
+                large_image: Some(logo_key(snapshot.dark).into()),
                 large_text: Some("Now watching".into()),
                 small_image: Some(logo_key(snapshot.dark).into()),
                 small_text: Some("Feedless".into()),
@@ -755,7 +688,6 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             dark: true,
-            client_id: "12345678901234567".into(),
             now_ms: 10_000,
             video: None,
             settings_visible: false,
@@ -814,8 +746,8 @@ mod tests {
     }
 
     #[test]
-    fn video_activity_uses_watching_thumbnail_and_logo_small_image() {
-        let (snap, _) = video_snapshot();
+    fn video_activity_uses_static_theme_logo_for_both_images() {
+        let (mut snap, video) = video_snapshot();
         let activity = build_activity(&snap);
         assert_eq!(activity.activity_type, ACTIVITY_TYPE_WATCHING);
         assert_eq!(activity.details.as_deref(), Some("A title"));
@@ -824,13 +756,28 @@ mod tests {
         assert_eq!(value["instance"], false);
         assert_eq!(value["timestamps"]["start"], 1_000);
         assert_eq!(value["timestamps"]["end"], 101_000);
-        // canonical mqdefault wins over the stored hqdefault URL.
-        assert_eq!(
-            value["assets"]["large_image"],
-            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
-        );
+        // external thumbnails dropped: large image is the theme logo,
+        // regardless of stored thumbnail_url or video_id.
+        assert_eq!(value["assets"]["large_image"], LOGO_LIGHT_KEY);
         assert_eq!(value["assets"]["small_image"], LOGO_LIGHT_KEY);
+        assert_eq!(value["assets"]["large_text"], "Now watching");
         assert_eq!(value["assets"]["small_text"], "Feedless");
+        snap.video = Some(VideoSnap {
+            thumbnail_url: None,
+            video_id: "short".into(),
+            ..video
+        });
+        let activity = build_activity(&snap);
+        assert_eq!(
+            activity.assets.as_ref().unwrap().large_image.as_deref(),
+            Some(LOGO_LIGHT_KEY)
+        );
+        snap.dark = false;
+        let activity = build_activity(&snap);
+        assert_eq!(
+            activity.assets.as_ref().unwrap().large_image.as_deref(),
+            Some(LOGO_DARK_KEY)
+        );
     }
 
     #[test]
@@ -882,20 +829,6 @@ mod tests {
     }
 
     #[test]
-    fn percent_encode_url_keeps_unreserved_and_uppercases_hex() {
-        assert_eq!(percent_encode_url("Az09._~-"), "Az09._~-");
-        assert_eq!(
-            percent_encode_url("https://i.ytimg.com/vi/x.jpg"),
-            "https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx.jpg"
-        );
-        assert_eq!(percent_encode_url("a b?c=d"), "a%20b%3Fc%3Dd");
-        assert_eq!(
-            mp_external("123", "https://i.ytimg.com/vi/x.jpg"),
-            "mp:external/123/https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx.jpg"
-        );
-    }
-
-    #[test]
     fn truncation_is_128_bytes_on_char_boundaries() {
         assert_eq!(truncate128(&"a".repeat(200)).len(), 128);
         let unicode = truncate128(&"é".repeat(100));
@@ -905,68 +838,6 @@ mod tests {
         let mixed = format!("{}🎬", "a".repeat(127));
         let truncated = truncate128(&mixed);
         assert_eq!(truncated.len(), 127);
-    }
-
-    #[test]
-    fn external_thumbnail_requires_ytimg_https_and_strips_query() {
-        assert_eq!(
-            external_thumbnail(
-                "12345678901234567",
-                "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?sqp=secret#frag"
-            )
-            .as_deref(),
-            Some("mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fhqdefault.jpg")
-        );
-        for url in [
-            "http://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg",
-            "https://example.com/vi/Abc_-012345/hqdefault.jpg",
-            "https://ytimg.com.evil.example/x.jpg",
-            "not a url",
-        ] {
-            assert_eq!(external_thumbnail("12345678901234567", url), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn large_image_prefers_canonical_then_valid_stored_then_logo() {
-        // valid id + valid stored url -> canonical mqdefault wins.
-        assert_eq!(
-            video_large_image(
-                "12345678901234567",
-                Some("https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg"),
-                "Abc_-012345",
-                true
-            ),
-            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
-        );
-        // invalid id + valid stored ytimg url -> stored url.
-        assert_eq!(
-            video_large_image(
-                "12345678901234567",
-                Some("https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?x=1"),
-                "short",
-                true
-            ),
-            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fhqdefault.jpg"
-        );
-        // invalid id + non-ytimg stored url -> logo (falls through).
-        assert_eq!(
-            video_large_image(
-                "12345678901234567",
-                Some("https://example.com/x.jpg"),
-                "Abc_-012345",
-                true
-            ),
-            "mp:external/12345678901234567/https%3A%2F%2Fi.ytimg.com%2Fvi%2FAbc_-012345%2Fmqdefault.jpg"
-        );
-        assert_eq!(
-            video_large_image("12345678901234567", None, "short", true),
-            LOGO_LIGHT_KEY
-        );
-        assert_eq!(
-            video_large_image("12345678901234567", None, "short", false),
-            LOGO_DARK_KEY
-        );
     }
 
     #[test]

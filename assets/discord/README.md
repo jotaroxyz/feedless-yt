@@ -4,9 +4,11 @@ upload these files to your Discord application's Rich Presence assets in the Dev
 
 | asset key | file |
 | --- | --- |
-| `logo_light` | `logo_light.png` (light artwork; used with dark themes) |
-| `logo_dark` | `logo_dark.png` (dark artwork; used with light themes) |
+| `logo_light` | `logo_light_512.png` recommended (512×512, light artwork; used with dark themes); `logo_light.png` (634×443) also works |
+| `logo_dark` | `logo_dark_512.png` recommended (512×512, dark artwork; used with light themes); `logo_dark.png` (634×443) also works |
 | `sleeping` | `sleeping.png` (512×512 transparent crescent moon, shown when idle) |
+
+external video thumbnails are currently not used: the video large image is the same static theme logo as the main page (current clients reject `mp:external`); thumbnail art may be revisited later.
 
 asset keys must match exactly (case-sensitive); renaming an asset in the portal breaks the corresponding image.
 

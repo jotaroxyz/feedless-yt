@@ -372,11 +372,13 @@ impl FeedlessApp {
         state.last_progress_save = None;
         let now_ms = chrono::Utc::now().timestamp_millis();
         state.started_ms = now_ms;
+        // seed paused: extraction/buffering must not run the presence
+        // clock; the first playing player report anchors elapsed.
         state.progress_anchor = Some(crate::presence::Anchor {
             report_ms: now_ms,
             position_secs: resume_position_seconds(&self.watch_progress, video),
             duration_secs: video.duration.unwrap_or(0),
-            paused: false,
+            paused: true,
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         let start_seconds = resume_position_seconds(&self.watch_progress, video);
@@ -759,7 +761,6 @@ impl FeedlessApp {
             });
         let activity = crate::presence::build_activity(&crate::presence::Snapshot {
             dark: self.preferences.theme.palette().dark,
-            client_id: self.presence_app_id.clone().unwrap_or_default(),
             now_ms,
             video: video.clone(),
             settings_visible: self.settings_visible(),
