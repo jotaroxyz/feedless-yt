@@ -308,6 +308,10 @@ pub(in crate::app::ui) fn completed_setup(app: &mut FeedlessApp) {
     app.preferences.cookie_setup_completed = true;
 }
 
+pub(in crate::app::ui) fn signed_in(app: &mut FeedlessApp) {
+    app.session = Some(crate::feed::auth::Session::new("synthetic-session".into()));
+}
+
 pub(in crate::app::ui) fn scrolling_app(count: usize) -> FeedlessApp {
     let mut app = FeedlessApp {
         screen: Screen::Feed,

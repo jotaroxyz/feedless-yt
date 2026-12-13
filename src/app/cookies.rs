@@ -48,7 +48,8 @@ impl FeedlessApp {
 
     #[cfg(windows)]
     pub(super) fn cookie_popup_open(&self) -> bool {
-        self.cookies.popup_forced || !self.preferences.cookie_setup_completed
+        self.session.is_some()
+            && (self.cookies.popup_forced || !self.preferences.cookie_setup_completed)
     }
 
     #[cfg(windows)]

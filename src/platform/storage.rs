@@ -335,10 +335,18 @@ pub(crate) fn delete_credentials() -> Result<()> {
     }
 }
 
-pub(crate) fn clear_saved_feed(path: &Path) -> std::io::Result<()> {
-    if !path.as_os_str().is_empty() {
-        remove_if_exists(path)?;
-        remove_if_exists(&path.with_extension("tmp"))?;
+pub(crate) fn clear_local_data(state_path: &Path) -> std::io::Result<()> {
+    if state_path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let preferences = state_path.with_file_name("preferences.json");
+    for path in [
+        state_path.to_path_buf(),
+        state_path.with_extension("tmp"),
+        preferences.clone(),
+        preferences.with_extension("tmp"),
+    ] {
+        remove_if_exists(&path)?;
     }
     Ok(())
 }

@@ -10,12 +10,16 @@ impl FeedlessApp {
             self.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
             self.presence.was_playing = self.playing().is_some();
         } else {
-            self.presence.handle = None;
-            self.presence.last = None;
-            self.presence.id_missing_logged = false;
-            self.presence.discovery_at = None;
+            self.clear_presence();
         }
         self.save_preferences();
+    }
+
+    pub(super) fn clear_presence(&mut self) {
+        self.presence.handle = None;
+        self.presence.last = None;
+        self.presence.id_missing_logged = false;
+        self.presence.discovery_at = None;
     }
 
     pub(super) fn track_input(&mut self, ctx: &egui::Context) {

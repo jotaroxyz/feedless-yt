@@ -9,7 +9,7 @@ use crate::feed::auth::{Credentials, OAuthClient, Session};
 use crate::feed::youtube::fetch_subscriptions_with;
 use crate::feed::FeedError;
 use crate::platform::storage::{
-    clear_saved_feed, load_preferences, load_state, preferences_path, StorageError,
+    clear_local_data, load_preferences, load_state, preferences_path, StorageError,
 };
 use eframe::egui::{self, Color32};
 use std::{fs, sync::mpsc, sync::Arc};
@@ -381,7 +381,7 @@ fn preference_read_and_write_errors_are_nonfatal_and_keep_the_selected_theme() {
 }
 
 #[test]
-fn theme_preferences_do_not_change_cache_and_survive_logout_cleanup() {
+fn theme_preferences_do_not_change_cache_and_logout_clears_them() {
     let directory = synthetic_path("theme-logout").with_extension("");
     let state = directory.join("state.json");
     let ctx = egui::Context::default();
@@ -395,21 +395,28 @@ fn theme_preferences_do_not_change_cache_and_survive_logout_cleanup() {
     assert_eq!(load_state(&app.state_path).unwrap().videos.len(), 1);
     app.persist_cache();
     let preferences = preferences_path(&app.state_path).unwrap();
-    let saved_preferences = fs::read(&preferences).unwrap();
-    fs::write(state.with_extension("tmp"), b"unfinished cache").unwrap();
-    clear_saved_feed(&state).unwrap();
-    assert!(!state.exists());
-    assert!(!state.with_extension("tmp").exists());
-    let (tx, rx) = mpsc::channel();
-    app.event_rx = Some(rx);
-    tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
-    app.poll_events(&ctx);
-    assert_eq!(app.preferences.theme, Theme::LightRose);
-    assert_eq!(fs::read(&preferences).unwrap(), saved_preferences);
     assert_eq!(
         load_preferences(&app.state_path).unwrap().theme,
         Theme::LightRose
     );
+    fs::write(state.with_extension("tmp"), b"unfinished cache").unwrap();
+    fs::write(preferences.with_extension("tmp"), b"unfinished preferences").unwrap();
+    clear_local_data(&state).unwrap();
+    assert!(!state.exists());
+    assert!(!state.with_extension("tmp").exists());
+    assert!(!preferences.exists());
+    assert!(!preferences.with_extension("tmp").exists());
+    app.reset_preferences();
+    assert_eq!(app.preferences, Preferences::default());
+    assert_eq!(app.preferences.volume_percent(), 100);
+    assert_eq!(
+        load_preferences(&app.state_path).unwrap(),
+        Preferences::default()
+    );
+    let (tx, rx) = mpsc::channel();
+    app.event_rx = Some(rx);
+    tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
+    app.poll_events(&ctx);
     assert_eq!(app.screen, Screen::Login);
     fs::remove_dir_all(directory).unwrap();
 }

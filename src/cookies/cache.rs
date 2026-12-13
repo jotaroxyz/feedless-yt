@@ -158,12 +158,11 @@ pub(crate) fn has_valid(path: &Path, cancel: Option<&AtomicBool>) -> bool {
     load(path, cancel).is_some()
 }
 
-#[cfg(test)]
-pub(crate) fn forget(path: &Path) -> Result<()> {
+pub(crate) fn forget(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => bail!("Cannot forget the protected browser session"),
+        Err(error) => Err(error),
     }
 }
 

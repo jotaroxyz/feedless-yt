@@ -18,7 +18,7 @@ use crate::{
     platform::{
         logging,
         storage::{
-            clear_saved_feed, delete_credentials, load_preferences, preferences_path,
+            clear_local_data, delete_credentials, load_preferences, preferences_path,
             save_credentials, save_json, StorageError,
         },
     },
@@ -340,6 +340,7 @@ impl FeedlessApp {
         self.close_player();
         self.profile_open = false;
         self.reset_account();
+        self.reset_preferences();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.active_job = Some(ActiveJob::Logout);
@@ -349,8 +350,21 @@ impl FeedlessApp {
             &self.ctx,
             refresh,
             self.state_path.clone().unwrap_or_default(),
+            #[cfg(windows)]
+            self.session_path.clone(),
             tx,
         );
+    }
+
+    pub(super) fn reset_preferences(&mut self) {
+        self.preferences = Preferences::default();
+        self.preference_error = None;
+        apply_theme(&self.ctx, self.preferences.theme);
+        self.clear_presence();
+        #[cfg(windows)]
+        {
+            self.cookies = super::CookieState::default();
+        }
     }
 }
 
@@ -419,7 +433,7 @@ fn spawn_subscriptions(
 pub(super) fn run_logout(
     refresh_token: Option<&str>,
     revoke: impl FnOnce(&str) -> Result<(), FeedError>,
-    clear_cache: impl FnOnce() -> std::io::Result<()>,
+    clear_local: impl FnOnce() -> std::io::Result<()>,
     clear_credentials: impl FnOnce() -> Result<(), StorageError>,
 ) -> LogoutOutcome {
     let remote_error = refresh_token.and_then(|token| {
@@ -427,7 +441,7 @@ pub(super) fn run_logout(
             .err()
             .map(|error| format!("Google revocation failed: {}", text::feed(&error)))
     });
-    let cache_error = clear_cache()
+    let cache_error = clear_local()
         .err()
         .map(|error| format!("Could not clear local app data: {error}"));
     let credential_error = clear_credentials()
@@ -444,13 +458,21 @@ fn spawn_logout(
     ctx: &egui::Context,
     refresh_token: Option<String>,
     state_path: PathBuf,
+    #[cfg(windows)] session_path: Option<PathBuf>,
     tx: Sender<Event>,
 ) {
     spawn_worker(ctx, move || {
         let outcome = run_logout(
             refresh_token.as_deref(),
             revoke_token,
-            || clear_saved_feed(&state_path),
+            || {
+                clear_local_data(&state_path)?;
+                #[cfg(windows)]
+                if let Some(path) = session_path.as_deref() {
+                    crate::cookies::cache::forget(path)?;
+                }
+                Ok(())
+            },
             delete_credentials,
         );
         let _ = tx.send(Event::LoggedOut(outcome));

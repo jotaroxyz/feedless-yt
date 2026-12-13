@@ -942,6 +942,7 @@ fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
         },
         ..Default::default()
     };
+    signed_in(&mut app);
     assert!(app.cookie_popup_open());
     let mut output = popup_frame(&ctx, &mut app, size, vec![]);
     settle(|| {
@@ -1066,6 +1067,7 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
         },
         ..Default::default()
     };
+    signed_in(&mut popup_app);
     let mut output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
     settle(|| {
         output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
@@ -1086,6 +1088,7 @@ fn settings_cookies_show_only_status_and_reconnect() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let mut app = settings_app(&ctx, 2);
+    signed_in(&mut app);
     app.cookies.status = super::CookieStatus::Connected;
     let size = Vec2::new(1100.0, 1000.0);
     let output = settings_frame(&ctx, &mut app, size, vec![]);
@@ -1149,6 +1152,7 @@ fn reconnect_popup_can_be_closed_after_setup_completed() {
     };
     app.preferences.cookie_setup_completed = true;
     app.cookies.popup_forced = true;
+    signed_in(&mut app);
     assert!(app.cookie_popup_open());
     let mut output = popup_frame(&ctx, &mut app, size, vec![]);
     settle(|| {
@@ -1177,6 +1181,7 @@ fn cookie_popup_over_settings_dims_the_settings_window() {
     app.playback = Some(playing_state(synthetic_video("playing")));
     app.cookies.status = super::CookieStatus::NotConnected;
     app.cookies.popup_forced = true;
+    signed_in(&mut app);
     let mut output = None;
     for _ in 0..25 {
         output = Some(ctx.run(
