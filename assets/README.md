@@ -1,10 +1,10 @@
 # logo assets
 
-| original root source | generated asset | use |
+| original source | generated asset | use |
 | --- | --- | --- |
-| [logo_dark.svg](../logo_dark.svg) | `header-logo.png` | light themes, 634×443 |
-| [logo_light.svg](../logo_light.svg) | `header-logo-dark.png` | dark themes, 634×443 |
-| [logo.svg](../logo.svg) | `icon.png`, `icon.ico` | hybrid window and executable artwork |
+| [logo_dark.svg](logo_dark.svg) | `header-logo.png` | light themes, 634×443 |
+| [logo_light.svg](logo_light.svg) | `header-logo-dark.png` | dark themes, 634×443 |
+| [logo.svg](logo.svg) | `icon.png`, `icon.ico` | hybrid window and executable artwork |
 
 `icon.png` is a transparent 256×256 square. `icon.ico` contains png-compressed
 16, 24, 32, 48, 64, 128 and 256 px frames; its 256 px frame matches `icon.png`.

@@ -1,4 +1,4 @@
-"""regenerate bundled logos from the original root SVGs; see README.md."""
+"""regenerate bundled logos from the original SVGs; see README.md."""
 
 from io import BytesIO
 from pathlib import Path
@@ -15,7 +15,7 @@ ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 
 def render(filename):
-    source = (ASSETS.parent / filename).read_bytes()
+    source = (ASSETS / filename).read_bytes()
     raw = subprocess.run(
         [
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
