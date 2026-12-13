@@ -2,6 +2,8 @@
 ; build inputs are passed by the release workflow:
 ;   /DDistDir=<absolute path to staged dist/>
 ;   /DAppVersion=<version without leading v>
+; AppVersion has no default: the version lives in Cargo.toml and the workflow
+; derives it there (or from the release tag).
 ; secrets are embedded in feedless-yt.exe at build time; no config or
 ; secret files are shipped. {app} is the app-data dir
 ; (%LOCALAPPDATA%\jotaroxyz\feedless-yt): uninstall removes only the
@@ -11,7 +13,7 @@
   #define DistDir "..\dist"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion is required: pass /DAppVersion=<version without leading v>
 #endif
 
 [Setup]

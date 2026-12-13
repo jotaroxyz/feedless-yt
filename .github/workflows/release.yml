@@ -65,7 +65,13 @@ jobs:
             }
           }
           if (-not $iscc) { Write-Error 'ISCC.exe not found; install Inno Setup 6 or add it to PATH'; exit 1 }
-          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.1.0' }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            $match = [regex]::Match((Get-Content 'Cargo.toml' -Raw), '(?m)^version\s*=\s*"([^"]+)"')
+            if (-not $match.Success) { Write-Error 'Cargo.toml has no package version'; exit 1 }
+            $match.Groups[1].Value
+          }
           & $iscc "/DDistDir=$dist" "/DAppVersion=$version" 'installer/feedless.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish GitHub release

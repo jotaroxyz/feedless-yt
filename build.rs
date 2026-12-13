@@ -1,5 +1,10 @@
 use std::collections::BTreeMap;
 
+// one validator for the app and the build script: `src/platform/app_id.rs`.
+mod app_id {
+    include!("src/platform/app_id.rs");
+}
+
 const SECRET_KEYS: [&str; 3] = [
     "FEEDLESS_GOOGLE_CLIENT_ID",
     "FEEDLESS_GOOGLE_CLIENT_SECRET",
@@ -58,8 +63,7 @@ fn resolve_secrets() -> BTreeMap<String, String> {
 
 fn validate_secrets(secrets: &BTreeMap<String, String>) {
     if let Some(discord) = secrets.get("FEEDLESS_DISCORD_APP_ID") {
-        if !(17..=20).contains(&discord.len()) || !discord.bytes().all(|byte| byte.is_ascii_digit())
-        {
+        if app_id::validate(discord).is_none() {
             panic!("FEEDLESS_DISCORD_APP_ID must be 17 to 20 ASCII digits");
         }
     }
@@ -84,6 +88,7 @@ fn validate_secrets(secrets: &BTreeMap<String, String>) {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=src/platform/app_id.rs");
     println!("cargo:rerun-if-changed=.env");
     for key in SECRET_KEYS {
         println!("cargo:rerun-if-env-changed={key}");

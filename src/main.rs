@@ -1,37 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use app::{FeedlessApp, HEADER_HEIGHT};
 use eframe::egui;
-
-mod app;
-mod auth;
-#[cfg(any(windows, test))]
-mod cookie_bridge;
-#[cfg(windows)]
-mod cookie_cache;
-mod images;
-mod logging;
-mod model;
-#[cfg(target_os = "windows")]
-mod player;
-mod presence;
-mod private;
-mod process;
-mod rss;
-mod storage;
-mod stream;
-mod theme;
-mod youtube;
+use feedless_yt::app::{FeedlessApp, HEADER_HEIGHT};
 
 fn main() -> eframe::Result {
     #[cfg(windows)]
-    if let Some(result) = cookie_bridge::startup() {
+    if let Some(result) = feedless_yt::cookie_bridge_startup() {
         if result.is_err() {
             std::process::exit(1);
         }
         return Ok(());
     }
-    logging::init();
+    feedless_yt::init_logging();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])

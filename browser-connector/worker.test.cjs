@@ -231,3 +231,59 @@ test("a late disconnected-profile response cannot leak into a new host connectio
     assert.equal(current.messages.length, 2);
     assert.equal(f.calls.length, 2);
 });
+
+// appended wave-2 cross-language constant checks: worker.js literals must
+// equal the Rust definitions parsed as text from protocol.rs / cache.rs.
+const rustPath = (...parts) => join(__dirname, "..", "src", ...parts);
+
+function rustConst(text, name) {
+    const match = new RegExp(`${name}\\s*:\\s*(?:&str|usize)\\s*=\\s*([^;]+);`).exec(text);
+    assert.ok(match, `missing Rust constant ${name}`);
+    return match[1].trim();
+}
+
+function jsConst(text, name) {
+    const match = new RegExp(`const ${name}\\s*=\\s*([^;]+);`).exec(text);
+    assert.ok(match, `missing JS constant ${name}`);
+    return match[1].trim();
+}
+
+function rustString(text, name) {
+    const raw = rustConst(text, name);
+    const match = /^"([^"]*)"$/.exec(raw);
+    assert.ok(match, `Rust constant ${name} is not a string literal: ${raw}`);
+    return match[1];
+}
+
+function jsString(text, name) {
+    const raw = jsConst(text, name);
+    const match = /^"([^"]*)"$/.exec(raw);
+    assert.ok(match, `JS constant ${name} is not a string literal: ${raw}`);
+    return match[1];
+}
+
+function rustNumber(text, name) {
+    const raw = rustConst(text, name);
+    const value = Function(`return (${raw.replace(/_/g, "")})`)();
+    assert.ok(Number.isSafeInteger(value), `Rust constant ${name} is not an integer: ${raw}`);
+    return value;
+}
+
+function jsNumber(text, name) {
+    const raw = jsConst(text, name);
+    const value = Function(`return (${raw})`)();
+    assert.ok(Number.isSafeInteger(value), `JS constant ${name} is not an integer: ${raw}`);
+    return value;
+}
+
+test("worker host and limits mirror cookie_bridge/protocol.rs", () => {
+    const protocol = readFileSync(rustPath("cookies", "bridge", "protocol.rs"), "utf8");
+    assert.equal(jsString(script, "HOST"), rustString(protocol, "HOST_NAME"));
+    assert.equal(jsNumber(script, "COOKIE_LIMIT"), rustNumber(protocol, "COOKIE_COUNT_LIMIT"));
+    assert.equal(jsNumber(script, "MESSAGE_LIMIT"), rustNumber(protocol, "MESSAGE_LIMIT"));
+});
+
+test("cookie cache size limit mirrors the worker message limit", () => {
+    const cache = readFileSync(rustPath("cookies", "cache.rs"), "utf8");
+    assert.equal(rustNumber(cache, "COOKIE_LIMIT"), jsNumber(script, "MESSAGE_LIMIT"));
+});

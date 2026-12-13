@@ -1,5 +1,8 @@
 "use strict";
 
+// HOST, COOKIE_LIMIT, and MESSAGE_LIMIT mirror HOST_NAME, COOKIE_COUNT_LIMIT,
+// and MESSAGE_LIMIT in src/cookies/bridge/protocol.rs; worker.test.cjs checks
+// they stay in sync with the Rust definitions.
 const HOST = "com.feedless_yt.cookies";
 const RECONNECT_ALARM = "feedless-reconnect";
 const COOKIE_LIMIT = 1024;
