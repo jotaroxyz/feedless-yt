@@ -1,4 +1,5 @@
 /target
+# build outputs (staged binaries and installer output; not source)
 /dist/
 /installer/Output/
 .env
