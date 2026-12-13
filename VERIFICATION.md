@@ -1,0 +1,100 @@
+# manual verification
+
+sign-off for what CI cannot run: live oauth, browser connector setup, native playback, saved session, logout cleanup, discord presence. automated checks are [ci.yml](.github/workflows/ci.yml).
+
+## prerequisites
+
+- build: `cargo run` from source or the installed release exe. note the version shown right of the header title (`Cargo.toml` `version`).
+- oauth: user-owned google desktop oauth client (`google_secret.json` beside the exe or embedded at build time), youtube data api v3 enabled, consent screen configured for the signing-in account.
+- connector: edge, chrome, or brave profile signed in to youtube; the extension loaded once per [browser connector setup](browser-connector/README.md).
+- playback: `yt-dlp` beside the exe or on PATH, its supported javascript runtime, edge webview2 runtime.
+- discord: user-owned app id (`discord_app_id.json` beside the exe or embedded), portal assets uploaded under the exact keys in [assets/discord/README.md](assets/discord/README.md), discord desktop client running.
+- app data: `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on windows, `~/.local/share/jotaroxyz/feedless-yt` on linux (`state.json`, `preferences.json`, `youtube-cookies.dpapi`, `logs/`). for first-run checks, close the app and delete `preferences.json` (or its `cookie_setup_completed` key).
+
+## oauth sign-in (all platforms)
+
+- `oauth-1` — start with no saved sign-in (delete the `feedless-yt`/`google-session` credential or use a fresh profile). expected: login view with `Log in with Google`; approving consent in the browser returns to the feed with your avatar and name.
+- `oauth-2` — open the profile menu, then Settings. expected: `Available channels` lists your subscriptions with selection boxes; selecting a channel and closing Settings loads its videos in the feed, and a channel you newly subscribed to on youtube appears after reopening Settings.
+- `oauth-3` — cancel or deny consent in the browser. expected: error alert, login view remains, no feed.
+- `oauth-4` — restart the app. expected: no sign-in prompt, feed restored from `state.json`.
+
+## browser connector (windows only)
+
+- `connector-1` — with `cookie_setup_completed` false, start the app. expected: modal `Connect your browser` popup with the numbered steps, no `Close`, `Continue` disabled; clicking the backdrop, pressing `Escape`, and pressing `F5` leave it open.
+- `connector-2` — click `Connect browser…`. expected: explorer opens the extension folder and your browser's extensions page, the button reads `Connecting…`, and `com.feedless_yt.cookies` appears under HKCU `NativeMessagingHosts` for Edge and Chrome.
+- `connector-3` — load the unpacked folder once (developer mode, load unpacked) in a profile signed in to youtube, then click `Check connection`. expected: `Checking…` with a rotating arc, then green `Connected`; `Continue` enables; clicking it closes the popup and Settings shows `Connected` under `YouTube cookies`.
+- `connector-4` — status states on the indicator: signed out of youtube in that profile, click the refresh icon beside `YouTube cookies`. expected: red `Not connected` with the probe failure as detail; after signing in, refresh. expected: green `Connected`.
+- `connector-5` — click `Re-connect browser` in Settings. expected: the same popup reopens with a `Close` button; `Close` returns to Settings and the saved source is unchanged.
+
+## native playback (windows only)
+
+- `playback-1` — click a feed card. expected: the player page replaces the feed and media starts; title, channel row, `Want more?`, and `For you` are present; the header logo group returns to the feed.
+- `playback-2` — quality: the menu button shows the default track (highest at or below the monitor short side, e.g. `1080p` on a 1080p display); open it and pick a lower track. expected: the picture softens at the same position while audio keeps playing and the button label follows; a video with one supported track hides the button.
+- `playback-3` — fullscreen: click the button (`Enter fullscreen`, tooltip `Fullscreen (Alt+Enter)`). expected: the app window goes fullscreen with square stage corners and the button becomes `Exit fullscreen`; `Escape` restores the page; `Alt+Enter` toggles from the page and from the app with the button glyph in sync; with the quality menu open, the first `Escape` closes only the menu.
+- `playback-4` — volume: drag the volume slider to about 30%, close the player, restart the app, play a video. expected: playback starts at 30% and `preferences.json` holds `"volume":30`; the mute toggle silences and restores; after dragging the slider, moving the pointer off the controls lets them auto-hide on idle.
+- `playback-5` — progress: play at least 30 s and close the player. expected: red watched bar under that thumbnail in proportion to position/duration, the video in the `Watch history` shelf (with `Show all` beyond the visible columns), and reopening it resumes at the saved position; a video played to the end restarts at 0.
+
+## saved session (windows only)
+
+- `session-1` — close the browser completely, then play a video. expected: playback starts, Settings shows green `Connection via saved session`, `youtube-cookies.dpapi` exists in app data, and the session log records `Using the remembered browser session.`
+- `session-2` — delete `youtube-cookies.dpapi` with the browser still closed, then play. expected: error alert that the browser is not connected ("Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.") with `Retry playback` on the player page; Settings keeps the selected source.
+- `session-3` — with the browser running, note the `youtube-cookies.dpapi` modification time, restart the app, wait a minute. expected: the file is rewritten without launching a browser and the session log records `refreshed the remembered browser session at startup`.
+- `session-4` — failed-extraction retry has no direct trigger; check it after any failure that reports the saved session. expected: exactly one live snapshot retry per attempt, then playback or an error alert, and one `remembered browser session failed extraction; retrying with a live connector snapshot` line per attempt in the session log.
+
+## logout cleanup (all platforms)
+
+- `logout-1` — with a video playing, open the profile menu and click `Log out`. expected: playback closes, the login view replaces the feed, and the log records `Signed out and cleared local app data.` with no error alert.
+- `logout-2` — inspect app data after logout. expected: `state.json` is gone, so watch history, watched bars, progress, and the channel selection do not return on the next sign-in.
+- `logout-3` — open Windows Credential Manager. expected: no `feedless-yt` entry for `google-session`; on linux the keyring entry is gone as well.
+- `logout-4` — restart the app. expected: theme, volume, cookie source, and the Discord switch survive in `preferences.json`; the app waits at the login view.
+- `logout-5` — check that `youtube-cookies.dpapi` remains after logout: the saved browser session is separate from oauth and is not cleared by signing out.
+
+## discord rich presence (windows)
+
+- `presence-1` — with the app id present and discord running, enable the Settings `Discord Rich Presence` switch. expected: your profile shows `Exploring their feed` with a `Scrolling` state (animated dots) and the theme logo; on hover, `This user is on dark theme!` (dark theme) or `Light theme, ew.` (light theme); the switch is off by default in a fresh `preferences.json`.
+- `presence-2` — open Settings. expected: the state becomes `In settings` (animated dots).
+- `presence-3` — play a video. expected: a watching activity with the title as details and the channel as state, `Now watching` as large hover text, the padded theme badge as small image, and the theme hover text as small hover text.
+- `presence-4` — leave the app idle for 5 minutes without touching keyboard, mouse, or window. expected: a `Sleeping` state (animated dots) with the crescent-moon small image and `Idle` small hover text; any input restores `Scrolling` within a second.
+- `presence-5` — switch presence off. expected: the activity disappears from your profile within a second; with the switch on and no app id, the hint `Set FEEDLESS_DISCORD_APP_ID in .env or add discord_app_id.json beside the app` is shown.
+
+## platform matrix
+
+- windows-x86_64: every section applies (the full-feature target).
+- linux: run `oauth-*` and `logout-*` (minus the playback close in `logout-1`); the feed, browse, settings, and login paths only. a video click hands its watch URL to the default browser, and Settings offers cookie sources instead of the connector, so `connector-*`, `playback-*`, and `session-*` do not apply. discord presence carries `cfg(unix)` code but is unverified; do not sign it off.
+- macOS: not claimed and not CI-verified; do not run these checks.
+
+## results
+
+append one block per signed-off release; one line per applicable item, ids as written above.
+
+```
+### <version> built <date>, <windows-x86_64|linux>
+oauth-1 <pass|fail (reason)>
+oauth-2 <pass|fail (reason)>
+oauth-3 <pass|fail (reason)>
+oauth-4 <pass|fail (reason)>
+connector-1 <pass|fail (reason)>
+connector-2 <pass|fail (reason)>
+connector-3 <pass|fail (reason)>
+connector-4 <pass|fail (reason)>
+connector-5 <pass|fail (reason)>
+playback-1 <pass|fail (reason)>
+playback-2 <pass|fail (reason)>
+playback-3 <pass|fail (reason)>
+playback-4 <pass|fail (reason)>
+playback-5 <pass|fail (reason)>
+session-1 <pass|fail (reason)>
+session-2 <pass|fail (reason)>
+session-3 <pass|fail (reason)>
+session-4 <pass|fail (reason)>
+logout-1 <pass|fail (reason)>
+logout-2 <pass|fail (reason)>
+logout-3 <pass|fail (reason)>
+logout-4 <pass|fail (reason)>
+logout-5 <pass|fail (reason)>
+presence-1 <pass|fail (reason)>
+presence-2 <pass|fail (reason)>
+presence-3 <pass|fail (reason)>
+presence-4 <pass|fail (reason)>
+presence-5 <pass|fail (reason)>
+```

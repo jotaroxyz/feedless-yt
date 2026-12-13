@@ -1,3 +1,5 @@
+# live OAuth, connector, native playback, and Discord presence are signed off
+# manually against VERIFICATION.md; CI cannot cover them.
 name: Release
 
 on:
