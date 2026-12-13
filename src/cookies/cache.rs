@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -34,7 +34,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn session_path() -> Option<PathBuf> {
     Some(bridge::connector_directory().ok()?.join(FILE_NAME))
 }
 
@@ -118,16 +118,15 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-pub(crate) fn load(cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
+pub(crate) fn load(path: &Path, cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return None;
     }
-    let path = path()?;
     let directory = path.parent()?;
     if protect_directory(directory, cancel).is_err() {
         return None;
     }
-    let file = File::open(&path).ok()?;
+    let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > CIPHERTEXT_LIMIT as u64 {
         let _ = fs::remove_file(path);
@@ -155,25 +154,20 @@ pub(crate) fn load(cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
     cookies
 }
 
-pub(crate) fn has_valid(cancel: Option<&AtomicBool>) -> bool {
-    load(cancel).is_some()
+pub(crate) fn has_valid(path: &Path, cancel: Option<&AtomicBool>) -> bool {
+    load(path, cancel).is_some()
 }
 
 #[cfg(test)]
-pub(crate) fn forget() -> Result<()> {
-    match path()
-        .ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))
-        .and_then(|path| match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }) {
+pub(crate) fn forget(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => bail!("Cannot forget the protected browser session"),
     }
 }
 
-pub(crate) fn store(cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
+pub(crate) fn store(path: &Path, cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
     let now = now();
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
     if cancelled() || !validate_cookies(cookies, now) {
@@ -189,9 +183,7 @@ pub(crate) fn store(cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
     if cancelled() {
         bail!("Playback cancelled");
     }
-    let target =
-        path().ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))?;
-    let directory = target
+    let directory = path
         .parent()
         .ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))?;
     fs::create_dir_all(directory)?;
@@ -213,7 +205,7 @@ pub(crate) fn store(cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
                 "playback cancelled",
             ));
         }
-        fs::rename(&temporary, &target)
+        fs::rename(&temporary, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);

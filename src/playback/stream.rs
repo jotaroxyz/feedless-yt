@@ -129,6 +129,12 @@ impl Drop for Media {
 }
 
 pub(crate) struct PlaybackOptions {
+    #[cfg(windows)]
+    pub(crate) session_path: Option<PathBuf>,
+    pub(crate) media: MediaOptions,
+}
+
+pub(crate) struct MediaOptions {
     pub(crate) volume_percent: u8,
     pub(crate) monitor: Option<(u32, u32)>,
 }
@@ -149,18 +155,20 @@ pub(crate) fn resolve(
         cookie_source_label(&source)
     ));
     let mut plan = CookiePlan::create(source, &cancel)?;
+    #[cfg(windows)]
+    plan.load_initial_cookies(options.session_path.as_deref(), &cancel)?;
     logging::debug("extracting video metadata with yt-dlp");
     let info = extract_info(id, &mut plan, &cancel)?;
     let tracks = select_playback_tracks(&info)?;
     #[cfg(windows)]
-    plan.store_fresh_session(&cancel);
+    plan.store_fresh_session(options.session_path.as_deref(), &cancel);
     serve(
         plan,
         info,
         tracks,
         start_seconds,
         background,
-        options,
+        options.media,
         cancel,
     )
 }
@@ -186,45 +194,50 @@ struct CookiePlan {
 
 impl CookiePlan {
     fn create(source: CookieSource, cancel: &AtomicBool) -> Result<Self, PlaybackError> {
+        #[cfg(not(windows))]
+        if source == CookieSource::ConnectedBrowser {
+            return Err(PlaybackError::ConnectedBrowserUnsupported);
+        }
         let directory = if source == CookieSource::None {
             None
         } else {
             Some(PrivateDirectory::new(cancel)?)
         };
         let jar_path = directory.as_ref().map(|dir| dir.0.join("cookies.txt"));
-        #[cfg(windows)]
-        let mut fresh_connector_cookies = None;
-        let mut remembered_session = false;
-        if let Some(path) = &jar_path {
-            let bytes = match &source {
-                CookieSource::File(original) => {
-                    let bytes = read_cookie_file(original)?;
-                    parse_cookies(&bytes)?;
-                    bytes
-                }
-                #[cfg(windows)]
-                source if source.uses_connector() => {
-                    let (bytes, used_cached) =
-                        connector_cookies(cancel, &mut fresh_connector_cookies)?;
-                    remembered_session = used_cached;
-                    bytes
-                }
-                #[cfg(not(windows))]
-                CookieSource::ConnectedBrowser => {
-                    return Err(PlaybackError::ConnectedBrowserUnsupported)
-                }
-                _ => b"# Netscape HTTP Cookie File\n".to_vec(),
-            };
-            write_cookie_file(path, &bytes, CookieFileWrite::Create)?;
-        }
         Ok(Self {
             source,
             directory,
             jar_path,
-            remembered_session,
+            remembered_session: false,
             #[cfg(windows)]
-            fresh_connector_cookies,
+            fresh_connector_cookies: None,
         })
+    }
+
+    #[cfg(windows)]
+    fn load_initial_cookies(
+        &mut self,
+        session_path: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<(), PlaybackError> {
+        let Some(path) = &self.jar_path else {
+            return Ok(());
+        };
+        let bytes = match &self.source {
+            CookieSource::File(original) => {
+                let bytes = read_cookie_file(original)?;
+                parse_cookies(&bytes)?;
+                bytes
+            }
+            source if source.uses_connector() => {
+                let (bytes, used_cached) =
+                    connector_cookies(cancel, session_path, &mut self.fresh_connector_cookies)?;
+                self.remembered_session = used_cached;
+                bytes
+            }
+            _ => b"# Netscape HTTP Cookie File\n".to_vec(),
+        };
+        write_cookie_file(path, &bytes, CookieFileWrite::Create)
     }
 
     fn directory_path(&self) -> Option<&Path> {
@@ -241,9 +254,12 @@ impl CookiePlan {
     }
 
     #[cfg(windows)]
-    fn store_fresh_session(&self, cancel: &AtomicBool) {
+    fn store_fresh_session(&self, session_path: Option<&Path>, cancel: &AtomicBool) {
+        let Some(path) = session_path else {
+            return;
+        };
         if let Some(bytes) = &self.fresh_connector_cookies {
-            if crate::cookies::cache::store(bytes, Some(cancel)).is_ok() {
+            if crate::cookies::cache::store(path, bytes, Some(cancel)).is_ok() {
                 logging::debug("stored the remembered browser session");
             }
         }
@@ -343,7 +359,7 @@ fn serve(
     tracks: TrackSet,
     start_seconds: u64,
     background: (u8, u8, u8),
-    options: PlaybackOptions,
+    media: MediaOptions,
     cancel: Arc<AtomicBool>,
 ) -> Result<Media, PlaybackError> {
     let CookiePlan {
@@ -368,9 +384,9 @@ fn serve(
         tracks.audio,
         start_seconds,
         background,
-        PlaybackOptions {
-            volume_percent: options.volume_percent.min(100),
-            monitor: options.monitor,
+        MediaOptions {
+            volume_percent: media.volume_percent.min(100),
+            monitor: media.monitor,
         },
         cancel,
     )?;

@@ -75,6 +75,8 @@ impl FeedlessApp {
         let cookies = self.preferences.cookies.clone();
         let volume = self.preferences.volume_percent();
         let monitor = monitor_pixels(ctx);
+        #[cfg(windows)]
+        let session_path = self.session_path.clone();
         let palette = self.preferences.theme.palette();
         let background = (
             palette.background.r(),
@@ -92,8 +94,12 @@ impl FeedlessApp {
                 start_seconds,
                 background,
                 stream::PlaybackOptions {
-                    volume_percent: volume,
-                    monitor,
+                    #[cfg(windows)]
+                    session_path,
+                    media: stream::MediaOptions {
+                        volume_percent: volume,
+                        monitor,
+                    },
                 },
                 flag,
             )

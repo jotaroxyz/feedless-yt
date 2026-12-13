@@ -14,7 +14,7 @@ use reqwest::Client;
 use crate::platform::private::random_token;
 
 use super::super::tracks::{default_quality_index, Stream, VideoTrack};
-use super::super::{check_cancel, PlaybackError, PlaybackOptions, HEADER_LIMIT, WORKERS};
+use super::super::{check_cancel, MediaOptions, PlaybackError, HEADER_LIMIT, WORKERS};
 use super::policy::{local_reply, parse_request, Request};
 use super::relay::proxy;
 
@@ -61,7 +61,7 @@ impl Server {
         audio: Option<Stream>,
         start_seconds: u64,
         background: String,
-        options: PlaybackOptions,
+        media: MediaOptions,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, PlaybackError> {
         check_cancel(&cancel)?;
@@ -78,7 +78,7 @@ impl Server {
             .local_addr()
             .map_err(|_| PlaybackError::ServerAddress)?
             .to_string();
-        let default_quality = default_quality_index(&videos, options.monitor);
+        let default_quality = default_quality_index(&videos, media.monitor);
         let state = Arc::new(State {
             listener,
             host,
@@ -89,7 +89,7 @@ impl Server {
             audio,
             start_seconds,
             background,
-            volume_percent: options.volume_percent,
+            volume_percent: media.volume_percent,
             default_quality,
             stop: AtomicBool::new(false),
             cancel,

@@ -303,6 +303,8 @@ pub struct FeedlessApp {
     active_job: Option<ActiveJob>,
     pending_feed_refresh: bool,
     state_path: Option<PathBuf>,
+    #[cfg(windows)]
+    session_path: Option<PathBuf>,
     preferences: Preferences,
     cleanup_pending: bool,
     feed_cancel: Option<CancelToken>,
@@ -368,6 +370,10 @@ impl FeedlessApp {
         };
         let path = state_path();
         app.state_path = path.clone();
+        #[cfg(windows)]
+        {
+            app.session_path = crate::cookies::cache::session_path();
+        }
         match load_state(&path) {
             Ok(state) => app.restore_state(state),
             Err(error) => app.set_status(

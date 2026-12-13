@@ -49,9 +49,11 @@ pub(super) fn live_connector_cookies(
 #[cfg(windows)]
 pub(super) fn connector_cookies(
     cancel: &AtomicBool,
+    session_path: Option<&Path>,
     fresh_connector_cookies: &mut Option<Vec<u8>>,
 ) -> Result<(Vec<u8>, bool), PlaybackError> {
-    if let Some(bytes) = crate::cookies::cache::load(Some(cancel)) {
+    let cached = || session_path.and_then(|path| crate::cookies::cache::load(path, Some(cancel)));
+    if let Some(bytes) = cached() {
         logging::debug("using the remembered browser session for cookies");
         return Ok((bytes, true));
     }
@@ -62,7 +64,7 @@ pub(super) fn connector_cookies(
             logging::debug(format!(
                 "connector unavailable ({failure:?}); retrying with the remembered browser session"
             ));
-            match crate::cookies::cache::load(Some(cancel)) {
+            match cached() {
                 Some(bytes) => Ok((bytes, true)),
                 None => Err(PlaybackError::Cookies(failure)),
             }

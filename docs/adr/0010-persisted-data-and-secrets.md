@@ -24,6 +24,9 @@ come from three places, and private files must not outlive their audience.
   so the folder stays private as a whole. a failed restriction warns and never blocks
   logging.
 - log retention is seven days by the timestamp in the file name.
+- app data paths are injected on the app (`state_path`, and on windows
+  `session_path`), so tests write temporary files and never read or overwrite the
+  user's saved state or remembered session.
 - protecting a private directory replaces the whole dacl, including explicit grants
   left by a directory created in an older version. the token's sid stays in aligned
   storage so it outlives the acl update.

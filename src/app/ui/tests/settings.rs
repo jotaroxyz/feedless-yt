@@ -1,9 +1,6 @@
 use super::support::*;
 
 #[cfg(windows)]
-static COOKIE_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(windows)]
 const SETTLE_FRAMES: usize = 200;
 #[cfg(windows)]
 const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -931,8 +928,6 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
 #[cfg(windows)]
 #[test]
 fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
-    let _ = crate::cookies::cache::forget();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let directory = synthetic_path("cookie-popup").with_extension("");
@@ -988,11 +983,13 @@ fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
 #[cfg(windows)]
 #[test]
 fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
+    let directory = synthetic_path("session-refresh").with_extension("");
+    let session = directory.join("youtube-cookies.dpapi");
     let mut app = FeedlessApp {
         screen: Screen::Feed,
+        session_path: Some(session.clone()),
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
             cookie_refresher: Some(Arc::new(cookie_refresh_none)),
@@ -1001,7 +998,6 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
         ..Default::default()
     };
     app.preferences.cookie_setup_completed = true;
-    let _ = crate::cookies::cache::forget();
     app.start_cookie_refresh(&ctx);
     settle(|| {
         app.poll_cookie_refresh();
@@ -1009,7 +1005,7 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     });
     assert!(app.cookies.refresh.is_none());
     assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
-    assert!(crate::cookies::cache::load(None).is_none());
+    assert!(crate::cookies::cache::load(&session, None).is_none());
     app.services.cookie_refresher = Some(Arc::new(cookie_refresh_snapshot));
     app.start_cookie_refresh(&ctx);
     settle(|| {
@@ -1018,22 +1014,24 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     });
     assert!(app.cookies.refresh.is_none());
     assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
-    let cached = crate::cookies::cache::load(None).unwrap();
+    let cached = crate::cookies::cache::load(&session, None).unwrap();
     assert!(String::from_utf8_lossy(&cached).contains("SAPISID"));
-    assert!(crate::cookies::cache::forget().is_ok());
+    assert!(crate::cookies::cache::forget(&session).is_ok());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn saved_session_counts_as_connected_when_the_live_probe_fails() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
-    let _ = crate::cookies::cache::forget();
-    assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
-    assert!(crate::cookies::cache::has_valid(None));
+    let directory = synthetic_path("session-saved").with_extension("");
+    let session = directory.join("youtube-cookies.dpapi");
+    assert!(crate::cookies::cache::store(&session, SYNTHETIC_COOKIES, None).is_ok());
+    assert!(crate::cookies::cache::has_valid(&session, None));
     let size = Vec2::new(1100.0, 1000.0);
     let mut app = settings_app(&ctx, 2);
+    app.session_path = Some(session.clone());
     app.services.cookie_checker = Some(Arc::new(cookie_check_failed));
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Connection via saved session"));
@@ -1047,8 +1045,8 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     assert_eq!(app.cookies.status, super::CookieStatus::SavedSession);
     assert!(app.cookies.check.is_none());
     assert!(app.cookies.check_error.is_none());
-    assert!(crate::cookies::cache::forget().is_ok());
-    assert!(!crate::cookies::cache::has_valid(None));
+    assert!(crate::cookies::cache::forget(&session).is_ok());
+    assert!(!crate::cookies::cache::has_valid(&session, None));
     app.cookies.status = super::CookieStatus::Unknown;
     app.reload_cookie_status(&ctx);
     assert_eq!(app.cookies.status, super::CookieStatus::Checking);
@@ -1057,10 +1055,11 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
         app.cookies.check.is_none()
     });
     assert_eq!(app.cookies.status, super::CookieStatus::NotConnected);
-    assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
+    assert!(crate::cookies::cache::store(&session, SYNTHETIC_COOKIES, None).is_ok());
     let popup_size = Vec2::new(760.0, 560.0);
     let mut popup_app = FeedlessApp {
         screen: Screen::Feed,
+        session_path: Some(session.clone()),
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
             ..Default::default()
@@ -1077,16 +1076,15 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     let _ = popup_click_label(&ctx, &mut popup_app, popup_size, &output, "Continue");
     assert!(popup_app.preferences.cookie_setup_completed);
     assert!(!popup_app.cookie_popup_open());
-    assert!(crate::cookies::cache::forget().is_ok());
+    assert!(crate::cookies::cache::forget(&session).is_ok());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn settings_cookies_show_only_status_and_reconnect() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
-    let _ = crate::cookies::cache::forget();
     let mut app = settings_app(&ctx, 2);
     app.cookies.status = super::CookieStatus::Connected;
     let size = Vec2::new(1100.0, 1000.0);
@@ -1138,7 +1136,6 @@ fn settings_cookies_show_only_status_and_reconnect() {
 #[cfg(windows)]
 #[test]
 fn reconnect_popup_can_be_closed_after_setup_completed() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let size = Vec2::new(760.0, 560.0);
@@ -1150,7 +1147,6 @@ fn reconnect_popup_can_be_closed_after_setup_completed() {
         },
         ..Default::default()
     };
-    let _ = crate::cookies::cache::forget();
     app.preferences.cookie_setup_completed = true;
     app.cookies.popup_forced = true;
     assert!(app.cookie_popup_open());
@@ -1174,7 +1170,6 @@ fn reconnect_popup_can_be_closed_after_setup_completed() {
 #[cfg(windows)]
 #[test]
 fn cookie_popup_over_settings_dims_the_settings_window() {
-    let _cache_guard = COOKIE_CACHE_LOCK.lock().unwrap();
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let size = Vec2::new(1100.0, 760.0);

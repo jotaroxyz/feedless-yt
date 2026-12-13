@@ -64,7 +64,11 @@ impl FeedlessApp {
         if self.cookies.check.is_some() {
             return;
         }
-        if crate::cookies::cache::has_valid(None) {
+        let valid = self
+            .session_path
+            .as_deref()
+            .is_some_and(|path| crate::cookies::cache::has_valid(path, None));
+        if valid {
             self.cookies.status = CookieStatus::SavedSession;
             self.cookies.check_error = None;
             return;
@@ -120,8 +124,8 @@ impl FeedlessApp {
         if cancelled {
             return;
         }
-        if let Ok(Some(bytes)) = result {
-            if crate::cookies::cache::store(&bytes, None).is_ok() {
+        if let (Ok(Some(bytes)), Some(path)) = (result, self.session_path.as_deref()) {
+            if crate::cookies::cache::store(path, &bytes, None).is_ok() {
                 logging::debug("refreshed the remembered browser session at startup");
             }
         }
@@ -142,12 +146,18 @@ impl FeedlessApp {
             Ok(bytes) => {
                 self.cookies.status = CookieStatus::Connected;
                 self.cookies.check_error = None;
-                if crate::cookies::cache::store(&bytes, None).is_ok() {
-                    logging::debug("remembered the browser session from setup");
+                if let Some(path) = self.session_path.as_deref() {
+                    if crate::cookies::cache::store(path, &bytes, None).is_ok() {
+                        logging::debug("remembered the browser session from setup");
+                    }
                 }
             }
             Err(failure) => {
-                if crate::cookies::cache::has_valid(None) {
+                let valid = self
+                    .session_path
+                    .as_deref()
+                    .is_some_and(|path| crate::cookies::cache::has_valid(path, None));
+                if valid {
                     self.cookies.status = CookieStatus::SavedSession;
                     self.cookies.check_error = None;
                 } else {

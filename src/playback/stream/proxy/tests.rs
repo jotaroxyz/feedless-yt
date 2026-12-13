@@ -20,7 +20,7 @@ use super::super::tracks::{Stream, VideoTrack};
 use super::policy::{parse_request, upstream_headers, valid_range};
 use super::relay::CancelReader;
 use super::server::Server;
-use crate::playback::stream::{PlaybackOptions, WORKERS};
+use crate::playback::stream::{MediaOptions, WORKERS};
 
 fn test_server() -> Server {
     let stream = Stream {
@@ -38,7 +38,7 @@ fn test_server() -> Server {
         None,
         42,
         "#102030".to_owned(),
-        PlaybackOptions {
+        MediaOptions {
             volume_percent: 100,
             monitor: None,
         },
@@ -324,7 +324,7 @@ fn proxy_drops_upstream_responses_without_killing_workers() {
         None,
         0,
         "#000000".to_owned(),
-        PlaybackOptions {
+        MediaOptions {
             volume_percent: 100,
             monitor: None,
         },
