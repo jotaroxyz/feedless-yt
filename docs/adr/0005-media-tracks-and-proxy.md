@@ -30,6 +30,14 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   lives in `stream` because it needs `tracks::allowed_url`; `platform::net` owns only
   the blocking presets.
 - cookie names and the `proxy` request-header names share the http token grammar.
+
+## external tools
+
+- yt-dlp and the windows system tools resolve beside the executable first, then only
+  from absolute PATH entries. windows' executable search also includes the working
+  directory, which must not be able to supply the binary.
+- after the main process exits, its tree is terminated before the reader threads
+  join, because descendants can retain pipe handles.
 - blocking presets in `platform::net` keep the timeout, connect-timeout, and
   redirect policy of the call sites they replaced; they are not harmonized without
   reviewing every site.
