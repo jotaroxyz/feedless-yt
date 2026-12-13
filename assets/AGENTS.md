@@ -4,15 +4,15 @@
 
 ## ownership
 
-- header logos, png/ico application icons, [generate_logos.py](generate_logos.py), `icon.rc`, and [README.md](README.md); fonts are delegated below.
-- [discord/](discord/README.md) owns Discord Rich Presence portal upload assets (`logo_light`/`logo_dark` keys: `logo_light.png`/`logo_dark.png`, 512 and 1024 variants; padded small-badge `logo_light_sm`/`logo_dark_sm` keys: `logo_light_sm.png`/`logo_dark_sm.png`; `sleeping.png`); keys must match `src/presence.rs` exactly.
-- consumers: [../build.rs](../build.rs), [../src/main.rs](../src/main.rs), and [../src/app/ui.rs](../src/app/ui.rs).
+- original logo sources `logo.svg`, `logo_dark.svg`, `logo_light.svg`, header logos, png/ico application icons, [generate_logos.py](generate_logos.py), `icon.rc`, and [README.md](README.md); fonts are delegated below.
+- [discord/](discord/README.md) owns Discord Rich Presence portal upload assets (`logo_light`/`logo_dark` keys: `logo_light.png`/`logo_dark.png`, 512 and 1024 variants; padded small-badge `logo_light_sm`/`logo_dark_sm` keys: `logo_light_sm.png`/`logo_dark_sm.png`; `sleeping.png`); keys must match `src/platform/presence.rs` exactly.
+- consumers: [../build.rs](../build.rs), [../src/main.rs](../src/main.rs), and [../src/app/ui/header.rs](../src/app/ui/header.rs) (header logos).
 
 ## local contracts
 
 - preserve transparent, centered, aspect-correct theme variants and synchronized window/executable icon artwork; [README.md](README.md) owns source mapping, dimensions, tool requirements and regeneration instructions.
 - `discord/logo_light.png` copies `header-logo-dark.png` and `discord/logo_dark.png` copies `header-logo.png` (light/dark artwork swapped for portal keys); `discord/sleeping.png` is a generated 512×512 transparent crescent. regenerate the logo copies from the header logos whenever they change; [discord/README.md](discord/README.md) owns portal/upload and app-id instructions.
-- preserve the user-provided root svg originals byte-for-byte.
+- preserve the user-provided svg originals byte-for-byte.
 - keep `icon.rc` icon-only so the toolchain manifest remains intact.
 
 ## work guidance
@@ -22,7 +22,7 @@
 ## verification
 
 - the generator validates transparency, alpha edge colors, layout and png/ico roundtrips before writing. run it again from another working directory and compare asset sha256 hashes for reproducibility; confirm original source hashes are unchanged.
-- `cargo test --locked app::ui::tests::bundled_logos_keep_transparency_aspect_and_icon_sizes` checks bundled artwork; `cargo test --locked app::ui::tests::header_logo_` checks logo integration.
+- `cargo test --locked app::ui::tests::header::bundled_logos_keep_transparency_aspect_and_icon_sizes` checks bundled artwork; `cargo test --locked app::ui::tests::header::header_logo_` checks logo integration.
 - use the root release build on Windows to verify resource compilation.
 
 ## child dox index

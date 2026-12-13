@@ -5,7 +5,7 @@
 ## Ownership
 
 - unchanged IBM Plex Sans Regular and Signika Semibold, adjacent licenses, and [README.md](README.md) provenance.
-- [../../src/theme.rs](../../src/theme.rs) installs fonts through `configure_ui`; Signika supplies the UI header face.
+- [../../src/design/theme.rs](../../src/design/theme.rs) installs fonts through `configure_ui`; Signika supplies the UI header face.
 
 ## Local Contracts
 
@@ -16,7 +16,7 @@
 
 ## Verification
 
-- `cargo test --locked app::ui::tests::bundled_fonts_are_installed_with_builtin_fallbacks` checks installation and fallbacks; geometry checks belong to the UI guide indexed under `src`.
+- `cargo test --locked app::ui::tests::misc::bundled_fonts_are_installed_with_builtin_fallbacks` checks installation and fallbacks; geometry checks belong to the UI guide indexed under `src`.
 
 ## Child DOX Index
 
