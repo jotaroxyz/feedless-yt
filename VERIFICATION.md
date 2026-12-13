@@ -20,7 +20,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 
 ## browser connector (windows only)
 
-- `connector-1` — with `cookie_setup_completed` false, start the app. expected: modal `Connect your browser` popup with the numbered steps, no `Close`, `Continue` disabled; clicking the backdrop, pressing `Escape`, and pressing `F5` leave it open.
+- `connector-1` — with `cookie_setup_completed` false (fresh install, or right after a logout), start the app and sign in. expected: the login view itself shows no popup; once signed in, the modal `Connect your browser` popup appears with the numbered steps, no `Close`, `Continue` disabled; clicking the backdrop, pressing `Escape`, and pressing `F5` leave it open.
 - `connector-2` — click `Connect browser…`. expected: explorer opens the extension folder and your browser's extensions page, the button reads `Connecting…`, and `com.feedless_yt.cookies` appears under HKCU `NativeMessagingHosts` for Edge and Chrome.
 - `connector-3` — load the unpacked folder once (developer mode, load unpacked) in a profile signed in to youtube, then click `Check connection`. expected: `Checking…` with a rotating arc, then green `Connected`; `Continue` enables; clicking it closes the popup and Settings shows `Connected` under `YouTube cookies`.
 - `connector-4` — status states on the indicator: signed out of youtube in that profile, click the refresh icon beside `YouTube cookies`. expected: red `Not connected` with the probe failure as detail; after signing in, refresh. expected: green `Connected`.
@@ -44,10 +44,10 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 ## logout cleanup (all platforms)
 
 - `logout-1` — with a video playing, open the profile menu and click `Log out`. expected: playback closes, the login view replaces the feed, and the log records `Signed out and cleared local app data.` with no error alert.
-- `logout-2` — inspect app data after logout. expected: `state.json` is gone, so watch history, watched bars, progress, and the channel selection do not return on the next sign-in.
+- `logout-2` — inspect app data after logout. expected: `state.json` and `preferences.json` are gone, so watch history, watched bars, progress, channel selection, theme, volume, cookie source, and the Discord switch do not return on the next sign-in.
 - `logout-3` — open Windows Credential Manager. expected: no `feedless-yt` entry for `google-session`; on linux the keyring entry is gone as well.
-- `logout-4` — restart the app. expected: theme, volume, cookie source, and the Discord switch survive in `preferences.json`; the app waits at the login view.
-- `logout-5` — check that `youtube-cookies.dpapi` remains after logout: the saved browser session is separate from oauth and is not cleared by signing out.
+- `logout-4` — restart the app. expected: the app waits at the login view with defaults (locked dark-violet theme, 100% volume, default browser cookies, Discord presence off) and `preferences.json` does not reappear until a setting changes.
+- `logout-5` — check that `youtube-cookies.dpapi` is gone from app data. signing in again reopens the `Connect your browser` popup because the setup flag went with `preferences.json`; the installed extension and its native messaging registration remain.
 
 ## discord rich presence (windows)
 
@@ -97,4 +97,36 @@ presence-2 <pass|fail (reason)>
 presence-3 <pass|fail (reason)>
 presence-4 <pass|fail (reason)>
 presence-5 <pass|fail (reason)>
+```
+
+```
+### v0.1.0 built 2026-12-13, windows-x86_64
+oauth-1 pass
+oauth-2 pass
+oauth-3 pass
+oauth-4 pass
+connector-1 pass
+connector-2 pass
+connector-3 pass
+connector-4 pass
+connector-5 pass
+playback-1 pass
+playback-2 pass
+playback-3 pass
+playback-4 pass
+playback-5 pass
+session-1 pass
+session-2 pass
+session-3 pass
+session-4 skip (no saved-session extraction failure occurred)
+logout-1 pass
+logout-2 pass
+logout-3 pass
+logout-4 pass
+logout-5 pass
+presence-1 pass
+presence-2 pass
+presence-3 pass
+presence-4 pass
+presence-5 pass
 ```
