@@ -346,7 +346,12 @@ fn feed_width_tracks_the_monitor_without_changing_height_or_identity() {
 
 #[test]
 fn virtual_feed_geometry_and_actual_card_constructions() {
+    // one context and one app per video count: a fresh pair rebuilds the font atlas and
+    // re-decodes the header logo on every layout.
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
     for count in [1, 2, 3, 100, 1000, 101] {
+        let mut app = scrolling_app(count);
         for (columns, screen_width) in [
             (1, 300.0),
             (1, 595.0),
@@ -357,9 +362,6 @@ fn virtual_feed_geometry_and_actual_card_constructions() {
             (4, 1200.0),
         ] {
             let size = Vec2::new(screen_width, 760.0);
-            let ctx = egui::Context::default();
-            apply_theme(&ctx);
-            let mut app = scrolling_app(count);
             let top = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
             assert_eq!(top.layout.columns, columns);
             let layout = top.layout;

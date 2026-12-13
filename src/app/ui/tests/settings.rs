@@ -491,9 +491,24 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             let mut reached = HashSet::new();
             for _ in 0..count + 20 {
                 settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
-                for _ in 0..20 {
+                // a freshly focused swatch eases into view over a few frames, so render until it
+                // is; every tab stop in between still needs one frame for the scroll offset.
+                let focused_theme = Theme::ALL.into_iter().find(|theme| {
+                    ctx.memory(|memory| memory.focused()) == Some(settings_theme(&ctx, *theme).id)
+                });
+                let mut in_view = focused_theme.is_none();
+                for _ in 0..focused_theme.map_or(1, |_| 20) {
                     output = settings_frame(&ctx, &mut app, size, vec![]);
+                    in_view = focused_theme
+                        .is_none_or(|theme| fully_visible(&settings_theme(&ctx, theme)));
+                    if in_view {
+                        break;
+                    }
                 }
+                assert!(
+                    in_view,
+                    "focused swatch never came into view: {scale} {count} {focused_theme:?}"
+                );
                 for theme in Theme::ALL {
                     let swatch = settings_theme(&ctx, theme);
                     if ctx.memory(|memory| memory.focused()) == Some(swatch.id) {

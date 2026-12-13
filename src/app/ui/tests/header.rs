@@ -77,12 +77,13 @@ fn header_logo_follows_active_theme_and_reuses_texture() {
         )
     });
     assert_ne!(logos[0], logos[1]);
-    for (screen, scale) in [Screen::Login, Screen::Feed]
+    // one context per test: a fresh one rebuilds the font atlas, which dwarfs the frames.
+    let ctx = egui::Context::default();
+    configure_ui(&ctx);
+    for (screen, scale) in [1.0, 1.25, 1.5, 1.75, 2.0]
         .into_iter()
-        .flat_map(|screen| [1.0, 1.25, 1.5, 1.75, 2.0].map(|scale| (screen, scale)))
+        .flat_map(|scale| [Screen::Login, Screen::Feed].map(|screen| (screen, scale)))
     {
-        let ctx = egui::Context::default();
-        configure_ui(&ctx);
         ctx.set_zoom_factor(scale);
         let _ = ctx.run(header_input(760.0, vec![]), |_| {});
         assert_near(ctx.pixels_per_point(), scale);
@@ -221,126 +222,130 @@ fn header_brand_returns_to_feed_while_playing() {
 
 #[test]
 fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
-    for screen in [Screen::Login, Screen::Feed] {
-        for (settings_open, with_photo) in [false, true]
-            .into_iter()
-            .flat_map(|settings| [false, true].map(|photo| (settings, photo)))
-        {
-            for (viewport_width, scale) in [300.0, 760.0, 1100.0]
+    // one context per test: a fresh one rebuilds the font atlas, which dwarfs the frames.
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    // one app per test too: a fresh one decodes the bundled logo again on every combo.
+    let mut app = FeedlessApp {
+        profile: Profile {
+            name: "a very long username ".repeat(30),
+            photo_url: None,
+        },
+        ..Default::default()
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        ctx.set_zoom_factor(scale);
+        for screen in [Screen::Login, Screen::Feed] {
+            for (settings_open, with_photo) in [false, true]
                 .into_iter()
-                .flat_map(|width| [1.0, 1.5, 2.0].map(|scale| (width, scale)))
+                .flat_map(|settings| [false, true].map(|photo| (settings, photo)))
             {
-                let ctx = egui::Context::default();
-                apply_theme(&ctx);
-                ctx.set_zoom_factor(scale);
-                let _ = ctx.run(header_input(viewport_width, vec![]), |_| {});
-                let width = viewport_width / scale;
-                let mut app = FeedlessApp {
-                    screen,
-                    settings_open,
-                    profile: Profile {
-                        name: "a very long username ".repeat(30),
-                        photo_url: None,
-                    },
-                    ..Default::default()
-                };
-                if with_photo {
-                    let url = "https://example.com/avatar.png";
-                    app.profile.photo_url = Some(url.into());
-                    app.images.insert_texture(
-                        url,
-                        ctx.load_texture(
-                            "profile",
-                            egui::ColorImage::new([42, 42], Color32::WHITE),
-                            egui::TextureOptions::LINEAR,
-                        ),
-                    );
-                }
-                for _ in 0..2 {
-                    let output = ctx.run(header_input(width, vec![]), |ctx| {
-                        app.header(ctx);
-                        assert_near(ctx.available_rect().top(), HEADER_HEIGHT);
-                        assert_near(ctx.available_rect().bottom(), 760.0);
-                    });
-                    let brand = header_text(&output, "Feedless");
-                    let version = header_text(&output, concat!("v", env!("CARGO_PKG_VERSION")));
-                    let rendered_version =
-                        version.galley.mesh_bounds.translate(version.pos.to_vec2());
-                    assert_eq!(version.galley.rows.len(), 1);
-                    assert_eq!(
-                        version.galley.job.sections[0].format.font_id,
-                        egui::FontId::proportional(12.0)
-                    );
-                    let (logo, clip) = header_logo_shape(&output, &app);
-                    let logo_rect = logo.calc_bounds();
-                    let rendered_title = brand.galley.mesh_bounds.translate(brand.pos.to_vec2());
-                    assert_near(logo_rect.height(), 27.0);
-                    assert!(
-                        app.header_logo.as_ref().unwrap().size()[1] as f32
-                            >= rendered_title.height() * 3.0
-                    );
-                    assert_near(logo_rect.width() / logo_rect.height(), 634.0 / 443.0);
-                    assert_near(logo_rect.center().y, rendered_title.center().y);
-                    assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
-                    assert_near(rendered_title.left() - logo_rect.right(), 4.0);
-                    assert_near(rendered_version.left() - rendered_title.right(), 4.0);
-                    assert_near(rendered_version.bottom(), rendered_title.bottom());
-                    assert!(clip.contains_rect(logo_rect));
-                    if width >= 300.0 {
-                        assert!(clip.contains_rect(rendered_version));
-                    }
-                    assert!(logo.vertices.iter().all(|vertex| {
-                        (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
-                    }));
-                    assert_eq!(logo.vertices[0].uv, egui::pos2(0.0, 0.0));
-                    assert_eq!(logo.vertices[3].uv, egui::pos2(1.0, 1.0));
-                    let title_format = &brand.galley.job.sections[0].format;
-                    assert_eq!(title_format.color, Color32::WHITE);
-                    assert_eq!(title_format.font_id.size, 24.0);
-                    assert_eq!(
-                        title_format.font_id.family,
-                        egui::FontFamily::Name("Signika".into())
-                    );
-                    assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
-                    let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
-                        egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(
-                            egui::Rect::from_center_size(circle.center, Vec2::splat(42.0)),
-                        ),
-                        egui::Shape::Rect(rect) if rect.rect.size() == Vec2::splat(42.0) => {
-                            Some(rect.rect)
+                for viewport_width in [300.0, 760.0, 1100.0] {
+                    let _ = ctx.run(header_input(viewport_width, vec![]), |_| {});
+                    let width = viewport_width / scale;
+                    app.screen = screen;
+                    app.settings_open = settings_open;
+                    app.profile.photo_url = if with_photo {
+                        let url = "https://example.com/avatar.png";
+                        app.images.insert_texture(
+                            url,
+                            ctx.load_texture(
+                                "profile",
+                                egui::ColorImage::new([42, 42], Color32::WHITE),
+                                egui::TextureOptions::LINEAR,
+                            ),
+                        );
+                        Some(url.into())
+                    } else {
+                        None
+                    };
+                    for _ in 0..2 {
+                        let output = ctx.run(header_input(width, vec![]), |ctx| {
+                            app.header(ctx);
+                            assert_near(ctx.available_rect().top(), HEADER_HEIGHT);
+                            assert_near(ctx.available_rect().bottom(), 760.0);
+                        });
+                        let brand = header_text(&output, "Feedless");
+                        let version = header_text(&output, concat!("v", env!("CARGO_PKG_VERSION")));
+                        let rendered_version =
+                            version.galley.mesh_bounds.translate(version.pos.to_vec2());
+                        assert_eq!(version.galley.rows.len(), 1);
+                        assert_eq!(
+                            version.galley.job.sections[0].format.font_id,
+                            egui::FontId::proportional(12.0)
+                        );
+                        let (logo, clip) = header_logo_shape(&output, &app);
+                        let logo_rect = logo.calc_bounds();
+                        let rendered_title =
+                            brand.galley.mesh_bounds.translate(brand.pos.to_vec2());
+                        assert_near(logo_rect.height(), 27.0);
+                        assert!(
+                            app.header_logo.as_ref().unwrap().size()[1] as f32
+                                >= rendered_title.height() * 3.0
+                        );
+                        assert_near(logo_rect.width() / logo_rect.height(), 634.0 / 443.0);
+                        assert_near(logo_rect.center().y, rendered_title.center().y);
+                        assert_near(logo_rect.center().y, HEADER_HEIGHT / 2.0);
+                        assert_near(rendered_title.left() - logo_rect.right(), 4.0);
+                        assert_near(rendered_version.left() - rendered_title.right(), 4.0);
+                        assert_near(rendered_version.bottom(), rendered_title.bottom());
+                        assert!(clip.contains_rect(logo_rect));
+                        if width >= 300.0 {
+                            assert!(clip.contains_rect(rendered_version));
                         }
-                        _ => None,
-                    });
-                    if screen == Screen::Login {
-                        assert!(avatar.is_none());
-                        continue;
-                    }
-                    let avatar = avatar.unwrap();
-                    assert_eq!(avatar.size(), Vec2::splat(42.0));
-                    assert!(avatar.right() <= width);
-                    assert!(avatar.top() >= 0.0);
-                    assert!(avatar.bottom() <= HEADER_HEIGHT);
-                    assert_near(logo_rect.left(), width - avatar.right());
-                    assert_near(avatar.center().y, HEADER_HEIGHT / 2.0);
-                    let avatar_left = avatar.left();
-                    assert!(clip.right() <= avatar_left - 10.0 + 0.001);
-                    if width >= 300.0 {
-                        assert!(rendered_title.right() < avatar_left);
-                        assert!(clip.contains_rect(rendered_title));
-                    }
-                    assert!(!output.shapes.iter().any(|shape| matches!(
+                        assert!(logo.vertices.iter().all(|vertex| {
+                            (0.0..=1.0).contains(&vertex.uv.x) && (0.0..=1.0).contains(&vertex.uv.y)
+                        }));
+                        assert_eq!(logo.vertices[0].uv, egui::pos2(0.0, 0.0));
+                        assert_eq!(logo.vertices[3].uv, egui::pos2(1.0, 1.0));
+                        let title_format = &brand.galley.job.sections[0].format;
+                        assert_eq!(title_format.color, Color32::WHITE);
+                        assert_eq!(title_format.font_id.size, 24.0);
+                        assert_eq!(
+                            title_format.font_id.family,
+                            egui::FontFamily::Name("Signika".into())
+                        );
+                        assert!(brand.pos.x >= 0.0 && brand.pos.y < HEADER_HEIGHT);
+                        let avatar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle) if circle.radius == 21.0 => Some(
+                                egui::Rect::from_center_size(circle.center, Vec2::splat(42.0)),
+                            ),
+                            egui::Shape::Rect(rect) if rect.rect.size() == Vec2::splat(42.0) => {
+                                Some(rect.rect)
+                            }
+                            _ => None,
+                        });
+                        if screen == Screen::Login {
+                            assert!(avatar.is_none());
+                            continue;
+                        }
+                        let avatar = avatar.unwrap();
+                        assert_eq!(avatar.size(), Vec2::splat(42.0));
+                        assert!(avatar.right() <= width);
+                        assert!(avatar.top() >= 0.0);
+                        assert!(avatar.bottom() <= HEADER_HEIGHT);
+                        assert_near(logo_rect.left(), width - avatar.right());
+                        assert_near(avatar.center().y, HEADER_HEIGHT / 2.0);
+                        let avatar_left = avatar.left();
+                        assert!(clip.right() <= avatar_left - 10.0 + 0.001);
+                        if width >= 300.0 {
+                            assert!(rendered_title.right() < avatar_left);
+                            assert!(clip.contains_rect(rendered_title));
+                        }
+                        assert!(!output.shapes.iter().any(|shape| matches!(
                         &shape.shape,
                         egui::Shape::Text(text)
                             if text.galley.job.text != "Feedless"
                                 && text.galley.job.text != concat!("v", env!("CARGO_PKG_VERSION"))
                                 && text.galley.job.text != initials(&app.profile.name)
                     )));
-                    assert!(!output.shapes.iter().any(|shape| matches!(
-                        &shape.shape,
-                        egui::Shape::Rect(rect)
-                            if rect.fill == Color32::from_gray(30)
-                                || rect.fill == Color32::from_gray(42)
-                    )));
+                        assert!(!output.shapes.iter().any(|shape| matches!(
+                            &shape.shape,
+                            egui::Shape::Rect(rect)
+                                if rect.fill == Color32::from_gray(30)
+                                    || rect.fill == Color32::from_gray(42)
+                        )));
+                    }
                 }
             }
         }
