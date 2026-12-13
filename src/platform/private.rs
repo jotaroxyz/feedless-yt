@@ -54,6 +54,7 @@ fn protect(path: &Path) -> std::io::Result<()> {
             DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
             SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
         },
+        Storage::FileSystem::FILE_ALL_ACCESS,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
     let mut raw = null_mut();
@@ -89,7 +90,7 @@ fn protect(path: &Path) -> std::io::Result<()> {
                 acl,
                 ACL_REVISION,
                 OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-                0x001f_01ff,
+                FILE_ALL_ACCESS,
                 sid,
             ) != 0
             && InitializeSecurityDescriptor(descriptor_ptr, 1) != 0
