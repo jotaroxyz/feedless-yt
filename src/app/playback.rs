@@ -1,11 +1,11 @@
 //! native playback: stream resolution, player reports, and progress persistence.
 
-use super::{monitor_pixels, spawn_worker, CancelToken, FeedlessApp, Status};
-#[cfg(target_os = "windows")]
+use super::{monitor_pixels, spawn_worker, text, CancelToken, FeedlessApp, Job, Status};
+#[cfg(windows)]
 use super::{PlaybackState, HEADER_HEIGHT};
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 use crate::data::model::record_watch_progress;
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 use crate::playback::player;
 use crate::{
     data::model::{resume_position_seconds, validate_video_id, Video},
@@ -14,29 +14,50 @@ use crate::{
 };
 use eframe::egui;
 use std::sync::mpsc;
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 use std::time::Duration;
 use std::time::Instant;
 
 impl FeedlessApp {
+    /// the video page currently showing, if any.
+    pub(super) fn playing(&self) -> Option<&Video> {
+        self.playback
+            .as_ref()
+            .and_then(|state| state.video.as_ref())
+    }
+
+    /// app-level fullscreen; the player page syncs its own request.
+    pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
+        if let Some(state) = &mut self.playback {
+            state.fullscreen = fullscreen;
+        }
+        #[cfg(windows)]
+        if let Some(player) = self
+            .playback
+            .as_ref()
+            .and_then(|state| state.player.as_ref())
+        {
+            let _ = player.set_fullscreen(fullscreen);
+        }
+    }
+
     pub(super) fn start_stream(&mut self, video: &Video, ctx: &egui::Context) {
-        if let Err(error) = validate_video_id(&video.video_id) {
-            self.set_status(Status::Error, error.to_string());
+        if validate_video_id(&video.video_id).is_err() {
+            self.set_status(Status::Error, text::INVALID_VIDEO_ID);
             return;
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
             self.flush_playback_reports();
         }
         let Some(state) = &mut self.playback else {
             return;
         };
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
-            self.player = None;
+            state.player = None;
         }
         state.stop();
-        state.cancel = CancelToken::new();
         state.subscriber_count = None;
         state.fullscreen = false;
         state.last_progress_save = None;
@@ -53,7 +74,7 @@ impl FeedlessApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         let start_seconds = resume_position_seconds(&self.watch_progress, video);
         logging::info(format!("opening video {}", video.video_id));
-        self.playing = Some(video.clone());
+        state.video = Some(video.clone());
         self.error = None;
         self.notice = None;
         let id = video.video_id.clone();
@@ -66,9 +87,10 @@ impl FeedlessApp {
             palette.background.g(),
             palette.background.b(),
         );
-        let cancel = state.cancel.shared();
-        let (tx, rx) = mpsc::channel();
-        state.result = Some(rx);
+        let cancel = CancelToken::new();
+        let flag = cancel.shared();
+        let (tx, result) = mpsc::channel();
+        state.job = Some(Job::new(cancel, result));
         spawn_worker(ctx, move || {
             let result = stream::resolve(
                 &id,
@@ -79,9 +101,9 @@ impl FeedlessApp {
                     volume_percent: volume,
                     monitor,
                 },
-                cancel,
+                flag,
             )
-            .map_err(|error| error.to_string());
+            .map_err(|error| text::playback(&error));
             let _ = tx.send(result);
         });
     }
@@ -89,7 +111,7 @@ impl FeedlessApp {
     /// close, playback error, and app exit always save the last queued report.
     /// the player is torn down (or the app is exiting) right after, so its
     /// other queued events no longer matter.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn flush_playback_progress(&mut self) {
         let Some((position, duration, playing)) = newest_progress(&self.take_player_events())
         else {
@@ -100,7 +122,7 @@ impl FeedlessApp {
 
     /// video switch: the player instance is replaced right after, so its
     /// newest progress and volume reports are flushed from one drain.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn flush_playback_reports(&mut self) {
         let events = self.take_player_events();
         if let Some((position, duration, playing)) = newest_progress(&events) {
@@ -110,10 +132,11 @@ impl FeedlessApp {
     }
 
     /// drains the player event queue once; no player means no reports.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn take_player_events(&self) -> Vec<player::PlayerEvent> {
-        self.player
+        self.playback
             .as_ref()
+            .and_then(|state| state.player.as_ref())
             .map(|player| player.drain_events())
             .unwrap_or_default()
     }
@@ -121,10 +144,10 @@ impl FeedlessApp {
     /// One player report: refresh the presence anchor, then record and
     /// persist watch progress. Flush points always save; the poll path
     /// anchors every report but saves only when its autosave is due.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn apply_playback_report(&mut self, position: u64, duration: u64, playing: bool) {
         self.anchor_playback_progress(position, duration, playing);
-        let Some(video) = self.playing.clone() else {
+        let Some(video) = self.playing().cloned() else {
             return;
         };
         if record_watch_progress(
@@ -142,7 +165,7 @@ impl FeedlessApp {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn anchor_playback_progress(&mut self, position: u64, duration: u64, playing: bool) {
         if let Some(state) = &mut self.playback {
             state.progress_anchor = Some(crate::platform::presence::Anchor {
@@ -155,7 +178,7 @@ impl FeedlessApp {
     }
 
     /// the poll path's autosave rule: at most one save per 30 s.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn progress_save_due(&self) -> bool {
         self.playback
             .as_ref()
@@ -165,12 +188,12 @@ impl FeedlessApp {
 
     /// one poll-path progress report: AFK clock, presence anchor, and a
     /// gated autosave.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn note_playback_progress(&mut self, position: u64, duration: u64, playing: bool) {
         // WebView2 input is invisible to egui; player progress reports are
         // the only sign of watching activity, so they refresh the AFK clock
         // on every report.
-        self.last_input_at = Some(Instant::now());
+        self.presence.last_input_at = Some(Instant::now());
         if self.progress_save_due() {
             self.apply_playback_report(position, duration, playing);
         } else {
@@ -179,7 +202,7 @@ impl FeedlessApp {
     }
 
     /// persists a player-reported volume; `None` is no report.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn apply_volume(&mut self, volume: Option<u8>) {
         let Some(volume) = volume else {
             return;
@@ -191,29 +214,28 @@ impl FeedlessApp {
     }
 
     pub(super) fn poll_playback(&mut self, ctx: &egui::Context) {
-        if let Some(state) = &mut self.playback {
-            let result = state.result.as_ref().and_then(|rx| match rx.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Playback helper stopped. Retry playback.".into()))
-                }
-                Err(mpsc::TryRecvError::Empty) => None,
-            });
-            if let Some(result) = result {
-                state.result = None;
-                match result {
-                    Ok(media) => {
+        // the job stays for the page's lifetime: its token also guards the
+        // served media, so only the reply is read here.
+        let resolved = self.playback.as_mut().and_then(|state| {
+            state.job.as_mut().and_then(|job| {
+                job.take_reply(|| Err("Playback helper stopped. Retry playback.".into()))
+            })
+        });
+        if let Some(result) = resolved {
+            match result {
+                Ok(media) => {
+                    if media.remembered_session {
+                        logging::info("Using the remembered browser session.");
+                    }
+                    if let Some(state) = &mut self.playback {
                         state.subscriber_count = media.subscriber_count;
-                        if media.remembered_session {
-                            logging::info("Using the remembered browser session.");
-                        }
                         state.media = Some(media);
                     }
-                    Err(error) => self.set_status(Status::Error, error),
                 }
+                Err(error) => self.set_status(Status::Error, error),
             }
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
             let events = self.take_player_events();
             // a pass can carry repeated reports (progress fires per
@@ -228,9 +250,7 @@ impl FeedlessApp {
                     player::PlayerEvent::Refresh => self.load_feed(ctx),
                     player::PlayerEvent::Fullscreen(value) => {
                         if fullscreen == Some(value) {
-                            if let Some(state) = &mut self.playback {
-                                state.fullscreen = value;
-                            }
+                            self.set_fullscreen(value);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(value));
                         }
                     }
@@ -238,8 +258,8 @@ impl FeedlessApp {
                     // player that no longer exists.
                     player::PlayerEvent::PlaybackError => {
                         self.flush_playback_progress();
-                        self.player = None;
                         if let Some(state) = &mut self.playback {
+                            state.player = None;
                             state.stop();
                             state.fullscreen = false;
                         }
@@ -267,40 +287,28 @@ impl FeedlessApp {
     }
 
     pub(super) fn close_player(&mut self) {
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
             self.flush_playback_progress();
-            self.player = None;
         }
         self.playback = None;
-        self.playing = None;
-        self.player_bounds = None;
         // returning to the feed counts as activity, not instant AFK.
-        self.last_input_at = Some(Instant::now());
+        self.presence.last_input_at = Some(Instant::now());
     }
 
     pub(super) fn open_video(&mut self, video: &Video, ctx: &egui::Context) {
-        if let Err(error) = validate_video_id(&video.video_id) {
-            self.set_status(Status::Error, error.to_string());
+        if validate_video_id(&video.video_id).is_err() {
+            self.set_status(Status::Error, text::INVALID_VIDEO_ID);
             return;
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
             if self.playback.is_none() {
-                self.playback = Some(PlaybackState {
-                    cancel: CancelToken::new(),
-                    result: None,
-                    media: None,
-                    subscriber_count: None,
-                    fullscreen: false,
-                    last_progress_save: None,
-                    progress_anchor: None,
-                    started_ms: 0,
-                });
+                self.playback = Some(PlaybackState::default());
             }
             self.start_stream(video, ctx);
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(windows))]
         {
             if self.playback.is_some() {
                 self.start_stream(video, ctx);
@@ -313,17 +321,18 @@ impl FeedlessApp {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn sync_player(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let Some(media) = self
-            .playback
-            .as_ref()
-            .and_then(|state| state.media.as_ref())
-        else {
-            self.player = None;
+        let modal_paused = self.modal_visible();
+        let excluded = self.popup_occlusion_rect(ctx);
+        let Some(state) = &mut self.playback else {
             return;
         };
-        let Some(bounds) = self.player_bounds else {
+        let Some(media) = state.media.as_ref() else {
+            state.player = None;
+            return;
+        };
+        let Some(bounds) = state.bounds else {
             return;
         };
         // the native child is not clipped by egui paint, so region-clip it
@@ -332,7 +341,7 @@ impl FeedlessApp {
         // interrupts playback) and the media pauses only while a modal
         // popup is up — the profile menu leaves it playing.
         let screen = ctx.screen_rect();
-        let clip = if self.playback.as_ref().is_some_and(|state| state.fullscreen) {
+        let clip = if state.fullscreen {
             screen
         } else {
             egui::Rect::from_min_max(
@@ -340,9 +349,7 @@ impl FeedlessApp {
                 screen.max,
             )
         };
-        let modal_paused = self.modal_visible();
-        let excluded = self.popup_occlusion_rect(ctx);
-        let result = if let Some(player) = &mut self.player {
+        let result = if let Some(player) = &mut state.player {
             let result = player.set_bounds(bounds, clip, ctx.zoom_factor(), excluded);
             if result.is_ok() {
                 let _ = player.set_popup_paused(modal_paused);
@@ -359,14 +366,12 @@ impl FeedlessApp {
             )
             .map(|mut player| {
                 let _ = player.set_popup_paused(modal_paused);
-                self.player = Some(player);
+                state.player = Some(player);
             })
         };
         if let Err(error) = result {
-            self.player = None;
-            if let Some(state) = &mut self.playback {
-                state.stop();
-            }
+            state.player = None;
+            state.stop();
             self.set_status(
                 Status::Error,
                 format!("Could not open the in-app player: {error}"),
@@ -377,7 +382,7 @@ impl FeedlessApp {
 
 /// newest progress report of one drained pass; the app acted on at most one
 /// per pass before the queue existed.
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub(super) fn newest_progress(events: &[player::PlayerEvent]) -> Option<(u64, u64, bool)> {
     events.iter().rev().find_map(|event| match *event {
         player::PlayerEvent::Progress {
@@ -390,7 +395,7 @@ pub(super) fn newest_progress(events: &[player::PlayerEvent]) -> Option<(u64, u6
 }
 
 /// newest volume report of one drained pass.
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub(super) fn newest_volume(events: &[player::PlayerEvent]) -> Option<u8> {
     events.iter().rev().find_map(|event| match *event {
         player::PlayerEvent::Volume(volume) => Some(volume),
@@ -399,7 +404,7 @@ pub(super) fn newest_volume(events: &[player::PlayerEvent]) -> Option<u8> {
 }
 
 /// newest fullscreen request of one drained pass.
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub(super) fn newest_fullscreen(events: &[player::PlayerEvent]) -> Option<bool> {
     events.iter().rev().find_map(|event| match *event {
         player::PlayerEvent::Fullscreen(value) => Some(value),

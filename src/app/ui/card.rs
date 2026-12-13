@@ -69,6 +69,28 @@ impl VideoCardMetrics {
 
 pub(in crate::app::ui) const CARD_GAP: f32 = SPACE_LG;
 
+/// watched bar along the bottom of a thumbnail; `None` at zero or unknown
+/// progress. bottom corners use the thumbnail radius (the right corner only
+/// when the bar reaches the edge).
+pub(in crate::app::ui) fn watched_bar(
+    image_rect: egui::Rect,
+    fraction: Option<f32>,
+) -> Option<(egui::Rect, egui::Rounding)> {
+    let fraction = fraction.filter(|fraction| *fraction > 0.0)?.clamp(0.0, 1.0);
+    let bar_height = 4.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(image_rect.left(), image_rect.bottom() - bar_height),
+        Vec2::new(image_rect.width() * fraction, bar_height),
+    );
+    let rounding = egui::Rounding {
+        nw: 0.0,
+        ne: 0.0,
+        sw: RADIUS_MD,
+        se: if fraction >= 1.0 { RADIUS_MD } else { 0.0 },
+    };
+    Some((rect, rounding))
+}
+
 pub(in crate::app::ui) fn video_card(
     ui: &mut egui::Ui,
     video: &Video,
@@ -83,7 +105,7 @@ pub(in crate::app::ui) fn video_card(
     let image_rect = egui::Rect::from_min_size(rect.min, Vec2::new(width, image_height));
     let response = ui.interact(
         rect,
-        ui.make_persistent_id(("video", &video.video_id)),
+        egui::Id::new(("video", &video.video_id)),
         if ui.is_enabled() {
             egui::Sense::click()
         } else {
@@ -93,8 +115,6 @@ pub(in crate::app::ui) fn video_card(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &video.title)
     });
-    #[cfg(test)]
-    super::tests::record_card(video, &response, ui.clip_rect());
     let thumbnail_hovered = response.hovered() && ui.rect_contains_pointer(image_rect);
     if thumbnail_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -132,24 +152,8 @@ pub(in crate::app::ui) fn video_card(
                 ),
             );
         }
-        if let Some(fraction) = watched_fraction.filter(|f| *f > 0.0) {
-            let fraction = fraction.clamp(0.0, 1.0);
-            let bar_height = 4.0;
-            let bar_rect = egui::Rect::from_min_size(
-                egui::pos2(image_rect.left(), image_rect.bottom() - bar_height),
-                Vec2::new(image_rect.width() * fraction, bar_height),
-            );
-            // bottom corners match the thumbnail's 8 pt radius; the right
-            // corner is square unless the bar reaches the thumbnail edge.
-            let rounding = egui::Rounding {
-                nw: 0.0,
-                ne: 0.0,
-                sw: RADIUS_MD,
-                se: if fraction >= 1.0 { RADIUS_MD } else { 0.0 },
-            };
+        if let Some((bar_rect, rounding)) = watched_bar(image_rect, watched_fraction) {
             ui.painter().rect_filled(bar_rect, rounding, Color32::RED);
-            #[cfg(test)]
-            super::tests::record_progress_bar(video, bar_rect, fraction, rounding);
         }
         if let Some(duration) = video.duration {
             let galley = ui.painter().layout_no_wrap(

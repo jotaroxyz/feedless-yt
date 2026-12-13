@@ -246,8 +246,10 @@ pub(super) fn single_host(directory: &Path) -> Result<std::os::windows::io::Owne
 #[cfg(windows)]
 fn run_host() -> Result<()> {
     let port = NativePort::new(io::stdin(), io::stdout())?;
-    port.hello().map_err(|failure| anyhow!(failure.message()))?;
-    let directory = connector_directory()?;
+    // the native host never logs or renders text; this is its stderr only.
+    port.hello()
+        .map_err(|failure| anyhow!("Browser connector handshake failed: {failure:?}"))?;
+    let directory = connector_directory().map_err(|error| anyhow!("{error:?}"))?;
     let _single_host = single_host(&directory)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|_| anyhow!("Cannot start the private browser connector listener"))?;
@@ -256,7 +258,8 @@ fn run_host() -> Result<()> {
         port: listener.local_addr()?.port(),
         token: random_token(),
     };
-    let _discovery = Discovery::publish(&directory, &descriptor, &port.stopped)?;
+    let _discovery = Discovery::publish(&directory, &descriptor, &port.stopped)
+        .map_err(|error| anyhow!("{error:?}"))?;
     serve(listener, &port, &descriptor.token)
 }
 
@@ -264,7 +267,11 @@ fn run_host() -> Result<()> {
 pub(crate) fn startup() -> Option<Result<()>> {
     let argument = std::env::args_os().nth(1)?;
     if argument == "--install-cookie-bridge" {
-        return Some(install(&AtomicBool::new(false)).map(|_| ()));
+        return Some(
+            install(&AtomicBool::new(false))
+                .map(|_| ())
+                .map_err(|error| anyhow!("{error:?}")),
+        );
     }
     if argument
         .to_string_lossy()

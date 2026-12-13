@@ -147,12 +147,12 @@ fn swatches_switch_by_mouse_and_keyboard_without_applying_channels_or_cancelling
         app.state_path = Some(directory.join("state.json"));
         app.active_job = Some(ActiveJob::Feed);
         let selection = app.selected_channels.clone();
-        let owner = FeedOwnerHandle::new();
-        let cancellation = owner.cancellation();
-        app.feed_owner = Some(owner);
+        let owner = CancelToken::new();
+        let cancellation = owner.shared();
+        app.feed_cancel = Some(owner);
         let size = Vec2::new(760.0, 624.0);
         settings_frame(&ctx, &mut app, size, vec![]);
-        let center = settings_theme(Theme::LightTeal).rect.center();
+        let center = settings_theme(&ctx, Theme::LightTeal).rect.center();
         settings_click(&ctx, &mut app, center);
         assert_eq!(app.preferences.theme, Theme::LightTeal);
         assert_eq!(
@@ -165,7 +165,7 @@ fn swatches_switch_by_mouse_and_keyboard_without_applying_channels_or_cancelling
             Theme::LightTeal.palette().background
         );
         assert!(!has_text(&output, "Apply selection"));
-        let id = settings_theme(Theme::DarkAmber).id;
+        let id = settings_theme(&ctx, Theme::DarkAmber).id;
         ctx.memory_mut(|memory| memory.request_focus(id));
         let focused = settings_frame(&ctx, &mut app, size, vec![]);
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
@@ -176,7 +176,8 @@ fn swatches_switch_by_mouse_and_keyboard_without_applying_channels_or_cancelling
             (egui::Key::Enter, Theme::DarkAmber),
             (egui::Key::Space, Theme::DarkRose),
         ] {
-            ctx.memory_mut(|memory| memory.request_focus(settings_theme(theme).id));
+            let id = settings_theme(&ctx, theme).id;
+            ctx.memory_mut(|memory| memory.request_focus(id));
             settings_frame(&ctx, &mut app, size, vec![]);
             settings_frame(&ctx, &mut app, size, key_press(key));
             assert_eq!(app.preferences.theme, theme);
@@ -204,7 +205,7 @@ fn keyboard_tabs_through_all_swatches_with_selected_and_hover_descriptions() {
     for _ in 0..15 {
         let output = settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
         for theme in Theme::ALL {
-            if ctx.memory(|memory| memory.focused()) == Some(settings_theme(theme).id) {
+            if ctx.memory(|memory| memory.focused()) == Some(settings_theme(&ctx, theme).id) {
                 reached.insert(theme);
                 assert!(output.platform_output.events.iter().any(|event| matches!(
                     event, egui::output::OutputEvent::FocusGained(info)
@@ -221,7 +222,7 @@ fn keyboard_tabs_through_all_swatches_with_selected_and_hover_descriptions() {
         }
     });
     settings_frame(&ctx, &mut app, size, vec![]);
-    let center = settings_theme(Theme::DarkViolet).rect.center();
+    let center = settings_theme(&ctx, Theme::DarkViolet).rect.center();
     for _ in 0..3 {
         settings_frame(
             &ctx,
@@ -277,7 +278,7 @@ fn theme_controls_fit_below_channels_in_left_half_at_minimum_size() {
             }
             let mut previous = None;
             for (index, option) in Theme::ALL.into_iter().enumerate() {
-                let rect = settings_theme(option).rect;
+                let rect = settings_theme(&ctx, option).rect;
                 assert_eq!(rect.size(), Vec2::splat(44.0));
                 assert!(output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Circle(circle)
@@ -307,7 +308,7 @@ fn theme_controls_fit_below_channels_in_left_half_at_minimum_size() {
             assert!(heading.pos.x + heading.galley.size().x < bounds.center().x);
             if count > 0 {
                 for channel_id in ["channel-0", "channel-1"] {
-                    let row = settings_channel(channel_id).rect;
+                    let row = settings_channel(&ctx, channel_id).rect;
                     assert!(row.bottom() < heading.pos.y);
                     let expected = ctx
                         .style()
@@ -343,12 +344,12 @@ fn open_settings_repaints_popup_rows_and_focus_when_palette_changes() {
         Theme::LightTeal,
         Theme::LightRose,
     ] {
-        settings_click(&ctx, &mut app, settings_theme(theme).rect.center());
+        settings_click(&ctx, &mut app, settings_theme(&ctx, theme).rect.center());
         assert_eq!(app.preferences.theme, theme);
         assert!(app.settings_open);
         assert!(app.preference_error.is_none());
-        let hovered = settings_channel("channel-0");
-        let focused = settings_channel("channel-1");
+        let hovered = settings_channel(&ctx, "channel-0");
+        let focused = settings_channel(&ctx, "channel-1");
         ctx.memory_mut(|memory| memory.request_focus(focused.id));
         settings_frame(
             &ctx,
@@ -371,7 +372,7 @@ fn open_settings_repaints_popup_rows_and_focus_when_palette_changes() {
             ("channel-1", visuals.widgets.active, true),
             ("channel-2", visuals.widgets.inactive, false),
         ] {
-            let row = settings_channel(channel).rect;
+            let row = settings_channel(&ctx, channel).rect;
             let paint = rects
                 .iter()
                 .find(|rect| rect.rect == row)
@@ -423,7 +424,7 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
                 "title layout must center within half a physical pixel: {scale} {count}"
             );
             assert!(bounds.contains_rect(title_rect));
-            assert!(title_rect.right() <= settings_close().rect.left());
+            assert!(title_rect.right() <= settings_close(&ctx).rect.left());
             for label in [
                 "Selected channels · click to remove",
                 "Available channels · click to add",
@@ -433,7 +434,7 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
                 assert!(text.pos.x + text.galley.size().x <= bounds.right());
             }
             for channel_id in ["channel-0", "channel-1"].into_iter().take(count.min(2)) {
-                let row = settings_channel(channel_id).rect;
+                let row = settings_channel(&ctx, channel_id).rect;
                 assert_eq!(row.height(), 48.0);
                 assert!(row.bottom() <= bounds.bottom());
             }
@@ -449,15 +450,20 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             };
             assert!(!has_text(&output, "Apply selection"));
             assert!(!has_text(&output, "⟳"));
-            assert!(bounds.contains_rect(settings_close().rect));
+            assert!(bounds.contains_rect(settings_close(&ctx).rect));
             for theme in Theme::ALL {
                 for attempt in 0..40 {
-                    let swatch = settings_theme(theme);
-                    if swatch.clip.contains_rect(swatch.rect) {
+                    let swatch = settings_theme(&ctx, theme);
+                    if fully_visible(&swatch) {
                         break;
                     }
-                    assert!(attempt < 39, "unreachable swatch: {scale} {count} {theme:?} {:?} clip {:?} bounds {bounds:?}", swatch.rect, swatch.clip);
-                    let delta = if swatch.rect.top() < swatch.clip.top() {
+                    assert!(
+                        attempt < 39,
+                        "unreachable swatch: {scale} {count} {theme:?} {:?} clipped {:?} bounds {bounds:?}",
+                        swatch.rect,
+                        swatch.interact_rect
+                    );
+                    let delta = if swatch.rect.top() < swatch.interact_rect.top() {
                         30.0
                     } else {
                         -30.0
@@ -465,8 +471,8 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
                     settings_frame(&ctx, &mut app, size, scroll(delta));
                     settings_frame(&ctx, &mut app, size, vec![]);
                 }
-                let swatch = settings_theme(theme);
-                assert!(swatch.clip.contains_rect(swatch.rect));
+                let swatch = settings_theme(&ctx, theme);
+                assert!(fully_visible(&swatch));
                 assert!(swatch.rect.right() <= bounds.center().x);
                 settings_click(&ctx, &mut app, swatch.rect.center());
                 assert_eq!(app.preferences.theme, theme, "{scale} {count}");
@@ -489,11 +495,11 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
                     output = settings_frame(&ctx, &mut app, size, vec![]);
                 }
                 for theme in Theme::ALL {
-                    let swatch = settings_theme(theme);
+                    let swatch = settings_theme(&ctx, theme);
                     if ctx.memory(|memory| memory.focused()) == Some(swatch.id) {
                         let rect = swatch.rect;
                         let center = rect.center();
-                        assert!(swatch.clip.contains_rect(rect));
+                        assert!(fully_visible(&swatch));
                         assert!(
                             output.shapes.iter().any(|shape| matches!(
                                 &shape.shape, egui::Shape::Circle(circle)
@@ -542,9 +548,9 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             );
             assert_eq!(
                 ctx.memory(|memory| memory.focused()),
-                Some(settings_close().id)
+                Some(settings_close(&ctx).id)
             );
-            assert!(settings_close().clip.contains_rect(settings_close().rect));
+            assert!(fully_visible(&settings_close(&ctx)));
             settings_frame(&ctx, &mut app, size, key_press(egui::Key::Enter));
             assert!(!app.settings_open);
             assert!(app.pending_feed_refresh);
@@ -563,10 +569,10 @@ fn settings_close_is_plain_right_aligned_and_accessible_by_pointer_enter_and_spa
             let mut app = settings_app(&ctx, 2);
             let size = Vec2::new(760.0, 624.0);
             let idle = settings_frame(&ctx, &mut app, size, vec![]);
-            let close = settings_close();
+            let close = settings_close(&ctx);
             assert_eq!(close.rect.size(), Vec2::splat(32.0));
             assert_near(close.rect.right(), settings_content_rect(&ctx).right());
-            assert!(close.clip.contains_rect(close.rect));
+            assert!(fully_visible(&close));
             assert!(!idle.shapes.iter().any(|shape| matches!(
                 &shape.shape, egui::Shape::Rect(rect) if rect.rect == close.rect
             )));
@@ -699,7 +705,7 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
     app.close_settings(&ctx);
     settings_frame_at(&ctx, &mut app, size, 0.21, vec![]);
     assert_eq!(app.settings_visibility, 1.0);
-    let refresh = app.feed_owner.as_ref().unwrap().cancellation();
+    let refresh = app.feed_cancel.as_ref().unwrap().shared();
     let selection = app.selected_channels.clone();
     let theme = app.preferences.theme;
     let output = settings_frame_at(&ctx, &mut app, size, 0.26, vec![]);
@@ -724,16 +730,16 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
         "closing reversal must be continuous"
     );
     assert!(app.owns_feed(&refresh));
-    let close = settings_close();
-    let row = settings_channel("channel-1");
-    let swatch = settings_theme(Theme::LightTeal);
-    for record in [close, row, swatch] {
+    let close = settings_close(&ctx);
+    let row = settings_channel(&ctx, "channel-1");
+    let swatch = settings_theme(&ctx, Theme::LightTeal);
+    for control in [&close, &row, &swatch] {
         assert!(
-            !record.enabled,
-            "closing control remains enabled: {record:?}"
+            !control.enabled(),
+            "closing control remains enabled: {control:?}"
         );
     }
-    FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
+    let feed_before = feed_cards(&ctx, &app);
     let mut time = 0.28;
     for point in [
         close.rect.center(),
@@ -765,7 +771,7 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
             assert_eq!(app.selected_channels, selection);
             assert_eq!(app.preferences.theme, theme);
             assert!(!app.profile_open);
-            assert!(app.playing.is_none());
+            assert!(app.playing().is_none());
             assert!(app.owns_feed(&refresh));
         }
     }
@@ -782,8 +788,6 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
         assert_eq!(app.preferences.theme, theme);
         assert!(app.owns_feed(&refresh));
     }
-    let (scroll_id, offset, _, _) =
-        FEED_FRAME.with_borrow(|frame| frame.as_ref().unwrap().scroll.unwrap());
     for point in [
         row.rect.center(),
         swatch.rect.center(),
@@ -806,30 +810,21 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
         );
         time += 0.004;
         settings_frame_at(&ctx, &mut app, size, time, vec![]);
-        assert_eq!(settings_channel("channel-1").rect, row.rect);
-        assert_eq!(settings_theme(Theme::LightTeal).rect, swatch.rect);
-        assert_eq!(
-            egui::scroll_area::State::load(&ctx, scroll_id)
-                .unwrap()
-                .offset
-                .y,
-            offset
-        );
+        assert_eq!(settings_channel(&ctx, "channel-1").rect, row.rect);
+        assert_eq!(settings_theme(&ctx, Theme::LightTeal).rect, swatch.rect);
+        assert_eq!(feed_cards(&ctx, &app), feed_before);
     }
     time += 0.004;
     settings_frame_at(&ctx, &mut app, size, time, key_press(egui::Key::F5));
     assert!(app.owns_feed(&refresh));
-    let feed = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
-    assert!(!feed.cards.is_empty());
-    assert!(feed.cards.iter().all(|card| !card.clicked));
-    settings_frame_at(&ctx, &mut app, size, 0.6, vec![]);
+    assert!(!feed_cards(&ctx, &app).is_empty());
+    assert!(app.playing().is_none());
+    assert!(app.error.is_none());
+    let closed = settings_frame_at(&ctx, &mut app, size, 0.6, vec![]);
     assert_eq!(app.settings_visibility, 0.0);
     assert!(!app.settings_visible());
-    SETTINGS_FRAME.with_borrow(|frame| {
-        assert!(frame.close.is_none());
-        assert!(frame.channels.is_empty());
-        assert!(frame.themes.is_empty());
-    });
+    assert!(!has_text(&closed, "Settings"));
+    assert!(!has_text(&closed, "Selected channels · click to remove"));
     app.open_settings(&ctx);
     settings_frame_at(&ctx, &mut app, size, 0.6, vec![]);
     assert_eq!(
@@ -850,6 +845,13 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
         let ctx = egui::Context::default();
         apply_theme(&ctx);
         let mut app = settings_app(&ctx, count);
+        // the cookie combo's own id is egui's auto id; the trailing file input
+        // carries a literal one, so pin the popup's content fit through it.
+        #[cfg(not(windows))]
+        {
+            app.preferences.cookies =
+                crate::data::preferences::CookieSource::File(synthetic_path("cookies"));
+        }
         let frame = super::settings_window_frame(&ctx.style());
         assert_eq!(frame.inner_margin, ctx.style().spacing.window_margin * 3.0);
         let tall = Vec2::new(1100.0, 1000.0);
@@ -857,12 +859,12 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
         for mode in 0..3 {
             #[cfg(windows)]
             {
-                app.cookie_status = [
+                app.cookies.status = [
                     super::CookieStatus::Connected,
                     super::CookieStatus::NotConnected,
                     super::CookieStatus::Checking,
                 ][mode];
-                app.cookie_check_error = None;
+                app.cookies.check_error = None;
             }
             #[cfg(not(windows))]
             let _ = mode;
@@ -905,8 +907,8 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
                     }
                     #[cfg(not(windows))]
                     {
-                        let input = SETTINGS_FRAME.with_borrow(|frame| frame.final_input.unwrap());
-                        assert!(input.clip.contains_rect(input.rect));
+                        let input = control(&ctx, egui::Id::new("cookies_file"));
+                        assert!(fully_visible(&input));
                         assert_near(settings_content_rect(&ctx).bottom(), input.rect.bottom());
                     }
                     if let Some(height) = normal_height {
@@ -939,14 +941,17 @@ fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
     let mut app = FeedlessApp {
         screen: Screen::Feed,
         state_path: Some(state.clone()),
-        cookie_checker: Some(Arc::new(cookie_check_failed)),
+        services: Services {
+            cookie_checker: Some(Arc::new(cookie_check_failed)),
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(app.cookie_popup_open());
     let mut output = popup_frame(&ctx, &mut app, size, vec![]);
     settle(|| {
         output = popup_frame(&ctx, &mut app, size, vec![]);
-        app.cookie_status == super::CookieStatus::NotConnected
+        app.cookies.status == super::CookieStatus::NotConnected
     });
     assert!(has_text(&output, "Connect your browser"));
     assert!(output_contains(&output, "Load unpacked"));
@@ -957,13 +962,13 @@ fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
     let output = popup_click_label(&ctx, &mut app, size, &output, "Continue");
     assert!(!app.preferences.cookie_setup_completed);
     assert!(has_text(&output, "Connect your browser"));
-    app.cookie_checker = Some(Arc::new(cookie_check_ok));
+    app.services.cookie_checker = Some(Arc::new(cookie_check_ok));
     let _checked = popup_click_label(&ctx, &mut app, size, &output, "Check connection");
     settle(|| {
         let _ = popup_frame(&ctx, &mut app, size, vec![]);
-        app.cookie_status == super::CookieStatus::Connected
+        app.cookies.status == super::CookieStatus::Connected
     });
-    assert_eq!(app.cookie_status, super::CookieStatus::Connected);
+    assert_eq!(app.cookies.status, super::CookieStatus::Connected);
     let output = popup_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Connected"));
     let _ = popup_click_label(&ctx, &mut app, size, &output, "Continue");
@@ -988,8 +993,11 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     apply_theme(&ctx);
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        cookie_checker: Some(Arc::new(cookie_check_failed)),
-        cookie_refresher: Some(Arc::new(cookie_refresh_none)),
+        services: Services {
+            cookie_checker: Some(Arc::new(cookie_check_failed)),
+            cookie_refresher: Some(Arc::new(cookie_refresh_none)),
+            ..Default::default()
+        },
         ..Default::default()
     };
     app.preferences.cookie_setup_completed = true;
@@ -998,21 +1006,21 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     app.start_cookie_refresh(&ctx);
     settle(|| {
         app.poll_cookie_refresh();
-        app.cookie_refresh.is_none()
+        app.cookies.refresh.is_none()
     });
-    assert!(app.cookie_refresh.is_none());
-    assert_eq!(app.cookie_status, super::CookieStatus::Unknown);
-    assert!(crate::cookies::cache::load(&std::sync::atomic::AtomicBool::new(false)).is_none());
+    assert!(app.cookies.refresh.is_none());
+    assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
+    assert!(crate::cookies::cache::load(None).is_none());
     // browser running: snapshot replaces the cache, still silently.
-    app.cookie_refresher = Some(Arc::new(cookie_refresh_snapshot));
+    app.services.cookie_refresher = Some(Arc::new(cookie_refresh_snapshot));
     app.start_cookie_refresh(&ctx);
     settle(|| {
         app.poll_cookie_refresh();
-        app.cookie_refresh.is_none()
+        app.cookies.refresh.is_none()
     });
-    assert!(app.cookie_refresh.is_none());
-    assert_eq!(app.cookie_status, super::CookieStatus::Unknown);
-    let cached = crate::cookies::cache::load(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!(app.cookies.refresh.is_none());
+    assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
+    let cached = crate::cookies::cache::load(None).unwrap();
     assert!(String::from_utf8_lossy(&cached).contains("SAPISID"));
     // cleanup: leave no remembered session behind for other tests.
     assert!(crate::cookies::cache::forget().is_ok());
@@ -1025,18 +1033,12 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let _ = crate::cookies::cache::forget();
-    assert!(crate::cookies::cache::store(
-        SYNTHETIC_COOKIES,
-        &std::sync::atomic::AtomicBool::new(false)
-    )
-    .is_ok());
-    assert!(crate::cookies::cache::has_valid(
-        &std::sync::atomic::AtomicBool::new(false)
-    ));
+    assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
+    assert!(crate::cookies::cache::has_valid(None));
     let size = Vec2::new(1100.0, 1000.0);
     // Settings: indicator shows the saved session in green.
     let mut app = settings_app(&ctx, 2);
-    app.cookie_checker = Some(Arc::new(cookie_check_failed));
+    app.services.cookie_checker = Some(Arc::new(cookie_check_failed));
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Connection via saved session"));
     assert!(output.shapes.iter().any(|shape| matches!(
@@ -1045,43 +1047,40 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     )));
     assert!(!has_text(&output, "Not connected"));
     // Reload validates the cache and skips the live probe entirely.
-    app.cookie_status = super::CookieStatus::Unknown;
+    app.cookies.status = super::CookieStatus::Unknown;
     app.reload_cookie_status(&ctx);
-    assert_eq!(app.cookie_status, super::CookieStatus::SavedSession);
-    assert!(app.cookie_check.is_none());
-    assert!(app.cookie_check_error.is_none());
+    assert_eq!(app.cookies.status, super::CookieStatus::SavedSession);
+    assert!(app.cookies.check.is_none());
+    assert!(app.cookies.check_error.is_none());
     // Forgetting the cache makes the same Reload probe live (and fail).
     assert!(crate::cookies::cache::forget().is_ok());
-    assert!(!crate::cookies::cache::has_valid(
-        &std::sync::atomic::AtomicBool::new(false)
-    ));
-    app.cookie_status = super::CookieStatus::Unknown;
+    assert!(!crate::cookies::cache::has_valid(None));
+    app.cookies.status = super::CookieStatus::Unknown;
     app.reload_cookie_status(&ctx);
-    assert_eq!(app.cookie_status, super::CookieStatus::Checking);
+    assert_eq!(app.cookies.status, super::CookieStatus::Checking);
     settle(|| {
         app.poll_cookie_check();
-        app.cookie_check.is_none()
+        app.cookies.check.is_none()
     });
-    assert_eq!(app.cookie_status, super::CookieStatus::NotConnected);
+    assert_eq!(app.cookies.status, super::CookieStatus::NotConnected);
     // Popup: first-run live probe fails, but a saved session still
     // allows Continue there.
-    assert!(crate::cookies::cache::store(
-        SYNTHETIC_COOKIES,
-        &std::sync::atomic::AtomicBool::new(false)
-    )
-    .is_ok());
+    assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
     let popup_size = Vec2::new(760.0, 560.0);
     let mut popup_app = FeedlessApp {
         screen: Screen::Feed,
-        cookie_checker: Some(Arc::new(cookie_check_failed)),
+        services: Services {
+            cookie_checker: Some(Arc::new(cookie_check_failed)),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
     settle(|| {
         output = popup_frame(&ctx, &mut popup_app, popup_size, vec![]);
-        popup_app.cookie_status == super::CookieStatus::SavedSession
+        popup_app.cookies.status == super::CookieStatus::SavedSession
     });
-    assert_eq!(popup_app.cookie_status, super::CookieStatus::SavedSession);
+    assert_eq!(popup_app.cookies.status, super::CookieStatus::SavedSession);
     assert!(has_text(&output, "Connection via saved session"));
     let _ = popup_click_label(&ctx, &mut popup_app, popup_size, &output, "Continue");
     assert!(popup_app.preferences.cookie_setup_completed);
@@ -1097,7 +1096,7 @@ fn settings_cookies_show_only_status_and_reconnect() {
     apply_theme(&ctx);
     let _ = crate::cookies::cache::forget();
     let mut app = settings_app(&ctx, 2);
-    app.cookie_status = super::CookieStatus::Connected;
+    app.cookies.status = super::CookieStatus::Connected;
     let size = Vec2::new(1100.0, 1000.0);
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "YouTube cookies"));
@@ -1121,8 +1120,8 @@ fn settings_cookies_show_only_status_and_reconnect() {
             "unexpected cookie input {absent}"
         );
     }
-    app.cookie_status = super::CookieStatus::NotConnected;
-    app.cookie_check_error = Some("synthetic detail".into());
+    app.cookies.status = super::CookieStatus::NotConnected;
+    app.cookies.check_error = Some("synthetic detail".into());
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Not connected"));
     assert!(output.shapes.iter().any(|shape| matches!(
@@ -1131,18 +1130,18 @@ fn settings_cookies_show_only_status_and_reconnect() {
     )));
     assert!(output_contains(&output, "synthetic detail"));
     // the refresh icon beside the heading re-runs the probe.
-    let refresh = cookie_refresh_record();
+    let refresh = cookie_refresh(&ctx);
     assert_eq!(refresh.rect.size(), Vec2::splat(24.0));
-    assert!(refresh.clip.contains_rect(refresh.rect));
+    assert!(fully_visible(&refresh));
     settings_click(&ctx, &mut app, refresh.rect.center());
-    assert_eq!(app.cookie_status, super::CookieStatus::Checking);
+    assert_eq!(app.cookies.status, super::CookieStatus::Checking);
     let _ = settings_frame(&ctx, &mut app, size, vec![]);
     // Re-connect opens the connection popup instead of running setup directly.
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     let text = header_text(&output, "Re-connect browser");
     let point = text.pos + text.galley.rect.center().to_vec2();
     settings_click(&ctx, &mut app, point);
-    assert!(app.cookie_popup_forced);
+    assert!(app.cookies.popup_forced);
     assert!(app.cookie_popup_open());
 }
 
@@ -1155,24 +1154,27 @@ fn reconnect_popup_can_be_closed_after_setup_completed() {
     let size = Vec2::new(760.0, 560.0);
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        cookie_checker: Some(Arc::new(cookie_check_failed)),
+        services: Services {
+            cookie_checker: Some(Arc::new(cookie_check_failed)),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let _ = crate::cookies::cache::forget();
     app.preferences.cookie_setup_completed = true;
-    app.cookie_popup_forced = true;
+    app.cookies.popup_forced = true;
     assert!(app.cookie_popup_open());
     let mut output = popup_frame(&ctx, &mut app, size, vec![]);
     settle(|| {
         output = popup_frame(&ctx, &mut app, size, vec![]);
         matches!(
-            app.cookie_status,
+            app.cookies.status,
             super::CookieStatus::NotConnected | super::CookieStatus::SavedSession
         )
     });
     assert!(has_text(&output, "Connect your browser"));
     let _ = popup_click_label(&ctx, &mut app, size, &output, "Close");
-    assert!(!app.cookie_popup_forced);
+    assert!(!app.cookies.popup_forced);
     assert!(!app.cookie_popup_open());
     assert!(app.preferences.cookie_setup_completed);
     let output = popup_frame(&ctx, &mut app, size, vec![]);
@@ -1187,9 +1189,9 @@ fn cookie_popup_over_settings_dims_the_settings_window() {
     apply_theme(&ctx);
     let size = Vec2::new(1100.0, 760.0);
     let mut app = settings_app(&ctx, 2);
-    app.playing = Some(synthetic_video("playing"));
-    app.cookie_status = super::CookieStatus::NotConnected;
-    app.cookie_popup_forced = true;
+    app.playback = Some(playing_state(synthetic_video("playing")));
+    app.cookies.status = super::CookieStatus::NotConnected;
+    app.cookies.popup_forced = true;
     let mut output = None;
     for _ in 0..25 {
         output = Some(ctx.run(
@@ -1208,7 +1210,7 @@ fn cookie_popup_over_settings_dims_the_settings_window() {
     }
     let output = output.unwrap();
     assert!(app.settings_open && app.cookie_popup_open());
-    assert!(app.playing.is_some(), "popup must not close the player");
+    assert!(app.playing().is_some(), "popup must not close the player");
     assert!(app.modal_visible() && app.popup_visible());
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
     let backdrops: Vec<_> = output
@@ -1259,36 +1261,35 @@ fn settings_channel_gutters_are_solid_reserved_and_restore_style() {
         let solid = egui::style::ScrollStyle::solid();
         let mut app = settings_app(&ctx, count);
         let size = Vec2::new(1100.0, 1000.0);
-        settings_frame(&ctx, &mut app, size, vec![]);
+        let output = settings_frame(&ctx, &mut app, size, vec![]);
+        let bounds = settings_content_rect(&ctx);
         for selected in [true, false] {
-            let scroll = settings_scroll(selected);
-            assert_near(scroll.bar.rect.width(), solid.bar_width);
-            assert_near(
-                scroll.bar.rect.left() - scroll.inner.right(),
-                solid.bar_inner_margin,
-            );
-            assert_eq!(scroll.restored_scroll, original);
-            assert_eq!(scroll.bar.id, scroll.id.with(1));
-            assert_near(scroll.inner.height(), 240.0);
+            // each channel list reserves its own opaque solid gutter.
+            let bar = scroll_bar(&output, &ctx, |bar| {
+                (bar.center().x < bounds.center().x) == selected
+            });
+            assert_near(bar.width(), solid.bar_width);
+            assert_near(bar.height(), 240.0);
             for index in (usize::from(!selected)..count).step_by(2) {
-                let row = settings_channel(&format!("channel-{index}"));
-                assert_near(row.rect.left(), scroll.inner.left());
-                assert_near(row.rect.right(), scroll.inner.right());
+                // rows span the list without an inset on the bar side.
+                let row = settings_channel(&ctx, &format!("channel-{index}"));
+                assert_near(row.rect.right(), bar.left() - solid.bar_inner_margin);
             }
             if count == 100 {
-                assert!(scroll.content_size.y > scroll.inner.height());
+                // an overflowing list paints a handle shorter than its bar.
+                assert!(scroll_handle(&output, &ctx, bar).height() < bar.height());
             }
         }
         assert_eq!(ctx.style().spacing.scroll, original);
         if count == 100 {
-            let left = settings_scroll(true);
-            let right = settings_scroll(false);
+            let left = settings_channel(&ctx, "channel-0").rect;
+            let right = settings_channel(&ctx, "channel-1").rect;
             settings_frame(
                 &ctx,
                 &mut app,
                 size,
                 vec![
-                    egui::Event::PointerMoved(left.inner.center()),
+                    egui::Event::PointerMoved(left.center()),
                     egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: Vec2::new(0.0, -180.0),
@@ -1299,13 +1300,14 @@ fn settings_channel_gutters_are_solid_reserved_and_restore_style() {
             for _ in 0..20 {
                 settings_frame(&ctx, &mut app, size, vec![]);
             }
-            assert!(settings_scroll(true).offset.y > left.offset.y);
-            assert_eq!(settings_scroll(false).offset, right.offset);
-            let before = settings_scroll(false);
-            let point = before.bar.rect.center_bottom() - Vec2::new(0.0, 4.0);
+            assert!(settings_channel(&ctx, "channel-0").rect.top() < left.top());
+            assert_eq!(settings_channel(&ctx, "channel-1").rect, right);
+            let before = settings_channel(&ctx, "channel-1").rect;
+            let bar = scroll_bar(&output, &ctx, |bar| bar.center().x > bounds.center().x);
+            let point = bar.center_bottom() - Vec2::new(0.0, 4.0);
             settings_click(&ctx, &mut app, point);
             settings_frame(&ctx, &mut app, size, vec![]);
-            assert!(settings_scroll(false).offset.y > before.offset.y);
+            assert!(settings_channel(&ctx, "channel-1").rect.top() < before.top());
         }
     }
 }
@@ -1329,7 +1331,7 @@ fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
             let available = header_text(&output, "Available channels · click to add");
             assert!(selected.pos.x < size.x / 2.0 && available.pos.x > size.x / 2.0);
             assert_near(selected.pos.y, available.pos.y);
-            let close = settings_close();
+            let close = settings_close(&ctx);
             assert_eq!(close.rect.size(), Vec2::splat(32.0));
             assert_near(close.rect.right(), bounds.right());
             assert!(bounds.contains_rect(close.rect));
@@ -1355,7 +1357,7 @@ fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
                 continue;
             }
             for (index, label) in ["Channel 0", "Channel 1"].iter().enumerate() {
-                let row = settings_channel(&format!("channel-{index}")).rect;
+                let row = settings_channel(&ctx, &format!("channel-{index}")).rect;
                 assert_eq!(row.height(), 48.0);
                 assert!(output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Rect(paint) if paint.rect == row
@@ -1379,7 +1381,7 @@ fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
             }
             if count == 100 {
                 let right = header_text(&output, "Channel 1").pos;
-                let left = settings_channel("channel-0").rect.center();
+                let left = settings_channel(&ctx, "channel-0").rect.center();
                 let scrolled = settings_frame(
                     &ctx,
                     &mut app,
@@ -1396,7 +1398,7 @@ fn settings_layout_is_centered_bounded_and_scrolls_lists_independently() {
                 let settled = settings_frame(&ctx, &mut app, size, vec![]);
                 assert_eq!(header_text(&scrolled, "Channel 1").pos, right);
                 assert_eq!(header_text(&settled, "Channel 1").pos, right);
-                assert_eq!(settings_close().rect, close.rect);
+                assert_eq!(settings_close(&ctx).rect, close.rect);
                 assert_eq!(header_text(&settled, "Settings").pos, title.pos);
                 assert!(!has_text(&settled, "Channel 0"));
             }
@@ -1414,10 +1416,9 @@ fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
     app.preference_error = Some("modal preference error".into());
     app.notice = Some("modal notice".into());
     app.open_settings(&ctx);
-    FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
     let output = settings_frame(&ctx, &mut app, size, vec![]);
-    let feed = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
-    assert!(!feed.cards.is_empty());
+    let feed = feed_cards(&ctx, &app);
+    assert!(!feed.is_empty());
     let popup = egui::containers::AreaState::load(&ctx, egui::Id::new("settings_popup"))
         .unwrap()
         .rect();
@@ -1460,30 +1461,25 @@ fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
             texts[0].1.galley.size()
         )));
     }
+    let viewport = feed_layout(&ctx, &app).viewport();
     let background = feed
-        .cards
         .iter()
-        .map(|card| egui::pos2(card.rect.left() + 32.0, card.rect.center().y))
-        .find(|pos| feed.scroll.unwrap().3.contains(*pos) && !popup.contains(*pos))
+        .map(|(_, card)| egui::pos2(card.rect.left() + 32.0, card.rect.center().y))
+        .find(|pos| viewport.contains(*pos) && !popup.contains(*pos))
         .expect("visible feed card outside the popup");
     assert!(!popup.contains(background));
-    FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
     settings_click(&ctx, &mut app, background);
-    let clicked = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
-    assert!(clicked
-        .cards
-        .iter()
-        .any(|card| card.rect.contains(background)));
-    assert!(clicked.cards.iter().all(|card| !card.clicked));
+    // the page behind the modal keeps painting but receives no input.
+    assert!(feed.iter().any(|(_, card)| card.rect.contains(background)));
+    assert_eq!(feed_cards(&ctx, &app), feed);
     assert_eq!(app.error.as_deref(), Some("modal error"));
-    assert!(app.playing.is_none());
+    assert!(app.playing().is_none());
     settings_click(
         &ctx,
         &mut app,
         egui::pos2(size.x - 29.0, HEADER_HEIGHT / 2.0),
     );
     assert!(!app.profile_open);
-    let (scroll_id, offset, _, _) = feed.scroll.unwrap();
     settings_frame(
         &ctx,
         &mut app,
@@ -1498,20 +1494,14 @@ fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
         ],
     );
     settings_frame(&ctx, &mut app, size, vec![]);
-    assert_eq!(
-        egui::scroll_area::State::load(&ctx, scroll_id)
-            .unwrap()
-            .offset
-            .y,
-        offset
-    );
+    assert_eq!(feed_cards(&ctx, &app), feed);
     let mut reached = HashSet::new();
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
         if let Some(id) = ctx.memory(|memory| memory.focused()) {
-            assert!(!feed.cards.iter().any(|card| card.id == id));
+            assert!(!feed.iter().any(|(video_id, _)| id == card_id(video_id)));
             for theme in Theme::ALL {
-                if id == settings_theme(theme).id {
+                if id == settings_theme(&ctx, theme).id {
                     reached.insert(theme);
                 }
             }
@@ -1532,19 +1522,19 @@ fn settings_discord_toggle_in_right_column_flips_and_persists_preference() {
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Discord Rich Presence"));
     let available = header_text(&output, "Available channels · click to add");
-    let toggle = settings_discord_toggle();
+    let toggle = settings_discord_toggle(&ctx);
     assert!(toggle.rect.center().x > size.x / 2.0);
     assert!(toggle.rect.left() >= available.pos.x - 1.0);
     assert!(toggle.rect.top() > available.pos.y);
     assert!(!app.preferences.discord_presence);
-    settings_click(&ctx, &mut app, settings_discord_toggle().rect.center());
+    settings_click(&ctx, &mut app, settings_discord_toggle(&ctx).rect.center());
     assert!(app.preferences.discord_presence);
     assert!(
         load_preferences(&Some(path.clone()))
             .unwrap()
             .discord_presence
     );
-    settings_click(&ctx, &mut app, settings_discord_toggle().rect.center());
+    settings_click(&ctx, &mut app, settings_discord_toggle(&ctx).rect.center());
     assert!(!app.preferences.discord_presence);
     assert!(
         !load_preferences(&Some(path.clone()))
@@ -1568,15 +1558,15 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     let mut app = settings_app(&ctx, 2);
     let path = synthetic_path("settings-selection");
     app.state_path = Some(path.clone());
-    let owner = FeedOwnerHandle::new();
-    let cancelled = owner.cancellation();
-    app.feed_owner = Some(owner);
+    let owner = CancelToken::new();
+    let cancelled = owner.shared();
+    app.feed_cancel = Some(owner);
     app.active_job = Some(ActiveJob::Feed);
     app.videos.push(synthetic_video("old feed"));
     let original = app.selected_channels.clone();
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(!has_text(&output, "Apply selection"));
-    let row = settings_channel("channel-1").rect;
+    let row = settings_channel(&ctx, "channel-1").rect;
     let output = settings_click(
         &ctx,
         &mut app,
@@ -1598,7 +1588,7 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     app.open_settings(&ctx);
     settings_frame(&ctx, &mut app, size, vec![]);
     assert_eq!(app.selected_channels.len(), 2);
-    let row = settings_channel("channel-1").rect;
+    let row = settings_channel(&ctx, "channel-1").rect;
     assert!(row.center().x < size.x / 2.0);
     settings_click(
         &ctx,
@@ -1615,19 +1605,23 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
         original
     );
     settings_frame(&ctx, &mut app, size, vec![]);
-    settings_click(&ctx, &mut app, settings_close().rect.center());
+    settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
     assert_eq!(app.active_job, Some(ActiveJob::Feed));
-    let refresh = app.feed_owner.as_ref().unwrap().cancellation();
+    let refresh = app.feed_cancel.as_ref().unwrap().shared();
     // invalid synthetic channel IDs prevent real requests; do not poll the worker.
-    settings_click(&ctx, &mut app, settings_close().rect.center());
+    settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(app.owns_feed(&refresh));
     assert!(!refresh.load(Ordering::Relaxed));
     app.open_settings(&ctx);
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, size, vec![]);
     }
-    settings_click(&ctx, &mut app, settings_channel("channel-0").rect.center());
+    settings_click(
+        &ctx,
+        &mut app,
+        settings_channel(&ctx, "channel-0").rect.center(),
+    );
     assert!(refresh.load(Ordering::Relaxed));
     assert!(app.selected_channels.is_empty());
     assert!(!app.busy());
@@ -1635,7 +1629,7 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
         .unwrap()
         .selected_channels
         .is_empty());
-    settings_click(&ctx, &mut app, settings_close().rect.center());
+    settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
     assert!(!app.busy());
     assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
@@ -1644,7 +1638,7 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, size, vec![]);
     }
-    settings_click(&ctx, &mut app, settings_close().rect.center());
+    settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
     assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
     fs::remove_file(path).unwrap();
@@ -1671,17 +1665,17 @@ fn settings_rows_support_keyboard_focus_and_retain_all_channel_avatars() {
     app.retain_images();
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     for (index, texture_id) in ids.iter().enumerate() {
-        let row = settings_channel(&format!("channel-{index}")).rect;
+        let row = settings_channel(&ctx, &format!("channel-{index}")).rect;
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape, egui::Shape::Rect(rect) if rect.fill_texture_id == *texture_id && row.contains_rect(rect.rect) && rect.rounding == egui::Rounding::same(16.0)
         )));
     }
-    let id = settings_channel("channel-1").id;
+    let id = settings_channel(&ctx, "channel-1").id;
     ctx.memory_mut(|memory| memory.request_focus(id));
     let focused = settings_frame(&ctx, &mut app, size, vec![]);
-    let row = settings_channel("channel-1");
+    let row = settings_channel(&ctx, "channel-1");
     assert_eq!(row.id, id);
-    assert!(row.clip.contains_rect(row.rect));
+    assert!(fully_visible(&row));
     assert!(focused.shapes.iter().any(|shape| matches!(
         &shape.shape, egui::Shape::Rect(rect) if rect.rect == row.rect && rect.rect.height() == 48.0 && rect.stroke == Stroke::NONE
     )));
@@ -1729,13 +1723,13 @@ fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
     let size = Vec2::new(760.0, 624.0);
     let mut app = settings_app(&ctx, 100);
     settings_frame(&ctx, &mut app, size, vec![]);
-    let ids: HashMap<_, _> = SETTINGS_FRAME.with_borrow(|frame| {
-        frame
-            .channels
-            .iter()
-            .map(|(channel_id, record)| (record.id, channel_id.clone()))
-            .collect()
-    });
+    let channels = app.subscriptions.len();
+    let focused_channel = move |ctx: &egui::Context| -> Option<usize> {
+        let focused = ctx.memory(|memory| memory.focused())?;
+        (0..channels).find(|index| {
+            focused == egui::Id::new(("settings_channel", format!("channel-{index}")))
+        })
+    };
     let key = |key| {
         [true, false]
             .map(|pressed| egui::Event::Key {
@@ -1753,25 +1747,22 @@ fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
         settings_frame(&ctx, &mut app, size, key(egui::Key::Tab));
         settings_frame(&ctx, &mut app, size, vec![]);
         settings_frame(&ctx, &mut app, size, vec![]);
-        if let Some(channel_id) = ctx
-            .memory(|memory| memory.focused())
-            .and_then(|id| ids.get(&id))
-        {
-            reached.insert(channel_id.clone());
-            let response = settings_channel(channel_id);
+        if let Some(index) = focused_channel(&ctx) {
+            reached.insert(index);
+            let response = settings_channel(&ctx, &format!("channel-{index}"));
             let row = response.rect;
-            assert!(response.clip.contains_rect(row));
+            assert!(fully_visible(&response));
             assert!(row.top() >= HEADER_HEIGHT);
             assert!(row.bottom() <= size.y);
-            if reached.len() == ids.len() {
+            if reached.len() == channels {
                 break;
             }
         }
     }
-    assert_eq!(reached.len(), ids.len(), "reached={reached:?}");
+    assert_eq!(reached.len(), channels, "reached={reached:?}");
     assert_eq!(
         ctx.memory(|memory| memory.focused()),
-        Some(settings_channel("channel-99").id),
+        Some(settings_channel(&ctx, "channel-99").id),
     );
     settings_frame(&ctx, &mut app, size, key(egui::Key::Enter));
     assert!(app.selected_channels.contains("channel-99"));
@@ -1779,7 +1770,7 @@ fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
 }
 
 #[test]
-fn settings_recordings_distinguish_duplicate_titles_and_follow_channel_identity() {
+fn settings_channels_keep_identity_across_duplicate_titles_and_column_moves() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let size = Vec2::new(760.0, 624.0);
@@ -1789,7 +1780,7 @@ fn settings_recordings_distinguish_duplicate_titles_and_follow_channel_identity(
     }
     settings_frame(&ctx, &mut app, size, vec![]);
     let before: Vec<_> = (0..3)
-        .map(|index| settings_channel(&format!("channel-{index}")))
+        .map(|index| settings_channel(&ctx, &format!("channel-{index}")))
         .collect();
     assert_ne!(before[0].id, before[1].id);
     assert_ne!(before[0].id, before[2].id);
@@ -1801,14 +1792,14 @@ fn settings_recordings_distinguish_duplicate_titles_and_follow_channel_identity(
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     for (index, previous) in before.iter().enumerate() {
         assert_eq!(
-            settings_channel(&format!("channel-{index}")).id,
+            settings_channel(&ctx, &format!("channel-{index}")).id,
             previous.id
         );
     }
-    let moved = settings_channel("channel-2");
+    let moved = settings_channel(&ctx, "channel-2");
     assert!(before[2].rect.center().x < size.x / 2.0);
     assert!(moved.rect.center().x > size.x / 2.0);
-    assert!(moved.clip.contains_rect(moved.rect));
+    assert!(fully_visible(&moved));
     assert!(has_text(&output, "renamed channel"));
     settings_click(&ctx, &mut app, moved.rect.center());
     assert_eq!(
@@ -1818,32 +1809,45 @@ fn settings_recordings_distinguish_duplicate_titles_and_follow_channel_identity(
 }
 
 #[test]
-fn settings_recordings_reset_when_closed_and_between_discarded_passes() {
+fn settings_controls_disappear_with_the_closed_popup_and_follow_the_latest_pass() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let size = Vec2::new(760.0, 624.0);
     let mut app = settings_app(&ctx, 3);
     settings_frame(&ctx, &mut app, size, vec![]);
-    SETTINGS_FRAME.with_borrow(|frame| {
-        assert_eq!(frame.channels.len(), 3);
-        assert_eq!(frame.themes.len(), 10);
-    });
+    assert!(fully_visible(&settings_close(&ctx)));
+    for index in 0..3 {
+        assert_eq!(
+            settings_channel(&ctx, &format!("channel-{index}"))
+                .rect
+                .height(),
+            48.0
+        );
+    }
+    for theme in Theme::ALL {
+        assert_eq!(settings_theme(&ctx, theme).rect.size(), Vec2::splat(44.0));
+    }
+    // the closing frame still paints the fading popup, so its controls exist.
     app.settings_open = false;
     settings_frame(&ctx, &mut app, size, vec![]);
-    SETTINGS_FRAME.with_borrow(|frame| {
-        assert!(frame.close.is_some());
-        assert_eq!(frame.channels.len(), 3);
-        assert_eq!(frame.themes.len(), 10);
-    });
+    assert!(ctx.read_response(egui::Id::new("settings_close")).is_some());
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, size, vec![]);
     }
     assert!(!app.settings_visible());
-    SETTINGS_FRAME.with_borrow(|frame| {
-        assert!(frame.close.is_none());
-        assert!(frame.channels.is_empty());
-        assert!(frame.themes.is_empty());
-    });
+    assert!(ctx.read_response(egui::Id::new("settings_close")).is_none());
+    for index in 0..3 {
+        assert!(ctx
+            .read_response(egui::Id::new((
+                "settings_channel",
+                format!("channel-{index}")
+            )))
+            .is_none());
+    }
+    for theme in Theme::ALL {
+        assert!(ctx.read_response(egui::Id::new(("theme", theme))).is_none());
+    }
+    // a discarded pass must not leave the previous pass's rows behind.
     let mut passes = 0;
     let output = ctx.run(header_input(760.0, vec![]), |ctx| {
         passes += 1;
@@ -1853,30 +1857,28 @@ fn settings_recordings_reset_when_closed_and_between_discarded_passes() {
         app.central_panel(ctx);
         app.settings_popup(ctx);
         if passes == 1 {
-            SETTINGS_FRAME.with_borrow(|frame| assert_eq!(frame.channels.len(), 3));
+            assert!(ctx
+                .read_response(egui::Id::new(("settings_channel", "channel-1")))
+                .is_some());
             app.subscriptions.truncate(1);
-            ctx.request_discard("verify settings recordings use the latest pass");
+            ctx.request_discard("settings controls must come from the latest pass");
         }
     });
     assert_eq!(output.platform_output.num_completed_passes, 2);
-    SETTINGS_FRAME.with_borrow(|frame| {
-        assert_eq!(frame.channels.len(), 1);
-        assert!(frame.channels.contains_key("channel-0"));
-        assert_eq!(frame.themes.len(), 10);
-    });
+    assert!(has_text(&output, "Channel 0"));
+    assert!(!has_text(&output, "Channel 1"));
+    assert_eq!(settings_channel(&ctx, "channel-0").rect.height(), 48.0);
 }
 
 #[test]
-fn settings_recordings_capture_real_clips_for_offscreen_disabled_and_sizing_rows() {
+fn settings_controls_report_real_clips_for_offscreen_disabled_and_sizing_rows() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let mut app = settings_app(&ctx, 100);
     settings_frame(&ctx, &mut app, Vec2::new(760.0, 624.0), vec![]);
-    let offscreen = settings_channel("channel-98");
-    assert!(!offscreen.clip.intersects(offscreen.rect));
-    assert!(settings_channel("channel-0")
-        .clip
-        .contains_rect(settings_channel("channel-0").rect));
+    let offscreen = settings_channel(&ctx, "channel-98");
+    assert!(!offscreen.interact_rect.is_positive());
+    assert!(fully_visible(&settings_channel(&ctx, "channel-0")));
     app.settings_open = false;
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, Vec2::new(760.0, 624.0), vec![]);
@@ -1906,22 +1908,30 @@ fn settings_recordings_capture_real_clips_for_offscreen_disabled_and_sizing_rows
                     assert!(!row.enabled());
                     assert!(!swatch.enabled());
                     assert_eq!(ui.is_sizing_pass(), sizing);
-                    for (record, response) in [
-                        (settings_channel("channel-0"), row),
-                        (settings_theme(Theme::DarkViolet), swatch),
+                    for (id, response) in [
+                        (egui::Id::new(("settings_channel", "channel-0")), row),
+                        (egui::Id::new(("theme", Theme::DarkViolet)), swatch),
                     ] {
-                        assert_eq!(record.id, response.id);
-                        assert_eq!(record.rect, response.rect);
-                        assert_eq!(record.clip, ui.clip_rect());
-                        assert!(!record.clip.contains_rect(record.rect));
+                        let read = control(ctx, id);
+                        assert_eq!(read.id, response.id);
+                        assert_eq!(read.rect, response.rect);
+                        // the narrow clip clips interaction, not geometry.
+                        assert_eq!(read.interact_rect, ui.clip_rect().intersect(response.rect));
+                        assert!(!read.interact_rect.contains_rect(response.rect));
                     }
                 });
             });
         });
-        SETTINGS_FRAME.with_borrow(|frame| {
-            assert_eq!(frame.channels.len(), 1);
-            assert_eq!(frame.themes.len(), 1);
-        });
+        // the sizing pass registers the same identities as a rendered one.
+        assert!(ctx
+            .read_response(egui::Id::new(("settings_channel", "channel-0")))
+            .is_some());
+        assert!(ctx
+            .read_response(egui::Id::new(("theme", Theme::DarkViolet)))
+            .is_some());
+        assert!(ctx
+            .read_response(egui::Id::new(("settings_channel", "channel-1")))
+            .is_none());
     }
 }
 

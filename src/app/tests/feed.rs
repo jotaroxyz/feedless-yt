@@ -1,6 +1,6 @@
 use super::support::{synthetic_path, synthetic_video};
 use crate::app::feed::{run_metadata_operation, spawn_feed};
-use crate::app::{ActiveJob, Event, FeedOwnerHandle, FeedlessApp, LogoutOutcome, Screen};
+use crate::app::{ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Screen};
 use crate::data::model::{
     merge_video_metadata, same_selection, LocalState, Subscription, VideoMetadata,
 };
@@ -31,12 +31,12 @@ fn cancelling_feed_releases_only_a_feed_job() {
         for has_owner in [false, true] {
             let mut app = FeedlessApp {
                 active_job: job,
-                feed_owner: has_owner.then(FeedOwnerHandle::new),
+                feed_cancel: has_owner.then(CancelToken::new),
                 ..Default::default()
             };
-            let cancelled = app.feed_owner.as_ref().map(FeedOwnerHandle::cancellation);
+            let cancelled = app.feed_cancel.as_ref().map(CancelToken::shared);
             app.cancel_feed();
-            assert!(app.feed_owner.is_none());
+            assert!(app.feed_cancel.is_none());
             assert_eq!(app.active_job, job.filter(|job| *job != ActiveJob::Feed));
             if let Some(cancelled) = cancelled {
                 assert!(cancelled.load(Ordering::Relaxed));
@@ -60,7 +60,7 @@ fn failed_import_without_feed_demand_releases_job_and_keeps_cached_feed() {
     app.poll_events(&egui::Context::default());
     assert!(!app.busy());
     assert!(!app.pending_feed_refresh);
-    assert!(app.feed_owner.is_none());
+    assert!(app.feed_cancel.is_none());
     assert_eq!(app.videos[0].title, "cached");
     assert_eq!(app.error.as_deref(), Some("import failed"));
     assert!(app.event_rx.as_ref().unwrap().try_recv().is_err());
@@ -119,14 +119,14 @@ fn rss_refresh_preserves_cached_metadata_without_enrichment() {
     let published_at = refreshed.published_at;
     let mut new_video = synthetic_video("new upload");
     new_video.video_id = "Xyz_-012345".into();
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let (tx, rx) = mpsc::channel();
     let mut app = FeedlessApp {
         selected_channels: HashSet::from(["channel-a".into()]),
         videos: vec![cached],
         event_rx: Some(rx),
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         state_path: Some(path.clone()),
         active_job: Some(ActiveJob::Feed),
         ..Default::default()
@@ -163,14 +163,14 @@ fn rss_refresh_preserves_cached_metadata_without_enrichment() {
 fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
     let (tx, rx) = mpsc::channel();
     let video = synthetic_video("previous");
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let mut app = FeedlessApp {
         selected_channels: HashSet::from(["channel-a".into()]),
         videos: vec![video],
         event_rx: Some(rx),
         active_job: Some(ActiveJob::Feed),
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         ..Default::default()
     };
     tx.send(Event::Feed {
@@ -375,11 +375,11 @@ fn rss_worker_does_not_wait_for_its_metadata_gate() {
 #[test]
 fn dropping_app_cancels_metadata_and_disconnects_receiver() {
     let (tx, rx) = mpsc::channel();
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let app = FeedlessApp {
         event_rx: Some(rx),
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         ..Default::default()
     };
     assert!(!cancellation.load(Ordering::Relaxed));
@@ -390,16 +390,16 @@ fn dropping_app_cancels_metadata_and_disconnects_receiver() {
 
 #[test]
 fn empty_selection_cancels_metadata_and_clears_cached_feed() {
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let mut app = FeedlessApp {
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         videos: vec![synthetic_video("previous")],
         ..Default::default()
     };
     app.load_feed(&egui::Context::default());
     assert!(cancellation.load(Ordering::Relaxed));
-    assert!(app.feed_owner.is_none());
+    assert!(app.feed_cancel.is_none());
     assert!(app.videos.is_empty());
     assert!(!app.busy());
 }
@@ -407,22 +407,22 @@ fn empty_selection_cancels_metadata_and_clears_cached_feed() {
 #[test]
 fn stale_same_selection_feed_and_enrichment_events_are_ignored_after_a_to_b_to_a() {
     let (tx, rx) = mpsc::channel();
-    let old_owner = FeedOwnerHandle::new();
-    let old_cancellation = old_owner.cancellation();
+    let old_owner = CancelToken::new();
+    let old_cancellation = old_owner.shared();
     let mut app = FeedlessApp {
         selected_channels: HashSet::from(["channel-a".into()]),
         videos: vec![synthetic_video("preserved")],
         event_rx: Some(rx),
-        feed_owner: Some(old_owner),
+        feed_cancel: Some(old_owner),
         active_job: Some(ActiveJob::Feed),
         ..Default::default()
     };
     app.selected_channels = HashSet::from(["channel-b".into()]);
     app.cancel_feed();
     app.selected_channels = HashSet::from(["channel-a".into()]);
-    let current_owner = FeedOwnerHandle::new();
-    let current_cancellation = current_owner.cancellation();
-    app.feed_owner = Some(current_owner);
+    let current_owner = CancelToken::new();
+    let current_cancellation = current_owner.shared();
+    app.feed_cancel = Some(current_owner);
     app.active_job = Some(ActiveJob::Feed);
 
     tx.send(Event::Feed {
@@ -474,8 +474,8 @@ fn stale_same_selection_feed_and_enrichment_events_are_ignored_after_a_to_b_to_a
 #[test]
 fn subscription_pruning_cancels_feed_and_clears_removed_channel_videos() {
     let (tx, rx) = mpsc::channel();
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let mut app = FeedlessApp {
         subscriptions: vec![Subscription {
             channel_id: "channel-a".into(),
@@ -486,7 +486,7 @@ fn subscription_pruning_cancels_feed_and_clears_removed_channel_videos() {
         selected_channels: HashSet::from(["channel-a".into()]),
         videos: vec![synthetic_video("removed")],
         event_rx: Some(rx),
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         ..Default::default()
     };
     tx.send(Event::Subscriptions(Ok(vec![Subscription {
@@ -500,26 +500,26 @@ fn subscription_pruning_cancels_feed_and_clears_removed_channel_videos() {
     assert!(cancellation.load(Ordering::Relaxed));
     assert!(app.selected_channels.is_empty());
     assert!(app.videos.is_empty());
-    assert!(app.feed_owner.is_none());
+    assert!(app.feed_cancel.is_none());
 }
 
 #[test]
 fn replacing_feed_receiver_discards_late_results_after_logout_or_refresh() {
     let (late_tx, late_rx) = mpsc::channel();
     let (current_tx, current_rx) = mpsc::channel();
-    let old_owner = FeedOwnerHandle::new();
-    let old_cancellation = old_owner.cancellation();
-    let current_owner = FeedOwnerHandle::new();
-    let current_cancellation = current_owner.cancellation();
+    let old_owner = CancelToken::new();
+    let old_cancellation = old_owner.shared();
+    let current_owner = CancelToken::new();
+    let current_cancellation = current_owner.shared();
     let mut app = FeedlessApp {
         videos: vec![synthetic_video("current")],
         event_rx: Some(late_rx),
-        feed_owner: Some(old_owner),
+        feed_cancel: Some(old_owner),
         ..Default::default()
     };
     app.cancel_feed();
     app.event_rx = Some(current_rx);
-    app.feed_owner = Some(current_owner);
+    app.feed_cancel = Some(current_owner);
     assert!(late_tx
         .send(Event::Enriched {
             owner: old_cancellation,
@@ -535,10 +535,10 @@ fn replacing_feed_receiver_discards_late_results_after_logout_or_refresh() {
 
 #[test]
 fn load_feed_busy_guard_preserves_existing_work() {
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
     let mut app = FeedlessApp {
-        feed_owner: Some(owner),
+        feed_cancel: Some(owner),
         session: Some(Session::new(String::new())),
         selected_channels: HashSet::from(["example-channel".into()]),
         active_job: Some(ActiveJob::Feed),

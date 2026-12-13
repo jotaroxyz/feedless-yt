@@ -185,7 +185,7 @@ fn header_brand_returns_to_feed_while_playing() {
     configure_ui(&ctx);
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        playing: Some(synthetic_video("playing")),
+        playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
     completed_setup(&mut app);
@@ -215,7 +215,7 @@ fn header_brand_returns_to_feed_while_playing() {
     ] {
         let _ = ctx.run(header_input(760.0, events), |ctx| app.header(ctx));
     }
-    assert!(app.playing.is_none());
+    assert!(app.playing().is_none());
     assert!(app.playback.is_none());
 }
 
@@ -362,7 +362,7 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
             ctx.style_mut(|style| style.animation_time = 0.0);
             let mut app = FeedlessApp {
                 screen: Screen::Feed,
-                playing: Some(synthetic_video("example")),
+                playback: Some(playing_state(synthetic_video("example"))),
                 ..Default::default()
             };
             completed_setup(&mut app);
@@ -460,7 +460,7 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
             );
             assert!(popup.top() >= avatar.bottom());
             assert_near(popup.width(), 200.0_f32.min(width - 8.0));
-            assert!(app.playing.is_some());
+            assert!(app.playing().is_some());
             let settings = header_text(&output, "Settings");
             let settings_center = settings.pos + settings.galley.size() / 2.0;
             let item_rect = |output: &egui::FullOutput, point| {
@@ -653,7 +653,7 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
                 )));
             }
             assert!(app.profile_open);
-            assert!(app.playing.is_some());
+            assert!(app.playing().is_some());
             assert!(app.event_rx.is_none());
         }
     }
@@ -666,7 +666,7 @@ fn profile_menu_supports_keyboard_focus_and_settings_activation() {
     ctx.style_mut(|style| style.animation_time = 0.0);
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        playing: Some(synthetic_video("example")),
+        playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
     completed_setup(&mut app);
@@ -733,7 +733,7 @@ fn profile_menu_supports_keyboard_focus_and_settings_activation() {
     });
     assert!(app.settings_open);
     assert!(!app.profile_open);
-    assert!(app.playing.is_some(), "settings overlays the player");
+    assert!(app.playing().is_some(), "settings overlays the player");
 }
 
 #[test]

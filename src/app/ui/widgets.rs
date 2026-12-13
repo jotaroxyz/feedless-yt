@@ -241,8 +241,10 @@ pub(in crate::app::ui) fn show_all_history_button(
     height: f32,
     remaining: usize,
 ) -> bool {
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, height),
+    let (_, rect) = ui.allocate_space(Vec2::new(width, height));
+    let response = ui.interact(
+        rect,
+        egui::Id::new("show_all_history"),
         if ui.is_enabled() {
             egui::Sense::click()
         } else {
@@ -256,8 +258,6 @@ pub(in crate::app::ui) fn show_all_history_button(
             "Show all watch history",
         )
     });
-    #[cfg(test)]
-    super::tests::record_show_all_button(rect);
     if response.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

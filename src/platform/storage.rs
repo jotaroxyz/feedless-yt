@@ -3,7 +3,6 @@ use crate::{
     data::{model::LocalState, preferences::Preferences},
     feed::auth::{Credentials, OAuthClient},
 };
-use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -14,6 +13,78 @@ const APP_DATA_VENDOR: &str = "jotaroxyz";
 const APP_DATA_DIR_NAME: &str = "feedless-yt";
 const CREDENTIAL_SERVICE: &str = "feedless-yt";
 const CREDENTIAL_USER: &str = "google-session";
+
+/// which configuration file an error concerns; the app names it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConfigKind {
+    OAuthClient,
+    DiscordAppId,
+}
+
+/// Why a storage operation failed. Identity and structured detail only:
+/// the app decides what the user reads.
+#[derive(Debug)]
+pub(crate) enum StorageError {
+    /// the OAuth client file is not JSON
+    ClientJson,
+    /// the file has neither an `installed` nor a `web` block
+    ClientMissingBlock,
+    /// the file still carries the template placeholders
+    ClientPlaceholder,
+    /// an empty client id or secret
+    ClientEmpty,
+    /// the executable path could not be resolved
+    ExecutablePath {
+        kind: ConfigKind,
+        source: std::io::Error,
+    },
+    /// the executable has no parent directory
+    ExecutableDirectory { kind: ConfigKind },
+    /// the runtime client file could not be read
+    ClientRead {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// the runtime client file could not be parsed
+    ClientParse {
+        path: PathBuf,
+        cause: Box<StorageError>,
+    },
+    /// the Discord app id file could not be read
+    DiscordAppIdRead,
+    /// the app id is not 17 to 20 digits
+    DiscordAppIdInvalid,
+    /// the Discord app id file is not JSON
+    DiscordAppIdJson,
+    /// the Discord app id file has no client_id/app_id
+    DiscordAppIdMissing,
+    /// there is no app data directory
+    AppDataMissing,
+    /// the credential store failed
+    Keyring(keyring::Error),
+    /// an underlying io/serde failure
+    Technical(anyhow::Error),
+}
+
+impl From<std::io::Error> for StorageError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Technical(error.into())
+    }
+}
+
+impl From<serde_json::Error> for StorageError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Technical(error.into())
+    }
+}
+
+impl From<keyring::Error> for StorageError {
+    fn from(error: keyring::Error) -> Self {
+        Self::Keyring(error)
+    }
+}
+
+type Result<T> = std::result::Result<T, StorageError>;
 
 fn parse_client(input: &str) -> Result<OAuthClient> {
     #[derive(Deserialize)]
@@ -26,19 +97,16 @@ fn parse_client(input: &str) -> Result<OAuthClient> {
         client_id: String,
         client_secret: String,
     }
-    let file: File =
-        serde_json::from_str(input).map_err(|_| anyhow!("OAuth client JSON is not valid JSON"))?;
+    let file: File = serde_json::from_str(input).map_err(|_| StorageError::ClientJson)?;
     let value = file
         .installed
         .or(file.web)
-        .ok_or_else(|| anyhow!("JSON must contain an installed or web client"))?;
+        .ok_or(StorageError::ClientMissingBlock)?;
     if value.client_id.contains("YOUR_CLIENT") || value.client_secret.contains("YOUR_CLIENT") {
-        return Err(anyhow!(
-            "Replace the placeholder client id and secret in the OAuth client JSON"
-        ));
+        return Err(StorageError::ClientPlaceholder);
     }
     if value.client_id.trim().is_empty() || value.client_secret.trim().is_empty() {
-        return Err(anyhow!("OAuth client id and secret are required"));
+        return Err(StorageError::ClientEmpty);
     }
     Ok(OAuthClient {
         client_id: value.client_id,
@@ -58,20 +126,20 @@ fn embedded_client() -> Option<OAuthClient> {
     })
 }
 
-/// one configuration file beside the executable and the wording used in its errors.
+/// one configuration file beside the executable and the identity used in its errors.
 struct ConfigFile {
     name: &'static str,
-    subject: &'static str,
+    kind: ConfigKind,
 }
 
 const CLIENT_CONFIG: ConfigFile = ConfigFile {
     name: "google_secret.json",
-    subject: "OAuth client",
+    kind: ConfigKind::OAuthClient,
 };
 
 const DISCORD_CONFIG: ConfigFile = ConfigFile {
     name: "discord_app_id.json",
-    subject: "Discord app id",
+    kind: ConfigKind::DiscordAppId,
 };
 
 #[cfg(debug_assertions)]
@@ -94,20 +162,13 @@ fn discover_beside_executable<T>(
     embedded: Option<Result<T>>,
     load: impl Fn(&Path) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
-    let executable = executable().map_err(|error| {
-        anyhow!(
-            "Could not resolve executable path for {} configuration: {error}",
-            file.subject
-        )
+    let executable = executable().map_err(|source| StorageError::ExecutablePath {
+        kind: file.kind,
+        source,
     })?;
     let runtime = executable
         .parent()
-        .ok_or_else(|| {
-            anyhow!(
-                "Could not find executable directory for {} configuration",
-                file.subject
-            )
-        })?
+        .ok_or(StorageError::ExecutableDirectory { kind: file.kind })?
         .join(file.name);
     match load(&runtime)? {
         Some(value) => Ok(Some(value)),
@@ -144,19 +205,19 @@ pub(crate) fn load_client(path: &Path) -> Result<Option<OAuthClient>> {
     let input = match fs::read_to_string(path) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(anyhow!(
-                "Could not read OAuth client at {}: {error}",
-                path.display()
-            ))
+        Err(source) => {
+            return Err(StorageError::ClientRead {
+                path: path.to_path_buf(),
+                source,
+            })
         }
     };
-    parse_client(&input).map(Some).map_err(|error| {
-        anyhow!(
-            "Could not parse OAuth client at {}: {error}",
-            path.display()
-        )
-    })
+    parse_client(&input)
+        .map(Some)
+        .map_err(|cause| StorageError::ClientParse {
+            path: path.to_path_buf(),
+            cause: Box::new(cause),
+        })
 }
 
 pub(crate) fn discover_discord_app_id() -> Result<Option<String>> {
@@ -185,18 +246,18 @@ pub(crate) fn load_discord_app_id(path: &Path) -> Result<Option<String>> {
     let input = match fs::read_to_string(path) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(anyhow!("Could not read Discord app id configuration")),
+        Err(_) => return Err(StorageError::DiscordAppIdRead),
     };
     parse_discord_app_id(&input).map(Some)
 }
 
 fn validate_discord_app_id(raw: &str) -> Result<String> {
-    app_id::validate(raw).ok_or_else(|| anyhow!("Discord app id must be 17 to 20 digits"))
+    app_id::validate(raw).ok_or(StorageError::DiscordAppIdInvalid)
 }
 
 fn parse_discord_app_id(input: &str) -> Result<String> {
-    let value: serde_json::Value = serde_json::from_str(input)
-        .map_err(|_| anyhow!("Discord app id JSON is not valid JSON"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(input).map_err(|_| StorageError::DiscordAppIdJson)?;
     let candidate = match &value {
         serde_json::Value::String(text) => Some(text.as_str()),
         serde_json::Value::Object(map) => map
@@ -205,7 +266,7 @@ fn parse_discord_app_id(input: &str) -> Result<String> {
             .and_then(|value| value.as_str()),
         _ => None,
     }
-    .ok_or_else(|| anyhow!("Discord app id JSON must contain a client_id or app_id"))?;
+    .ok_or(StorageError::DiscordAppIdMissing)?;
     validate_discord_app_id(candidate)
 }
 
@@ -259,7 +320,7 @@ pub(crate) fn load_preferences(state_path: &Option<PathBuf>) -> Result<Preferenc
 
 pub(crate) fn save_json(path: &Path, state: &impl Serialize) -> Result<()> {
     if path.as_os_str().is_empty() {
-        return Err(anyhow!("app data directory is unavailable"));
+        return Err(StorageError::AppDataMissing);
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -278,7 +339,7 @@ pub(crate) fn load_credentials() -> Result<Option<Credentials>> {
     match credential_entry()?.get_password() {
         Ok(value) => Ok(Some(serde_json::from_str(&value)?)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(anyhow!(error.to_string())),
+        Err(error) => Err(StorageError::Keyring(error)),
     }
 }
 
@@ -290,7 +351,7 @@ pub(crate) fn save_credentials(credentials: &Credentials) -> Result<()> {
 pub(crate) fn delete_credentials() -> Result<()> {
     match credential_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(anyhow!(error.to_string())),
+        Err(error) => Err(StorageError::Keyring(error)),
     }
 }
 
@@ -317,6 +378,7 @@ mod tests {
         load_discord_app_id_from, load_state, parse_client, parse_discord_app_id, save_json,
         state_path, APP_DATA_DIR_NAME, APP_DATA_VENDOR,
     };
+    use crate::app::text;
     use crate::data::model::{LocalState, Profile, Subscription, Video};
     use crate::feed::auth::OAuthClient;
     use chrono::{DateTime, Utc};
@@ -324,6 +386,11 @@ mod tests {
         fs, io,
         path::{Path, PathBuf},
     };
+
+    /// the user-visible text of a failure: the app owns it.
+    fn text_of(error: &super::StorageError) -> String {
+        text::storage(error)
+    }
 
     fn synthetic_path(name: &str) -> PathBuf {
         let timestamp = std::time::SystemTime::now()
@@ -423,7 +490,7 @@ mod tests {
             fs::write(&runtime, input).unwrap();
             let error =
                 load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
-            let message = format!("{error:#}");
+            let message = text_of(&error);
             assert!(message.contains(runtime.to_string_lossy().as_ref()));
             assert!(message.contains("Could not parse OAuth client"));
             assert!(!message.contains(secret));
@@ -444,14 +511,14 @@ mod tests {
             }
             let error =
                 load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
-            let message = error.to_string();
+            let message = text_of(&error);
             assert!(message.contains("Could not read OAuth client"));
             assert!(message.contains(runtime.to_string_lossy().as_ref()));
         }
         fs::remove_dir_all(directory).unwrap();
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     #[test]
     fn locked_runtime_client_does_not_use_development_config() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -465,10 +532,8 @@ mod tests {
             .open(&runtime)
             .unwrap();
         let error = load_client_from(|| Ok(executable), Some(&development), None).unwrap_err();
-        assert!(error.to_string().contains("Could not read OAuth client"));
-        assert!(error
-            .to_string()
-            .contains(runtime.to_string_lossy().as_ref()));
+        assert!(text_of(&error).contains("Could not read OAuth client"));
+        assert!(text_of(&error).contains(runtime.to_string_lossy().as_ref()));
         drop(locked);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -480,17 +545,13 @@ mod tests {
             fs::write(&development, contents).unwrap();
             let error =
                 load_client_from(|| Ok(executable.clone()), Some(&development), None).unwrap_err();
-            assert!(error
-                .to_string()
-                .contains(development.to_string_lossy().as_ref()));
+            assert!(text_of(&error).contains(development.to_string_lossy().as_ref()));
         }
         fs::remove_file(&development).unwrap();
         fs::create_dir(&development).unwrap();
         let error = load_client_from(|| Ok(executable), Some(&development), None).unwrap_err();
-        assert!(error.to_string().contains("Could not read OAuth client"));
-        assert!(error
-            .to_string()
-            .contains(development.to_string_lossy().as_ref()));
+        assert!(text_of(&error).contains("Could not read OAuth client"));
+        assert!(text_of(&error).contains(development.to_string_lossy().as_ref()));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -520,13 +581,11 @@ mod tests {
             None,
         )
         .unwrap_err();
-        let message = error.to_string();
+        let message = text_of(&error);
         assert!(message.contains("Could not resolve executable path"));
         assert!(message.contains("synthetic executable failure"));
         let error = load_client_from(|| Ok(PathBuf::new()), Some(&development), None).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Could not find executable directory"));
+        assert!(text_of(&error).contains("Could not find executable directory"));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -570,7 +629,7 @@ mod tests {
         fs::write(executable.with_file_name("google_secret.json"), "{").unwrap();
         let error =
             load_client_from(|| Ok(executable.clone()), None, embedded_google()).unwrap_err();
-        assert!(error.to_string().contains("Could not parse OAuth client"));
+        assert!(text_of(&error).contains("Could not parse OAuth client"));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -606,8 +665,8 @@ mod tests {
             Some("invalid-value".into()),
         )
         .unwrap_err();
-        assert_eq!(error.to_string(), "Discord app id must be 17 to 20 digits");
-        assert!(!error.to_string().contains("invalid-value"));
+        assert_eq!(text_of(&error), "Discord app id must be 17 to 20 digits");
+        assert!(!text_of(&error).contains("invalid-value"));
         // runtime wins over embedded.
         fs::write(
             executable.with_file_name("discord_app_id.json"),
@@ -731,7 +790,7 @@ mod tests {
             let error =
                 load_discord_app_id_from(|| Ok(executable.clone()), Some(&development), None)
                     .unwrap_err();
-            assert!(!error.to_string().contains(secret), "{error}");
+            assert!(!text_of(&error).contains(secret), "{}", text_of(&error));
         }
         assert!(parse_discord_app_id(r#"{"app_id":"1234567890123456"}"#).is_err());
         assert!(parse_discord_app_id(r#"{"app_id":"123456789012345678901"}"#).is_err());
@@ -747,7 +806,7 @@ mod tests {
           }
         }"#;
         let error = parse_client(placeholder).expect_err("placeholder must not be accepted");
-        assert!(error.to_string().contains("Replace the placeholder"));
+        assert!(text_of(&error).contains("Replace the placeholder"));
     }
 
     #[test]
@@ -791,7 +850,7 @@ mod tests {
         .expect("write synthetic client");
 
         let error = load_client(&path).expect_err("invalid client must fail");
-        let message = error.to_string();
+        let message = text_of(&error);
         assert!(message.contains(path.to_string_lossy().as_ref()));
         assert!(!message.contains(secret));
         fs::remove_file(path).expect("remove synthetic client");

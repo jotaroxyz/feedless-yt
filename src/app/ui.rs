@@ -17,7 +17,9 @@ use eframe::egui;
 #[cfg(all(test, windows))]
 pub(in crate::app::ui) use super::CookieStatus;
 #[cfg(test)]
-pub(in crate::app::ui) use card::{video_card, VideoCardMetrics, CARD_GAP, VIDEO_CARD_METRICS};
+pub(in crate::app::ui) use card::{
+    video_card, watched_bar, VideoCardMetrics, CARD_GAP, VIDEO_CARD_METRICS,
+};
 #[cfg(test)]
 pub(in crate::app::ui) use feed::{grid_layout, FEED_HEADING_GAP, FEED_PADDING};
 #[cfg(test)]
@@ -36,7 +38,7 @@ pub(in crate::app::ui) use widgets::{
 
 impl FeedlessApp {
     pub(crate) fn central_panel(&mut self, ctx: &egui::Context) {
-        let feed = self.screen == Screen::Feed && self.playing.is_none();
+        let feed = self.screen == Screen::Feed && self.playing().is_none();
         let mut frame = egui::Frame::central_panel(&ctx.style());
         if feed {
             frame.inner_margin = egui::Margin::ZERO;

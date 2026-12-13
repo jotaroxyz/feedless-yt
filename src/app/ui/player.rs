@@ -69,7 +69,7 @@ impl FeedlessApp {
                 .max_rect(available),
             |ui| {
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                let scroll = egui::ScrollArea::vertical()
+                egui::ScrollArea::vertical()
                     .id_salt(("player_page", &video.video_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
@@ -116,7 +116,9 @@ impl FeedlessApp {
                                             slot.center(),
                                             Vec2::new(height * 16.0 / 9.0, height),
                                         );
-                                        self.player_bounds = Some(bounds);
+                                        if let Some(state) = &mut self.playback {
+                                            state.bounds = Some(bounds);
+                                        }
                                         // matches the 8 pt thumbnail radius; the player
                                         // page clips its stage to the same radius
                                         // (square again in fullscreen).
@@ -125,11 +127,12 @@ impl FeedlessApp {
                                             RADIUS_MD,
                                             ui.visuals().panel_fill,
                                         );
-                                        if self
-                                            .playback
-                                            .as_ref()
-                                            .is_some_and(|state| state.result.is_some())
-                                        {
+                                        if self.playback.as_ref().is_some_and(|state| {
+                                            state
+                                                .job
+                                                .as_ref()
+                                                .is_some_and(|job| job.result.is_some())
+                                        }) {
                                             ui.scope_builder(
                                                 egui::UiBuilder::new().max_rect(bounds),
                                                 |ui| {
@@ -225,10 +228,6 @@ impl FeedlessApp {
                         );
                         ui.expand_to_include_rect(body.response.rect);
                     });
-                #[cfg(test)]
-                super::tests::record_scroll(ctx, &scroll);
-                #[cfg(not(test))]
-                let _ = &scroll;
             },
         );
         if retry {

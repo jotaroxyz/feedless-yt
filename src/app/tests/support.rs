@@ -1,9 +1,12 @@
-use crate::app::{Event, FeedlessApp, Screen};
+use crate::app::{Event, FeedlessApp, PlaybackState, Screen, Services};
 use crate::data::model::{Subscription, Video};
 use crate::feed::auth::{OAuthClient, Session};
 use chrono::{DateTime, Utc};
 use eframe::egui;
-use std::{path::PathBuf, sync::mpsc};
+use std::{
+    path::PathBuf,
+    sync::{mpsc, Arc},
+};
 
 pub(super) fn synthetic_path(name: &str) -> PathBuf {
     let timestamp = std::time::SystemTime::now()
@@ -14,6 +17,13 @@ pub(super) fn synthetic_path(name: &str) -> PathBuf {
         "feedless-yt-{name}-{}-{timestamp}.json",
         std::process::id()
     ))
+}
+
+/// native playback state showing `video`, with no resolved media yet.
+pub(super) fn playing_state(video: Video) -> PlaybackState {
+    let mut state = PlaybackState::default();
+    state.video = Some(video);
+    state
 }
 
 pub(super) fn synthetic_video(title: &str) -> Video {
@@ -65,4 +75,16 @@ pub(super) fn synthetic_subscription_failure(
 pub(super) fn synthetic_login_failure(_: OAuthClient, tx: mpsc::Sender<Event>) {
     tx.send(Event::LoggedIn(Err("synthetic login failure".into())))
         .unwrap();
+}
+
+/// account workers faked to fail; every other service stays real.
+pub(super) fn synthetic_services() -> Services {
+    Services {
+        subscription_worker: Some(Arc::new(synthetic_subscription_failure)),
+        login_worker: Some(Arc::new(synthetic_login_failure)),
+        #[cfg(windows)]
+        cookie_checker: None,
+        #[cfg(windows)]
+        cookie_refresher: None,
+    }
 }

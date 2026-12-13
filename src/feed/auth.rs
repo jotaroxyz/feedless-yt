@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use super::FeedError;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rand::{distributions::Alphanumeric, Rng};
 use reqwest::blocking::Client;
@@ -43,9 +43,13 @@ impl Session {
     }
 }
 
-pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String)> {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").context("could not open a local OAuth callback")?;
+/// a callback request that is not the expected redirect; it is ignored and
+/// awaited again, so it never becomes user text.
+#[derive(Debug)]
+struct CallbackRejected;
+
+pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String), FeedError> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| FeedError::OAuthListener)?;
     let port = listener.local_addr()?.port();
     let state: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -70,12 +74,12 @@ pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    webbrowser::open(auth.as_str()).context("could not open the system browser")?;
+    webbrowser::open(auth.as_str()).map_err(|_| FeedError::BrowserOpen)?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(180);
     let callback = loop {
         if Instant::now() >= deadline {
-            return Err(anyhow!("Google sign-in timed out"));
+            return Err(FeedError::SignInTimeout);
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -104,12 +108,10 @@ pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String
         }
     };
     if callback.state.as_deref() != Some(state.as_str()) {
-        return Err(anyhow!("Google sign-in state did not match"));
+        return Err(FeedError::SignInStateMismatch);
     }
-    let code = callback.code.ok_or_else(|| {
-        anyhow!(callback
-            .error
-            .unwrap_or_else(|| "Google sign-in was cancelled".into()))
+    let code = callback.code.ok_or(FeedError::SignInRejected {
+        message: callback.error,
     })?;
     let token = crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthToken)?
         .post("https://oauth2.googleapis.com/token")
@@ -129,18 +131,18 @@ pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String
     *session
         .access_token
         .lock()
-        .map_err(|_| anyhow!("OAuth token cache is unavailable"))? = Some((
+        .map_err(|_| FeedError::TokenCache)? = Some((
         access_token.clone(),
         Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
     ));
     Ok((session, access_token))
 }
 
-fn read_callback(stream: &mut TcpStream) -> Result<String> {
+fn read_callback(stream: &mut TcpStream) -> Result<String, CallbackRejected> {
     let mut bytes = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     while bytes.len() < 8192 {
-        let read = stream.read(&mut chunk)?;
+        let read = stream.read(&mut chunk).map_err(|_| CallbackRejected)?;
         if read == 0 {
             break;
         }
@@ -152,13 +154,13 @@ fn read_callback(stream: &mut TcpStream) -> Result<String> {
         }
     }
     if bytes.len() >= 8192 {
-        return Err(anyhow!("OAuth callback request was too large"));
+        return Err(CallbackRejected);
     }
-    let request = String::from_utf8(bytes).context("OAuth callback was not UTF-8")?;
+    let request = String::from_utf8(bytes).map_err(|_| CallbackRejected)?;
     request
         .lines()
         .next()
-        .ok_or_else(|| anyhow!("OAuth callback was empty"))
+        .ok_or(CallbackRejected)
         .map(str::to_owned)
 }
 
@@ -168,17 +170,15 @@ struct Callback {
     error: Option<String>,
 }
 
-fn parse_callback(request: &str) -> Result<Callback> {
+fn parse_callback(request: &str) -> Result<Callback, CallbackRejected> {
     let mut parts = request.split_whitespace();
     if parts.next() != Some("GET") {
-        return Err(anyhow!("OAuth callback method was not GET"));
+        return Err(CallbackRejected);
     }
-    let path = parts
-        .next()
-        .ok_or_else(|| anyhow!("OAuth callback request was malformed"))?;
-    let url = Url::parse(&format!("http://localhost{path}"))?;
+    let path = parts.next().ok_or(CallbackRejected)?;
+    let url = Url::parse(&format!("http://localhost{path}")).map_err(|_| CallbackRejected)?;
     if url.path() != "/oauth2callback" {
-        return Err(anyhow!("unexpected OAuth callback path"));
+        return Err(CallbackRejected);
     }
     let mut params = HashMap::new();
     for (key, value) in url.query_pairs() {
@@ -189,7 +189,7 @@ fn parse_callback(request: &str) -> Result<Callback> {
             .insert(key.into_owned(), value.into_owned())
             .is_some()
         {
-            return Err(anyhow!("OAuth callback contains duplicate parameters"));
+            return Err(CallbackRejected);
         }
     }
     Ok(Callback {
@@ -210,7 +210,7 @@ fn refresh_access_token(
     client: &Client,
     client_config: &OAuthClient,
     refresh_token: &str,
-) -> Result<TokenResponse> {
+) -> Result<TokenResponse, FeedError> {
     let token = client
         .post("https://oauth2.googleapis.com/token")
         .form(&[
@@ -229,11 +229,11 @@ pub(crate) fn session_access(
     client: &Client,
     client_config: &OAuthClient,
     session: &Session,
-) -> Result<String> {
+) -> Result<String, FeedError> {
     let mut cached = session
         .access_token
         .lock()
-        .map_err(|_| anyhow!("OAuth token cache is unavailable"))?;
+        .map_err(|_| FeedError::TokenCache)?;
     if let Some((token, expires_at)) = cached.as_ref() {
         if expires_at.saturating_duration_since(Instant::now()) > Duration::from_secs(60) {
             return Ok(token.clone());
@@ -246,7 +246,7 @@ pub(crate) fn session_access(
     Ok(access_token)
 }
 
-pub(crate) fn revoke_token(token: &str) -> Result<()> {
+pub(crate) fn revoke_token(token: &str) -> Result<(), FeedError> {
     crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthRevoke)?
         .post("https://oauth2.googleapis.com/revoke")
         .form(&[("token", token)])

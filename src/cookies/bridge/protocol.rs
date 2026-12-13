@@ -17,8 +17,6 @@ pub(super) const COOKIE_COUNT_LIMIT: usize = 1024;
 const _: () = assert!(COOKIE_COUNT_LIMIT == crate::cookies::netscape::COUNT_LIMIT);
 pub(super) const POLL: Duration = Duration::from_millis(50);
 pub(super) const COOKIE_TIMEOUT: Duration = Duration::from_secs(15);
-#[cfg(windows)]
-pub(super) const SETUP_STATUS: &str = "Connector registered. Load the unpacked extension from the opened folder in your browser's extensions page, sign in to YouTube there if needed, then check the connection.";
 
 pub(crate) type BridgeResult<T> = std::result::Result<T, Failure>;
 
@@ -39,17 +37,6 @@ impl Failure {
             self,
             Self::Disconnected | Self::Timeout | Self::CookiesUnavailable
         )
-    }
-
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Cancelled => "Playback cancelled",
-            Self::Disconnected => "Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.",
-            Self::Timeout => "The browser connector timed out. Open its browser profile and check the connection again.",
-            Self::InvalidResponse => "The browser connector returned invalid cookies. Reload the connector in the browser, then check the connection again.",
-            Self::CookiesUnavailable => "Cannot read YouTube cookies from the connected browser. Check the connector's cookies permission, then check the connection again.",
-            Self::SignInRequired => "You're not signed in to YouTube in that browser profile. Sign in there, then check the connection again.",
-        }
     }
 }
 

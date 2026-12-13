@@ -70,7 +70,7 @@ impl FeedFrame {
 
 impl FeedlessApp {
     pub(in crate::app::ui) fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(video) = self.playing.clone() {
+        if let Some(video) = self.playing().cloned() {
             self.player_page(ui, ctx, &video);
             return;
         }
@@ -291,8 +291,6 @@ impl FeedlessApp {
                             }
                             let range = first..last;
                             ui.add_space(first as f32 * pitch);
-                            #[cfg(test)]
-                            super::tests::record_rows(ui, range.clone(), columns, width, prefix);
                             egui::Grid::new("video_grid")
                                 .num_columns(columns)
                                 .start_row(range.start)
@@ -333,8 +331,6 @@ impl FeedlessApp {
             ctx.request_discard("empty feed scroll offset out of bounds");
         }
         frame.finish(ui);
-        #[cfg(test)]
-        super::tests::record_scroll(ctx, &scroll);
         if let Some(video) = clicked {
             self.open_video(&video, ctx);
             ctx.request_repaint();
@@ -368,7 +364,7 @@ impl FeedlessApp {
         } else {
             prefix + rows as f32 * pitch - CARD_GAP + FEED_PADDING
         };
-        let scroll = with_scroll_hover(
+        with_scroll_hover(
             ui,
             egui::Id::new("watch_history_page_scroll"),
             |ui, style| {
@@ -392,8 +388,6 @@ impl FeedlessApp {
                                     empty_state(ui, "No videos watched yet.", "");
                                     return;
                                 }
-                                #[cfg(test)]
-                                super::tests::record_rows(ui, 0..rows, columns, width, prefix);
                                 egui::Grid::new("watch_history_grid")
                                     .num_columns(columns)
                                     .spacing(Vec2::splat(CARD_GAP))
@@ -422,10 +416,6 @@ impl FeedlessApp {
             },
         );
         frame.finish(ui);
-        #[cfg(test)]
-        super::tests::record_scroll(ctx, &scroll);
-        #[cfg(not(test))]
-        let _ = &scroll;
         if let Some(video) = clicked {
             self.watch_history_open = false;
             self.open_video(&video, ctx);

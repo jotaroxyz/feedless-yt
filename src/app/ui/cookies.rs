@@ -39,7 +39,7 @@ impl FeedlessApp {
         if !self.cookie_popup_open() {
             return;
         }
-        if self.cookie_status == CookieStatus::Unknown {
+        if self.cookies.status == CookieStatus::Unknown {
             self.start_cookie_check(ctx);
         }
         let screen = ctx.screen_rect();
@@ -79,12 +79,16 @@ impl FeedlessApp {
                     ui.add_space(SPACE_XS);
                 }
                 ui.add_space(SPACE_XS);
-                cookie_status_indicator(ui, self.cookie_status, self.cookie_check_error.as_deref());
+                cookie_status_indicator(
+                    ui,
+                    self.cookies.status,
+                    self.cookies.check_error.as_deref(),
+                );
                 ui.add_space(SPACE_MD);
                 let mut complete = false;
                 let mut close = false;
                 ui.horizontal(|ui| {
-                    let connecting = self.cookie_setup.is_some();
+                    let connecting = self.cookies.setup.is_some();
                     let connect = ui
                         .add_enabled_ui(!connecting, |ui| {
                             animated_button(
@@ -100,7 +104,7 @@ impl FeedlessApp {
                     if connect.clicked() {
                         self.connect_browser(ctx);
                     }
-                    let checking = self.cookie_check.is_some();
+                    let checking = self.cookies.check.is_some();
                     let check = ui
                         .add_enabled_ui(!checking, |ui| {
                             animated_button(
@@ -118,7 +122,7 @@ impl FeedlessApp {
                     }
                     // a popup opened from Settings (setup already completed once)
                     // may be left without fixing the connection; first-run may not.
-                    if self.cookie_popup_forced
+                    if self.cookies.popup_forced
                         && self.preferences.cookie_setup_completed
                         && animated_button(ui, egui::Button::new("Close")).clicked()
                     {
@@ -128,7 +132,7 @@ impl FeedlessApp {
                         let next = ui
                             .add_enabled_ui(
                                 matches!(
-                                    self.cookie_status,
+                                    self.cookies.status,
                                     CookieStatus::Connected | CookieStatus::SavedSession
                                 ),
                                 |ui| animated_button(ui, egui::Button::new("Continue")),
@@ -142,7 +146,7 @@ impl FeedlessApp {
                 if complete {
                     self.complete_cookie_setup();
                 } else if close {
-                    self.cookie_popup_forced = false;
+                    self.cookies.popup_forced = false;
                 }
             },
         );
@@ -154,18 +158,18 @@ impl FeedlessApp {
         ui.horizontal(|ui| {
             ui.label(section_group_title("YouTube cookies"));
             #[cfg(windows)]
-            if cookie_refresh_button(ui, self.cookie_status == CookieStatus::Checking).clicked() {
+            if cookie_refresh_button(ui, self.cookies.status == CookieStatus::Checking).clicked() {
                 self.reload_cookie_status(ui.ctx());
             }
         });
         #[cfg(windows)]
         {
-            if self.cookie_status == CookieStatus::Unknown {
+            if self.cookies.status == CookieStatus::Unknown {
                 self.reload_cookie_status(ui.ctx());
             }
-            cookie_status_indicator(ui, self.cookie_status, self.cookie_check_error.as_deref());
+            cookie_status_indicator(ui, self.cookies.status, self.cookies.check_error.as_deref());
             let reconnect = ui
-                .add_enabled_ui(self.cookie_setup.is_none(), |ui| {
+                .add_enabled_ui(self.cookies.setup.is_none(), |ui| {
                     animated_button(ui, egui::Button::new("Re-connect browser"))
                 })
                 .inner;
@@ -173,7 +177,7 @@ impl FeedlessApp {
                 reconnect.scroll_to_me(None);
             }
             if reconnect.clicked() {
-                self.cookie_popup_forced = true;
+                self.cookies.popup_forced = true;
                 self.reload_cookie_status(ui.ctx());
             }
         }
@@ -207,17 +211,14 @@ impl FeedlessApp {
             if cookies.response.gained_focus() {
                 cookies.response.scroll_to_me(None);
             }
-            #[cfg(test)]
-            super::tests::record_settings_input(&cookies.response, ui.clip_rect());
             if let CookieSource::File(path) = &mut self.preferences.cookies {
                 let mut text = path.to_string_lossy().into_owned();
                 let input = ui.add(
                     egui::TextEdit::singleline(&mut text)
+                        .id(egui::Id::new("cookies_file"))
                         .hint_text("Netscape cookies file")
                         .desired_width(f32::INFINITY),
                 );
-                #[cfg(test)]
-                super::tests::record_settings_input(&input, ui.clip_rect());
                 if input.gained_focus() {
                     ui.scroll_to_rect(input.interact_rect, None);
                 }

@@ -34,8 +34,8 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn path() -> Result<PathBuf> {
-    Ok(bridge::connector_directory()?.join(FILE_NAME))
+fn path() -> Option<PathBuf> {
+    Some(bridge::connector_directory().ok()?.join(FILE_NAME))
 }
 
 fn validate_cookies(bytes: &[u8], now: u64) -> bool {
@@ -120,11 +120,13 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-pub(crate) fn load(cancel: &AtomicBool) -> Option<Vec<u8>> {
-    if cancel.load(Ordering::Acquire) {
+/// `None` is a caller with nothing to cancel (the UI thread's setup/probe
+/// results); `Some` aborts the read or write when its worker was cancelled.
+pub(crate) fn load(cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return None;
     }
-    let path = path().ok()?;
+    let path = path()?;
     let directory = path.parent()?;
     if protect_directory(directory, cancel).is_err() {
         return None;
@@ -141,7 +143,7 @@ pub(crate) fn load(cancel: &AtomicBool) -> Option<Vec<u8>> {
         .read_to_end(&mut ciphertext)
         .is_err()
         || ciphertext.len() > CIPHERTEXT_LIMIT
-        || cancel.load(Ordering::Acquire)
+        || cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
     {
         return None;
     }
@@ -160,25 +162,28 @@ pub(crate) fn load(cancel: &AtomicBool) -> Option<Vec<u8>> {
 /// Whether a remembered session exists and still validates (unexpired,
 /// signed-in). Loads and validates rather than merely checking the file,
 /// so a stale or corrupt cache never reads as connected.
-pub(crate) fn has_valid(cancel: &AtomicBool) -> bool {
+pub(crate) fn has_valid(cancel: Option<&AtomicBool>) -> bool {
     load(cancel).is_some()
 }
 
 #[cfg(test)]
 pub(crate) fn forget() -> Result<()> {
-    match path().and_then(|path| match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }) {
+    match path()
+        .ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))
+        .and_then(|path| match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }) {
         Ok(()) => Ok(()),
         Err(_) => bail!("Cannot forget the protected browser session"),
     }
 }
 
-pub(crate) fn store(cookies: &[u8], cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn store(cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
     let now = now();
-    if cancel.load(Ordering::Acquire) || !validate_cookies(cookies, now) {
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
+    if cancelled() || !validate_cookies(cookies, now) {
         bail!("Cannot save an invalid or cancelled browser session");
     }
     let mut plaintext = Vec::with_capacity(16 + cookies.len());
@@ -188,15 +193,17 @@ pub(crate) fn store(cookies: &[u8], cancel: &AtomicBool) -> Result<()> {
     let encrypted = dpapi(&plaintext, true);
     plaintext.fill(0);
     let ciphertext = encrypted?;
-    if cancel.load(Ordering::Acquire) {
+    if cancelled() {
         bail!("Playback cancelled");
     }
-    let target = path()?;
+    let target =
+        path().ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))?;
     let directory = target
         .parent()
         .ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))?;
     fs::create_dir_all(directory)?;
-    protect_directory(directory, cancel)?;
+    protect_directory(directory, cancel)
+        .map_err(|_| anyhow!("Cannot save the protected browser session"))?;
     let temporary = directory.join(format!("session-{}.tmp", random_token()));
     let result = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
@@ -206,7 +213,7 @@ pub(crate) fn store(cookies: &[u8], cancel: &AtomicBool) -> Result<()> {
         file.write_all(&ciphertext)?;
         file.sync_all()?;
         drop(file);
-        if cancel.load(Ordering::Acquire) {
+        if cancelled() {
             let _ = fs::remove_file(&temporary);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,

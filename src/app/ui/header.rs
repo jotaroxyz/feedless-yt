@@ -39,6 +39,8 @@ impl FeedlessApp {
                     {
                         self.header_logo = None;
                     }
+                    // read before the logo borrow below, which lasts through the layout.
+                    let playing = self.playing().is_some();
                     let logo = self.header_logo.get_or_insert_with(|| {
                         let image = image::load_from_memory(logo_bytes)
                             .expect("bundled header logo")
@@ -73,8 +75,7 @@ impl FeedlessApp {
                     };
                     let width = (version_width + logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
-                    let back_to_feed =
-                        (self.playing.is_some() || self.watch_history_open) && ui.is_enabled();
+                    let back_to_feed = (playing || self.watch_history_open) && ui.is_enabled();
                     let (brand, response) = ui.allocate_exact_size(
                         Vec2::new(width, title.size().y.max(logo_size.y)),
                         if back_to_feed {
@@ -243,7 +244,7 @@ impl FeedlessApp {
             },
         );
         self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
             // the native player clips this rect out instead of hiding.
             self.profile_popup_rect = if self.profile_open {

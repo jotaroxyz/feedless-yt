@@ -30,16 +30,15 @@ fn video_card_metrics_bound_real_galleys_at_each_zoom() {
             video.title = label;
             let output = ctx.run(header_input(760.0, vec![]), |ctx| {
                 app.header(ctx);
-                FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
                 egui::CentralPanel::default().show(ctx, |ui| {
                     video_card(ui, &video, None, &mut app.images, 260.0, None);
                 });
             });
-            let card = FEED_FRAME
-                .with_borrow_mut(Option::take)
-                .unwrap()
-                .cards
-                .remove(0);
+            let card = control(&ctx, card_id(&video.video_id));
+            let card = FeedCard {
+                rect: card.rect,
+                interact: card.interact_rect,
+            };
             let metrics = VIDEO_CARD_METRICS;
             assert_eq!(card.rect.height(), 260.0 * 9.0 / 16.0 + 72.0);
             assert_eq!(metrics.body_height(&ctx), 72.0);
@@ -185,7 +184,6 @@ fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
     let mut frame = |events, enabled: bool, clipped: bool| {
         let mut activated = false;
         let output = ctx.run(header_input(760.0, events), |ctx| {
-            FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
             egui::CentralPanel::default().show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
@@ -198,11 +196,11 @@ fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
                 activated = video_card(ui, &video, None, &mut images, 260.0, None);
             });
         });
-        let card = FEED_FRAME
-            .with_borrow_mut(Option::take)
-            .unwrap()
-            .cards
-            .remove(0);
+        let response = control(&ctx, card_id(&video.video_id));
+        let card = FeedCard {
+            rect: response.rect,
+            interact: response.interact_rect,
+        };
         (output, card, activated)
     };
     let (output, card, _) = frame(vec![], true, false);
@@ -272,12 +270,10 @@ fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
             true,
             false,
         );
-        assert_eq!(clicked_card.id, card.id);
         assert_eq!(clicked_card.rect, card.rect);
-        assert_eq!(clicked_card.video_id, video.video_id);
         assert_eq!(activated, !pressed);
     }
-    ctx.memory_mut(|memory| memory.request_focus(card.id));
+    ctx.memory_mut(|memory| memory.request_focus(card_id(&video.video_id)));
     let (output, _, _) = frame(vec![egui::Event::PointerGone], true, false);
     assert!(outlined(&output));
     assert_eq!(

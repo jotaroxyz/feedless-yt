@@ -1,7 +1,7 @@
+use super::FeedError;
 use crate::data::model::{
     parse_iso_duration, valid_channel_id, Profile, Subscription, Video, VideoMetadata,
 };
-use anyhow::{anyhow, Context, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::{
@@ -14,7 +14,7 @@ fn auth_get(
     access_token: &str,
     endpoint: &str,
     params: &[(&str, String)],
-) -> Result<serde_json::Value> {
+) -> Result<serde_json::Value, FeedError> {
     Ok(client
         .get(endpoint)
         .bearer_auth(access_token)
@@ -24,7 +24,7 @@ fn auth_get(
         .json()?)
 }
 
-pub(crate) fn fetch_profile(client: &Client, access_token: &str) -> Result<Profile> {
+pub(crate) fn fetch_profile(client: &Client, access_token: &str) -> Result<Profile, FeedError> {
     let data = auth_get(
         client,
         access_token,
@@ -96,13 +96,11 @@ struct SubscriptionItem {
 
 fn subscription_object(
     value: &serde_json::Value,
-) -> Result<&serde_json::Map<String, serde_json::Value>> {
-    value
-        .as_object()
-        .ok_or_else(|| anyhow!("expected an object in subscriptions response"))
+) -> Result<&serde_json::Map<String, serde_json::Value>, FeedError> {
+    value.as_object().ok_or(FeedError::SubscriptionsShape)
 }
 
-fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPage> {
+fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPage, FeedError> {
     // serde also accepts positional arrays for structs; require subscription objects.
     let data = subscription_object(&value)?;
     if let Some(info) = data.get("pageInfo").filter(|info| !info.is_null()) {
@@ -133,13 +131,13 @@ fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPag
             }
         }
     }
-    serde_json::from_value(value).context("invalid subscriptions response")
+    serde_json::from_value(value).map_err(|_| FeedError::SubscriptionsInvalid)
 }
 
 pub(crate) fn fetch_subscriptions(
     client: &Client,
     access_token: &str,
-) -> Result<Vec<Subscription>> {
+) -> Result<Vec<Subscription>, FeedError> {
     fetch_subscriptions_with(|params| {
         auth_get(
             client,
@@ -151,8 +149,8 @@ pub(crate) fn fetch_subscriptions(
 }
 
 pub(crate) fn fetch_subscriptions_with(
-    mut fetch: impl FnMut(&[(&str, String)]) -> Result<serde_json::Value>,
-) -> Result<Vec<Subscription>> {
+    mut fetch: impl FnMut(&[(&str, String)]) -> Result<serde_json::Value, FeedError>,
+) -> Result<Vec<Subscription>, FeedError> {
     let mut result = Vec::new();
     let mut page: Option<String> = None;
     let mut seen = HashSet::new();
@@ -177,7 +175,7 @@ pub(crate) fn fetch_subscriptions_with(
             {
                 Vec::new()
             }
-            None => return Err(anyhow!("subscriptions response is missing items")),
+            None => return Err(FeedError::SubscriptionsMissingItems),
         };
         for item in items {
             let resource = item.snippet.resource_id.and_then(|id| id.channel_id);
@@ -187,11 +185,11 @@ pub(crate) fn fetch_subscriptions_with(
                 .chain(content.iter())
                 .any(|id| !valid_channel_id(id))
             {
-                return Err(anyhow!("subscription has an invalid channel ID"));
+                return Err(FeedError::SubscriptionInvalidChannelId);
             }
             let channel_id = resource
                 .or(content)
-                .ok_or_else(|| anyhow!("subscription is missing a channel ID"))?;
+                .ok_or(FeedError::SubscriptionMissingChannelId)?;
             result.push(Subscription {
                 channel_id,
                 title: item
@@ -210,7 +208,7 @@ pub(crate) fn fetch_subscriptions_with(
             break;
         };
         if next.trim().is_empty() || !seen.insert(next.clone()) {
-            return Err(anyhow!("invalid or repeated subscriptions page token"));
+            return Err(FeedError::SubscriptionsPageToken);
         }
         page = Some(next);
     }
@@ -222,7 +220,7 @@ pub(crate) fn fetch_video_metadata(
     access_token: &str,
     videos: &[Video],
     cancelled: &AtomicBool,
-) -> Result<Vec<VideoMetadata>> {
+) -> Result<Vec<VideoMetadata>, FeedError> {
     fetch_video_metadata_with(videos, cancelled, |params| {
         auth_get(
             client,
@@ -236,12 +234,12 @@ pub(crate) fn fetch_video_metadata(
 fn fetch_video_metadata_with(
     videos: &[Video],
     cancelled: &AtomicBool,
-    mut request: impl FnMut(&[(&str, String)]) -> Result<serde_json::Value>,
-) -> Result<Vec<VideoMetadata>> {
+    mut request: impl FnMut(&[(&str, String)]) -> Result<serde_json::Value, FeedError>,
+) -> Result<Vec<VideoMetadata>, FeedError> {
     let mut result = Vec::new();
     for batch in videos.chunks(50) {
         if cancelled.load(Ordering::Relaxed) {
-            return Err(anyhow!("metadata operation cancelled"));
+            return Err(FeedError::MetadataCancelled);
         }
         let data = request(&[
             ("part", "contentDetails,statistics".into()),
@@ -256,7 +254,7 @@ fn fetch_video_metadata_with(
             ("maxResults", "50".into()),
         ])?;
         if cancelled.load(Ordering::Relaxed) {
-            return Err(anyhow!("metadata operation cancelled"));
+            return Err(FeedError::MetadataCancelled);
         }
         if let Some(items) = data["items"].as_array() {
             for item in items {
@@ -276,7 +274,7 @@ fn fetch_video_metadata_with(
         }
     }
     if cancelled.load(Ordering::Relaxed) {
-        return Err(anyhow!("metadata operation cancelled"));
+        return Err(FeedError::MetadataCancelled);
     }
     Ok(result)
 }
@@ -285,7 +283,7 @@ fn fetch_video_metadata_with(
 mod tests {
     use super::{fetch_subscriptions_with, fetch_video_metadata_with, profile_from_response};
     use crate::data::model::Video;
-    use anyhow::anyhow;
+    use crate::feed::FeedError;
     use chrono::{DateTime, Utc};
     use std::{sync::atomic::AtomicBool, sync::atomic::Ordering};
 
@@ -425,7 +423,7 @@ mod tests {
                 } else if malformed {
                     Ok(serde_json::json!({"items": [{}]}))
                 } else {
-                    Err(anyhow!("later page failed"))
+                    Err(FeedError::SubscriptionsMissingItems)
                 }
             });
             assert!(result.is_err());

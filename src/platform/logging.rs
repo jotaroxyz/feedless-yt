@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
 };
 
 const APP_NAME: &str = "feedless-yt";
@@ -83,10 +83,10 @@ pub(crate) fn init() {
                 sink.file = Some(file);
                 sink.console = cfg!(debug_assertions);
             }
-            if let Some(error) = permission_error {
-                warn(format!(
-                    "could not restrict the log directory to this user: {error}"
-                ));
+            if permission_error {
+                // log-only wording; the user-facing copy for this failure is
+                // authored by the app.
+                warn("could not restrict the log directory to this user: Cannot protect the private directory");
             }
             info(format!(
                 "{APP_NAME} {} session log: {}",
@@ -112,7 +112,7 @@ struct SessionFile {
     path: PathBuf,
     file: File,
     removed: usize,
-    permission_error: Option<String>,
+    permission_error: bool,
 }
 
 fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
@@ -121,7 +121,7 @@ fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
     let removed = prune(&directory, now);
     // session files inherit the restricted DACL; older logs are restricted in
     // place so the folder stays private as a whole.
-    let permission_error = restrict(&directory).err().map(|error| error.to_string());
+    let permission_error = restrict(&directory).is_err();
     for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
         let _ = restrict(&entry.path());
     }
@@ -139,8 +139,8 @@ fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
     })
 }
 
-fn restrict(path: &Path) -> anyhow::Result<()> {
-    crate::platform::private::protect_directory(path, &AtomicBool::new(false))
+fn restrict(path: &Path) -> Result<(), crate::platform::private::ProtectError> {
+    crate::platform::private::protect_directory(path, None)
 }
 
 fn file_name(created: NaiveDateTime) -> String {

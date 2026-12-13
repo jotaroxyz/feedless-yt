@@ -25,7 +25,7 @@ pub(crate) struct FeedResult {
     pub failed_channels: usize,
 }
 
-pub(crate) fn feed_client() -> Result<Client> {
+pub(crate) fn feed_client() -> Result<Client, crate::feed::FeedError> {
     Ok(crate::platform::net::http_client(
         crate::platform::net::HttpPreset::Feed,
     )?)

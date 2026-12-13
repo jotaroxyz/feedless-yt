@@ -1,6 +1,6 @@
-use super::support::{synthetic_path, synthetic_video};
+use super::support::{playing_state, synthetic_path, synthetic_video};
 use crate::app::playback;
-use crate::app::{CancelToken, FeedlessApp, PlaybackState, Screen};
+use crate::app::{CancelToken, FeedlessApp, Job, Screen};
 use crate::data::model::validate_video_id;
 use crate::platform::storage::{load_preferences, preferences_path};
 use eframe::egui;
@@ -29,28 +29,18 @@ fn video_ids_reject_url_and_script_injection() {
     let mut video = synthetic_video("example");
     video.video_id = "bad?url".into();
     app.open_video(&video, &egui::Context::default());
-    assert!(app.playing.is_none());
+    assert!(app.playing().is_none());
     assert!(app.error.unwrap().contains("Invalid YouTube video ID"));
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 #[test]
 fn playback_reports_save_at_most_every_30_seconds_and_keep_volume_changes() {
     let directory = synthetic_path("autosave-rule").with_extension("");
     let path = directory.join("state.json");
     let mut app = FeedlessApp {
         state_path: Some(path.clone()),
-        playing: Some(synthetic_video("playing")),
-        playback: Some(PlaybackState {
-            cancel: CancelToken::new(),
-            result: None,
-            media: None,
-            subscriber_count: None,
-            fullscreen: false,
-            last_progress_save: None,
-            progress_anchor: None,
-            started_ms: 0,
-        }),
+        playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
     assert!(app.progress_save_due(), "the first report is always due");
@@ -83,7 +73,7 @@ fn playback_reports_save_at_most_every_30_seconds_and_keep_volume_changes() {
     fs::remove_file(preferences).unwrap();
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 #[test]
 fn one_drained_pass_keeps_the_newest_report_of_each_kind() {
     use crate::playback::player::PlayerEvent;
@@ -118,38 +108,33 @@ fn replaced_stream_results_cannot_override_the_current_request() {
     let ctx = egui::Context::default();
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        playing: Some(synthetic_video("playing")),
-        playback: Some(PlaybackState {
-            cancel: CancelToken::new(),
-            result: None,
-            media: None,
-            subscriber_count: None,
-            fullscreen: false,
-            last_progress_save: None,
-            progress_anchor: None,
-            started_ms: 0,
-        }),
+        playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
     let (old_tx, old_rx) = mpsc::channel();
     let (new_tx, new_rx) = mpsc::channel();
+    let old_cancel = CancelToken::new();
+    let previous_cancel = old_cancel.shared();
+    let new_cancel = CancelToken::new();
+    let current_cancel = new_cancel.shared();
     let state = app.playback.as_mut().unwrap();
-    let previous_cancel = state.cancel.shared();
-    state.result = Some(old_rx);
+    state.job = Some(Job::new(old_cancel, old_rx));
     state.stop();
-    state.cancel = CancelToken::new();
-    state.result = Some(new_rx);
+    state.job = Some(Job::new(new_cancel, new_rx));
     assert!(previous_cancel.load(Ordering::Acquire));
     assert!(old_tx.send(Err("stale".into())).is_err());
     new_tx.send(Err("current".into())).unwrap();
     app.poll_playback(&ctx);
     assert_eq!(app.error.as_deref(), Some("current"));
-    assert!(app.playback.as_ref().unwrap().result.is_none());
-    assert!(!app
+    // the reply is read; the page keeps its job, whose token still guards the session.
+    assert!(app
         .playback
         .as_ref()
         .unwrap()
-        .cancel
-        .shared()
-        .load(Ordering::Acquire));
+        .job
+        .as_ref()
+        .unwrap()
+        .result
+        .is_none());
+    assert!(!current_cancel.load(Ordering::Acquire));
 }

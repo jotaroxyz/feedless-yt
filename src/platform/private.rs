@@ -3,8 +3,16 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use anyhow::{anyhow, bail, Result};
 use rand::{distributions::Alphanumeric, Rng};
+
+/// Why restricting a private directory failed; the caller chooses the text.
+#[derive(Debug)]
+pub(crate) enum ProtectError {
+    /// the caller's worker was cancelled before the change
+    Cancelled,
+    /// the host rejected the permission change
+    Permissions,
+}
 
 pub(crate) fn random_token() -> String {
     rand::thread_rng()
@@ -14,11 +22,17 @@ pub(crate) fn random_token() -> String {
         .collect()
 }
 
-pub(crate) fn protect_directory(path: &Path, cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Acquire) {
-        bail!("Playback cancelled");
+/// restrict `path` to the current user. `None` is work with nothing to
+/// cancel (startup, logging); `Some` aborts before the change when the
+/// caller's worker was cancelled.
+pub(crate) fn protect_directory(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), ProtectError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(ProtectError::Cancelled);
     }
-    protect(path).map_err(|_| anyhow!("Cannot protect the private directory"))
+    protect(path).map_err(|_| ProtectError::Permissions)
 }
 
 #[cfg(unix)]

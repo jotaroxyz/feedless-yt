@@ -303,15 +303,15 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
         fs::create_dir_all(preferences_path(&state_path).unwrap()).unwrap();
         let ctx = egui::Context::default();
         apply_theme(&ctx);
-        let owner = FeedOwnerHandle::new();
-        let cancellation = owner.cancellation();
+        let owner = CancelToken::new();
+        let cancellation = owner.shared();
         let (tx, rx) = mpsc::channel();
         let mut app = FeedlessApp {
             screen: Screen::Feed,
             selected_channels: HashSet::from(["channel-a".into()]),
             videos: vec![synthetic_video("previous feed")],
             state_path,
-            feed_owner: Some(owner),
+            feed_cancel: Some(owner),
             event_rx: Some(rx),
             active_job: Some(ActiveJob::Feed),
             error: Some("previous feed error".into()),

@@ -1,11 +1,8 @@
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 use crate::playback::player;
 use crate::{
     data::{
-        model::{
-            merge_video_metadata, same_selection, Profile, Subscription, Video, VideoMetadata,
-            WatchProgress,
-        },
+        model::{Profile, Subscription, Video, VideoMetadata, WatchProgress},
         preferences::Preferences,
     },
     design::{images, theme::configure_ui},
@@ -41,6 +38,7 @@ mod format;
 mod playback;
 mod popup;
 mod presence;
+pub(crate) mod text;
 mod ui;
 
 pub const HEADER_HEIGHT: f32 = 64.0;
@@ -58,20 +56,8 @@ impl CancelToken {
         Self::default()
     }
 
-    /// never cancelled: for synchronous work that takes a flag but cannot be
-    /// interrupted.
-    #[cfg(windows)]
-    fn inert() -> Self {
-        Self::new()
-    }
-
     fn shared(&self) -> Arc<AtomicBool> {
         self.flag.clone()
-    }
-
-    #[cfg(windows)]
-    fn flag(&self) -> &AtomicBool {
-        &self.flag
     }
 
     fn shares(&self, flag: &Arc<AtomicBool>) -> bool {
@@ -94,54 +80,48 @@ impl Drop for CancelToken {
     }
 }
 
-/// Cancels the running feed when the current owner is dropped.
-#[derive(Debug)]
-struct FeedOwnerHandle {
-    cancellation: CancelToken,
-}
-
-impl FeedOwnerHandle {
-    fn new() -> Self {
-        Self {
-            cancellation: CancelToken::new(),
-        }
-    }
-
-    fn cancellation(&self) -> Arc<AtomicBool> {
-        self.cancellation.shared()
-    }
-}
-
-/// One-shot worker result plus the cancel flag shared with its thread;
-/// dropping the job cancels the worker.
-#[cfg(windows)]
+/// One-shot worker reply plus the cancel flag shared with its thread;
+/// dropping the job cancels the worker. The reply is read once and releases
+/// its receiver, so a job kept past its reply still holds the token.
 #[derive(Debug)]
 struct Job<T> {
     cancel: CancelToken,
-    result: Receiver<T>,
+    /// the worker's reply channel; `None` once the reply was read.
+    result: Option<Receiver<T>>,
 }
 
-#[cfg(windows)]
 impl<T> Job<T> {
     fn new(cancel: CancelToken, result: Receiver<T>) -> Self {
-        Self { cancel, result }
+        Self {
+            cancel,
+            result: Some(result),
+        }
     }
 
-    /// `Some((value, cancelled))` once the worker replied, taking the job out
-    /// of `slot`; `None` leaves a still-running job in place. A worker that
+    /// `Some(reply)` once the worker answered, releasing the reply channel and
+    /// keeping the cancel token. `None` while the worker runs. A worker that
     /// stopped without replying yields `disconnected()`.
-    fn finish(slot: &mut Option<Self>, disconnected: impl FnOnce() -> T) -> Option<(T, bool)> {
-        let job = slot.take()?;
-        let value = match job.result.try_recv() {
-            Ok(value) => Some(value),
-            Err(mpsc::TryRecvError::Disconnected) => Some(disconnected()),
-            Err(mpsc::TryRecvError::Empty) => None,
+    fn take_reply(&mut self, disconnected: impl FnOnce() -> T) -> Option<T> {
+        let reply = match self.result.as_ref()?.try_recv() {
+            Ok(reply) => reply,
+            Err(mpsc::TryRecvError::Disconnected) => disconnected(),
+            Err(mpsc::TryRecvError::Empty) => return None,
         };
-        let Some(value) = value else {
+        self.result = None;
+        Some(reply)
+    }
+
+    /// `Some((reply, cancelled))` once the worker answered, taking the job out
+    /// of `slot`: a worker whose work ends with its reply (the Windows cookie
+    /// slots). `None` leaves a still-running job in place.
+    #[cfg(windows)]
+    fn finish(slot: &mut Option<Self>, disconnected: impl FnOnce() -> T) -> Option<(T, bool)> {
+        let mut job = slot.take()?;
+        let Some(reply) = job.take_reply(disconnected) else {
             *slot = Some(job);
             return None;
         };
-        Some((value, job.cancel.is_cancelled()))
+        Some((reply, job.cancel.is_cancelled()))
     }
 }
 
@@ -198,10 +178,6 @@ impl LogoutOutcome {
     }
 }
 
-// Worker-spawn seam: each `FeedlessApp` field below is `None` in
-// production, which selects the real `spawn_*`/`snapshot_result` worker;
-// tests install a boxed fake instead. The fields are unconditional so
-// production and test code paths are identical.
 type SubscriptionWorker =
     Arc<dyn Fn(OAuthClient, Session, Sender<Event>, egui::Context) + Send + Sync>;
 
@@ -216,12 +192,42 @@ type CookieRefresher = Arc<
     dyn Fn(&AtomicBool) -> Result<Option<Vec<u8>>, crate::cookies::bridge::Failure> + Send + Sync,
 >;
 
+/// The app's background services, injected as one value. An empty slot
+/// starts the real `spawn_*`/`snapshot_result` worker at the call site,
+/// so production and test code paths stay identical; tests fake only the
+/// slot they exercise. Only the cookie slots are platform-gated.
+#[derive(Default)]
+struct Services {
+    subscription_worker: Option<SubscriptionWorker>,
+    login_worker: Option<LoginWorker>,
+    #[cfg(windows)]
+    cookie_checker: Option<CookieChecker>,
+    #[cfg(windows)]
+    cookie_refresher: Option<CookieRefresher>,
+}
+
+impl Services {
+    /// no fakes: every slot starts its real worker.
+    fn production() -> Self {
+        Self::default()
+    }
+}
+
+/// The native player page: the video it shows, its stream resolution job, the
+/// resolved media and the child window. Dropping the state cancels the worker.
+#[derive(Default)]
 struct PlaybackState {
-    cancel: CancelToken,
-    result: Option<Receiver<Result<stream::Media, String>>>,
+    /// filled by `start_stream`; a page without it is not playing.
+    video: Option<Video>,
+    /// kept for the page's lifetime: the token guards the served media too.
+    job: Option<Job<Result<stream::Media, String>>>,
     media: Option<stream::Media>,
     subscriber_count: Option<u64>,
     fullscreen: bool,
+    /// where the page laid the media out this frame.
+    bounds: Option<egui::Rect>,
+    #[cfg(windows)]
+    player: Option<player::Player>,
     last_progress_save: Option<Instant>,
     progress_anchor: Option<crate::platform::presence::Anchor>,
     started_ms: i64,
@@ -230,8 +236,8 @@ struct PlaybackState {
 impl PlaybackState {
     fn stop(&mut self) {
         self.progress_anchor = None;
-        self.cancel.cancel();
-        self.result = None;
+        // dropping the job cancels its token and worker.
+        self.job = None;
         if let Some(media) = self.media.take() {
             // upstream reads can take time to cancel; never join them on the UI thread.
             thread::spawn(move || drop(media));
@@ -265,6 +271,32 @@ type CookieCheck = Job<Result<Vec<u8>, crate::cookies::bridge::Failure>>;
 #[cfg(windows)]
 type CookieRefresh = Job<Result<Option<Vec<u8>>, crate::cookies::bridge::Failure>>;
 
+/// Windows connector setup, the connection probe, and what the UI shows for
+/// them.
+#[cfg(windows)]
+#[derive(Default)]
+struct CookieState {
+    status: CookieStatus,
+    check_error: Option<String>,
+    popup_forced: bool,
+    setup: Option<CookieSetup>,
+    check: Option<CookieCheck>,
+    refresh: Option<CookieRefresh>,
+}
+
+/// Discord presence bookkeeping and the AFK clock its snapshot reads.
+#[derive(Default)]
+struct PresenceState {
+    handle: Option<crate::platform::presence::Handle>,
+    app_id: Option<String>,
+    id_missing_logged: bool,
+    discovery_at: Option<Instant>,
+    last: Option<crate::platform::presence::Activity>,
+    main_since_ms: Option<i64>,
+    was_playing: bool,
+    last_input_at: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct FeedlessApp {
     /// kept for workers whose child-UI entry points receive no context
@@ -275,14 +307,10 @@ pub struct FeedlessApp {
     profile: Profile,
     images: images::ImageCache,
     header_logo: Option<egui::TextureHandle>,
-    playing: Option<Video>,
     /// full-page Watch history replaces the feed grid while set (and no
     /// video is playing); the header brand returns to the feed.
     watch_history_open: bool,
     playback: Option<PlaybackState>,
-    player_bounds: Option<egui::Rect>,
-    #[cfg(target_os = "windows")]
-    player: Option<player::Player>,
     subscriptions: Vec<Subscription>,
     subscriptions_imported: bool,
     selected_channels: HashSet<String>,
@@ -296,43 +324,21 @@ pub struct FeedlessApp {
     preference_error: Option<String>,
     notice: Option<String>,
     profile_open: bool,
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     profile_popup_rect: Option<egui::Rect>,
     settings_open: bool,
     settings_visibility: f32,
-    subscription_worker: Option<SubscriptionWorker>,
+    services: Services,
     #[cfg(windows)]
-    cookie_checker: Option<CookieChecker>,
-    #[cfg(windows)]
-    cookie_refresher: Option<CookieRefresher>,
-    #[cfg(windows)]
-    cookie_refresh: Option<CookieRefresh>,
-    #[cfg(windows)]
-    cookie_popup_forced: bool,
-    #[cfg(windows)]
-    cookie_status: CookieStatus,
-    #[cfg(windows)]
-    cookie_check: Option<CookieCheck>,
-    #[cfg(windows)]
-    cookie_check_error: Option<String>,
-    login_worker: Option<LoginWorker>,
+    cookies: CookieState,
+    presence: PresenceState,
     active_job: Option<ActiveJob>,
     pending_feed_refresh: bool,
     state_path: Option<PathBuf>,
     preferences: Preferences,
-    presence: Option<crate::platform::presence::Handle>,
-    presence_app_id: Option<String>,
-    presence_id_missing_logged: bool,
-    presence_discovery_at: Option<Instant>,
-    presence_last: Option<crate::platform::presence::Activity>,
-    presence_last_at: Option<Instant>,
-    presence_main_since_ms: Option<i64>,
-    presence_was_playing: bool,
-    last_input_at: Option<Instant>,
-    #[cfg(windows)]
-    cookie_setup: Option<CookieSetup>,
     cleanup_pending: bool,
-    feed_owner: Option<FeedOwnerHandle>,
+    /// cancels the running feed when replaced or dropped.
+    feed_cancel: Option<CancelToken>,
     metadata_gate: Arc<Mutex<()>>,
 }
 
@@ -398,15 +404,17 @@ impl FeedlessApp {
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             screen: Screen::Login,
+            services: Services::production(),
             ..Default::default()
         };
         let path = state_path();
         app.state_path = path.clone();
         match load_state(&path) {
             Ok(state) => app.restore_state(state),
-            Err(error) => {
-                app.set_status(Status::Error, format!("Could not read saved feed: {error}"))
-            }
+            Err(error) => app.set_status(
+                Status::Error,
+                format!("Could not read saved feed: {}", text::storage(&error)),
+            ),
         }
         app.restore_sign_in(load_credentials(), discover_client);
         app.restore_preferences(&cc.egui_ctx);
@@ -421,8 +429,8 @@ impl FeedlessApp {
         }
         #[cfg(windows)]
         app.start_cookie_refresh(&cc.egui_ctx);
-        app.last_input_at = Some(Instant::now());
-        app.presence_main_since_ms = Some(chrono::Utc::now().timestamp_millis());
+        app.presence.last_input_at = Some(Instant::now());
+        app.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
         app
     }
 
@@ -440,139 +448,19 @@ impl FeedlessApp {
         let had_events = !events.is_empty();
         for event in events {
             match event {
-                Event::LoggedIn(result) => {
-                    self.active_job = None;
-                    let refresh = std::mem::take(&mut self.pending_feed_refresh);
-                    match result {
-                        Ok((session, access_token)) => {
-                            self.reset_account();
-                            self.pending_feed_refresh = refresh;
-                            self.session = Some(session);
-                            self.screen = Screen::Feed;
-                            logging::info("Connected to YouTube. Loading subscriptions…");
-                            self.error = None;
-                            self.persist_cache();
-                            self.load_profile(ctx);
-                            self.load_subscriptions_with_access(access_token, ctx);
-                        }
-                        Err(message) => {
-                            self.set_status(Status::Error, message);
-                            if refresh {
-                                self.load_feed(ctx);
-                            }
-                        }
-                    }
-                }
+                Event::LoggedIn(result) => self.handle_logged_in(result, ctx),
                 Event::Profile {
                     refresh_token,
-                    result: Ok(profile),
-                } if self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.refresh_token == refresh_token) =>
-                {
-                    self.profile = profile;
-                    self.retain_images();
-                    self.persist_cache();
-                }
-                Event::Profile { .. } => {}
-                Event::Subscriptions(result) => {
-                    self.active_job = None;
-                    let refresh = std::mem::take(&mut self.pending_feed_refresh) || result.is_ok();
-                    match result {
-                        Ok(items) => {
-                            self.subscriptions = items;
-                            self.subscriptions_imported = true;
-                            let previous = self.selected_channels.len();
-                            self.selected_channels.retain(|id| {
-                                self.subscriptions.iter().any(|item| &item.channel_id == id)
-                            });
-                            if self.selected_channels.len() != previous {
-                                self.cancel_feed();
-                                self.videos.clear();
-                            }
-                            self.retain_images();
-                            self.notice = None;
-                            self.error = None;
-                            self.persist_cache();
-                        }
-                        Err(message) => self.set_status(Status::Error, message),
-                    }
-                    if refresh {
-                        self.load_feed(ctx);
-                    }
-                }
-                Event::Feed { owner, result } => {
-                    if !self.owns_feed(&owner) {
-                        continue;
-                    }
-                    if self.active_job == Some(ActiveJob::Feed) {
-                        self.active_job = None;
-                    }
-                    match result {
-                        Ok((mut feed, selected))
-                            if same_selection(&self.selected_channels, &selected) =>
-                        {
-                            if feed.successful_channels == 0 && !selected.is_empty() {
-                                logging::warn("Couldn't refresh any selected channels; keeping the previous feed.");
-                            } else {
-                                merge_video_metadata(
-                                    &mut feed.videos,
-                                    self.videos
-                                        .iter()
-                                        .map(|video| VideoMetadata {
-                                            video_id: video.video_id.clone(),
-                                            duration: video.duration,
-                                            view_count: video.view_count,
-                                        })
-                                        .collect(),
-                                );
-                                self.videos = feed.videos;
-                                self.retain_images();
-                                self.notice = None;
-                                if feed.failed_channels > 0 {
-                                    logging::warn(format!(
-                                        "{} channel{} couldn't be refreshed.",
-                                        feed.failed_channels,
-                                        if feed.failed_channels == 1 { "" } else { "s" }
-                                    ));
-                                }
-                                self.error = None;
-                                self.persist_cache();
-                            }
-                        }
-                        Ok(_) => self.load_feed(ctx),
-                        Err(message) => self.set_status(Status::Error, message),
-                    }
-                }
+                    result,
+                } => self.handle_profile(&refresh_token, result),
+                Event::Subscriptions(result) => self.handle_subscriptions(result, ctx),
+                Event::Feed { owner, result } => self.handle_feed(&owner, result, ctx),
                 Event::Enriched {
                     owner,
                     selected,
                     videos,
-                } if self.owns_feed(&owner)
-                    && same_selection(&self.selected_channels, &selected) =>
-                {
-                    merge_video_metadata(&mut self.videos, videos);
-                    self.persist_cache();
-                }
-                Event::Enriched { .. } => {}
-                Event::LoggedOut(outcome) => {
-                    self.active_job = None;
-                    self.reset_account();
-                    self.close_player();
-                    self.screen = Screen::Login;
-                    self.settings_open = false;
-                    self.profile_open = false;
-                    self.cleanup_pending = outcome.cleanup_pending();
-                    self.notice = None;
-                    match outcome.message() {
-                        Some(message) => self.set_status(Status::Error, message),
-                        None => {
-                            self.error = None;
-                            logging::info("Signed out and cleared local app data.");
-                        }
-                    }
-                }
+                } => self.handle_enriched(&owner, &selected, videos),
+                Event::LoggedOut(outcome) => self.handle_logged_out(outcome),
             }
         }
         if had_events {
@@ -587,16 +475,18 @@ impl FeedlessApp {
 
 impl eframe::App for FeedlessApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.presence = None;
+        self.presence.handle = None;
         #[cfg(windows)]
         {
             self.flush_playback_progress();
-            self.cookie_setup = None;
+            self.cookies.setup = None;
         }
         if let Some(state) = &mut self.playback {
-            state.cancel.cancel();
-            if let Some(result) = state.result.take() {
-                drop(result.recv_timeout(Duration::from_secs(6)));
+            if let Some(job) = state.job.take() {
+                job.cancel.cancel();
+                if let Some(receiver) = job.result {
+                    drop(receiver.recv_timeout(Duration::from_secs(6)));
+                }
             }
             drop(state.media.take());
         }
@@ -618,36 +508,29 @@ impl eframe::App for FeedlessApp {
         if refresh && feed_shortcuts_enabled(self.screen, self.modal_visible()) {
             self.load_feed(ctx);
         }
-        self.player_bounds = None;
-        #[cfg(target_os = "windows")]
-        if self.playing.is_some()
+        if let Some(state) = &mut self.playback {
+            state.bounds = None;
+        }
+        #[cfg(windows)]
+        if self.playing().is_some()
             && !self.popup_visible()
             && ctx.input(|input| input.modifiers.alt && input.key_pressed(egui::Key::Enter))
         {
             // the page handles this too when the webview has focus; whichever
             // side receives the key syncs the other to the same state.
             let fullscreen = !self.playback.as_ref().is_some_and(|state| state.fullscreen);
-            if let Some(state) = &mut self.playback {
-                state.fullscreen = fullscreen;
-            }
-            if let Some(player) = &self.player {
-                let _ = player.set_fullscreen(fullscreen);
-            }
+            self.set_fullscreen(fullscreen);
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
         let fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
         // a modal over a fullscreen player still renders (page and popup);
         // the native child stays visible but paused and region-clipped around the popup for that pass.
         if fullscreen && !self.modal_visible() {
-            self.player_bounds = Some(ctx.screen_rect());
+            if let Some(state) = &mut self.playback {
+                state.bounds = Some(ctx.screen_rect());
+            }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-                if let Some(state) = &mut self.playback {
-                    state.fullscreen = false;
-                }
-                #[cfg(target_os = "windows")]
-                if let Some(player) = &self.player {
-                    let _ = player.set_fullscreen(false);
-                }
+                self.set_fullscreen(false);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
         } else {
@@ -657,11 +540,11 @@ impl eframe::App for FeedlessApp {
             #[cfg(windows)]
             self.cookie_setup_popup(ctx);
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         self.sync_player(ctx, _frame);
         self.sync_presence(ctx);
         #[cfg(windows)]
-        if self.cookie_check.is_some() {
+        if self.cookies.check.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         if self.busy() || self.playback.is_some() {

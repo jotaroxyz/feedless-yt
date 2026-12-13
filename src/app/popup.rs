@@ -137,7 +137,7 @@ impl FeedlessApp {
     /// rects the native player window must not paint over (union of every
     /// visible popup, grown past frame/shadow edges). the player stays
     /// visible (paused only under a modal); only these rects are clipped away.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub(super) fn popup_occlusion_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         let mut rects: Vec<egui::Rect> = Vec::new();
         let area_rect = |id: egui::Id| {
@@ -200,7 +200,7 @@ mod tests {
         #[cfg(windows)]
         {
             app.profile_open = false;
-            app.cookie_popup_forced = true;
+            app.cookies.popup_forced = true;
             assert!(app.modal_visible());
         }
     }

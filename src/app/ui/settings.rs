@@ -34,8 +34,6 @@ pub(in crate::app::ui) fn settings_channel_row(
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    #[cfg(test)]
-    super::tests::record_channel(&channel.channel_id, &response, ui.clip_rect());
     let label = format!(
         "Move {} to {} channels",
         channel.title,
@@ -97,8 +95,6 @@ pub(in crate::app::ui) fn theme_swatch(
     let response = ui
         .interact(rect, egui::Id::new(("theme", theme)), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    #[cfg(test)]
-    super::tests::record_theme(theme, &response, ui.clip_rect());
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -170,8 +166,6 @@ pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> e
     let response = ui
         .interact(rect, id, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    #[cfg(test)]
-    super::tests::record_discord_toggle(&response, ui.clip_rect());
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -236,8 +230,6 @@ impl FeedlessApp {
     }
 
     pub(crate) fn settings_popup(&mut self, ctx: &egui::Context) {
-        #[cfg(test)]
-        super::tests::reset_settings_records();
         self.settings_animation(ctx);
         if !self.settings_visible() {
             return;
@@ -363,7 +355,7 @@ impl FeedlessApp {
                                     });
                                     let scroll_style = column.spacing().scroll;
                                     column.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                                    let scroll = with_scroll_hover(
+                                    with_scroll_hover(
                                         column,
                                         egui::Id::new(("settings_channels", selected)),
                                         |ui, style| {
@@ -402,10 +394,6 @@ impl FeedlessApp {
                                         },
                                     );
                                     column.spacing_mut().scroll = scroll_style;
-                                    #[cfg(test)]
-                                    super::tests::record_settings_scroll(selected, &scroll, column);
-                                    #[cfg(not(test))]
-                                    let _ = scroll;
                                 }
                             });
                             if let Some((channel_id, selected)) = moved {
@@ -435,7 +423,7 @@ impl FeedlessApp {
                                 if presence_switch(ui, enabled).clicked() {
                                     self.set_discord_presence(!enabled);
                                 }
-                                if enabled && self.presence_app_id.is_none() {
+                                if enabled && self.presence.app_id.is_none() {
                                     ui.label(
                                         RichText::new(
                                             "Set FEEDLESS_DISCORD_APP_ID in .env or add discord_app_id.json beside the app",

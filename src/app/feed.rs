@@ -1,17 +1,18 @@
 //! feed selection, launch, and cancellation.
 
 use super::format::video_thumbnail_url;
-use super::{spawn_worker, ActiveJob, Event, FeedOwnerHandle, FeedlessApp, Status};
+use super::{spawn_worker, text, ActiveJob, CancelToken, Event, FeedlessApp, Status};
 use crate::{
-    data::model::{Video, VideoMetadata},
+    data::model::{merge_video_metadata, same_selection, Video, VideoMetadata},
     feed::{
         auth::{session_access, OAuthClient, Session},
         rss,
         youtube::fetch_video_metadata,
+        FeedError,
     },
     platform::logging,
 };
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use eframe::egui;
 use reqwest::blocking::Client;
 use std::{
@@ -24,18 +25,83 @@ use std::{
 };
 
 impl FeedlessApp {
+    /// a feed reply is accepted only from the refresh that is still current
+    /// and not cancelled.
     pub(super) fn owns_feed(&self, owner: &Arc<AtomicBool>) -> bool {
-        self.feed_owner
+        self.feed_cancel
             .as_ref()
-            .is_some_and(|current| current.cancellation.shares(owner))
+            .is_some_and(|current| current.shares(owner))
             && !owner.load(Ordering::Relaxed)
     }
 
     pub(super) fn cancel_feed(&mut self) {
-        self.feed_owner = None;
+        self.feed_cancel = None;
         if self.active_job == Some(ActiveJob::Feed) {
             self.active_job = None;
         }
+    }
+
+    pub(super) fn handle_feed(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        result: Result<(rss::FeedResult, Vec<String>), String>,
+        ctx: &egui::Context,
+    ) {
+        if !self.owns_feed(owner) {
+            return;
+        }
+        if self.active_job == Some(ActiveJob::Feed) {
+            self.active_job = None;
+        }
+        match result {
+            Ok((mut feed, selected)) if same_selection(&self.selected_channels, &selected) => {
+                if feed.successful_channels == 0 && !selected.is_empty() {
+                    logging::warn(
+                        "Couldn't refresh any selected channels; keeping the previous feed.",
+                    );
+                } else {
+                    merge_video_metadata(
+                        &mut feed.videos,
+                        self.videos
+                            .iter()
+                            .map(|video| VideoMetadata {
+                                video_id: video.video_id.clone(),
+                                duration: video.duration,
+                                view_count: video.view_count,
+                            })
+                            .collect(),
+                    );
+                    self.videos = feed.videos;
+                    self.retain_images();
+                    self.notice = None;
+                    if feed.failed_channels > 0 {
+                        logging::warn(format!(
+                            "{} channel{} couldn't be refreshed.",
+                            feed.failed_channels,
+                            if feed.failed_channels == 1 { "" } else { "s" }
+                        ));
+                    }
+                    self.error = None;
+                    self.persist_cache();
+                }
+            }
+            Ok(_) => self.load_feed(ctx),
+            Err(message) => self.set_status(Status::Error, message),
+        }
+    }
+
+    /// metadata for the feed that is still current only.
+    pub(super) fn handle_enriched(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        selected: &[String],
+        videos: Vec<VideoMetadata>,
+    ) {
+        if !self.owns_feed(owner) || !same_selection(&self.selected_channels, selected) {
+            return;
+        }
+        merge_video_metadata(&mut self.videos, videos);
+        self.persist_cache();
     }
 
     pub(super) fn load_feed(&mut self, ctx: &egui::Context) {
@@ -60,11 +126,11 @@ impl FeedlessApp {
             return;
         }
         self.cancel_feed();
-        let owner = FeedOwnerHandle::new();
-        let cancellation = owner.cancellation();
+        let cancel = CancelToken::new();
+        let cancellation = cancel.shared();
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
-        self.feed_owner = Some(owner);
+        self.feed_cancel = Some(cancel);
         self.active_job = Some(ActiveJob::Feed);
         logging::debug(format!(
             "refreshing the feed for {} channel(s)",
@@ -168,7 +234,7 @@ pub(super) fn spawn_feed(
         let result = client
             .as_ref()
             .map(|client| rss::fetch_feed(client, &selected, &cancellation))
-            .map_err(|error| error.to_string());
+            .map_err(text::feed);
         let feed = result.as_ref().ok().cloned();
         if tx
             .send(Event::Feed {
@@ -215,31 +281,32 @@ pub(super) fn run_metadata_operation(
     videos: &[Video],
     cancelled: &AtomicBool,
     gate: &Mutex<()>,
-    access: impl FnOnce() -> Result<String>,
-    fetch: impl FnOnce(&str, &[Video], &AtomicBool) -> Result<Vec<VideoMetadata>>,
-) -> Result<Vec<VideoMetadata>> {
+    access: impl FnOnce() -> Result<String, FeedError>,
+    fetch: impl FnOnce(&str, &[Video], &AtomicBool) -> Result<Vec<VideoMetadata>, FeedError>,
+) -> Result<Vec<VideoMetadata>, String> {
     if videos.is_empty() {
         return Ok(Vec::new());
     }
+    // enrichment failures never reach the user; they only end the operation.
     let _guard = gate
         .lock()
-        .map_err(|_| anyhow!("metadata operation gate unavailable"))?;
+        .map_err(|_| "metadata operation gate unavailable".to_owned())?;
     if cancelled.load(Ordering::Relaxed) {
-        return Err(anyhow!("metadata operation cancelled"));
+        return Err("metadata operation cancelled".to_owned());
     }
-    let access = access()?;
+    let access = access().map_err(|error| text::feed(&error))?;
     if cancelled.load(Ordering::Relaxed) {
-        return Err(anyhow!("metadata operation cancelled"));
+        return Err("metadata operation cancelled".to_owned());
     }
-    let metadata = fetch(&access, videos, cancelled)?;
+    let metadata = fetch(&access, videos, cancelled).map_err(|error| text::feed(&error))?;
     if cancelled.load(Ordering::Relaxed) {
-        return Err(anyhow!("metadata operation cancelled"));
+        return Err("metadata operation cancelled".to_owned());
     }
     Ok(metadata)
 }
 
 /// the Google Data API preset used by profile, subscriptions, and metadata.
-pub(super) fn data_api_client() -> Result<Client> {
+pub(super) fn data_api_client() -> Result<Client, FeedError> {
     Ok(crate::platform::net::http_client(
         crate::platform::net::HttpPreset::DataApi,
     )?)

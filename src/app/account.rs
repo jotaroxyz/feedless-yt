@@ -1,10 +1,11 @@
 //! account state, credentials, preferences, and their workers.
 
 use super::feed::data_api_client;
+use super::text;
 use super::{spawn_worker, ActiveJob, Event, FeedlessApp, LogoutOutcome, Screen, Status};
 use crate::{
     data::{
-        model::{LocalState, Profile},
+        model::{LocalState, Profile, Subscription},
         preferences::Preferences,
     },
     design::{
@@ -14,13 +15,17 @@ use crate::{
     feed::{
         auth::{login_flow, revoke_token, session_access, Credentials, OAuthClient, Session},
         youtube::{fetch_profile, fetch_subscriptions},
+        FeedError,
     },
-    platform::storage::{
-        clear_saved_feed, delete_credentials, load_preferences, preferences_path, save_credentials,
-        save_json,
+    platform::{
+        logging,
+        storage::{
+            clear_saved_feed, delete_credentials, load_preferences, preferences_path,
+            save_credentials, save_json, StorageError,
+        },
     },
 };
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use eframe::egui;
 use std::{
     path::PathBuf,
@@ -28,10 +33,103 @@ use std::{
 };
 
 impl FeedlessApp {
+    pub(super) fn handle_logged_in(
+        &mut self,
+        result: Result<(Session, String), String>,
+        ctx: &egui::Context,
+    ) {
+        self.active_job = None;
+        let refresh = std::mem::take(&mut self.pending_feed_refresh);
+        match result {
+            Ok((session, access_token)) => {
+                self.reset_account();
+                self.pending_feed_refresh = refresh;
+                self.session = Some(session);
+                self.screen = Screen::Feed;
+                logging::info("Connected to YouTube. Loading subscriptions…");
+                self.error = None;
+                self.persist_cache();
+                self.load_profile(ctx);
+                self.load_subscriptions_with_access(access_token, ctx);
+            }
+            Err(message) => {
+                self.set_status(Status::Error, message);
+                if refresh {
+                    self.load_feed(ctx);
+                }
+            }
+        }
+    }
+
+    /// a profile reply only lands for the session that asked for it.
+    pub(super) fn handle_profile(&mut self, refresh_token: &str, result: Result<Profile, String>) {
+        let Ok(profile) = result else {
+            return;
+        };
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.refresh_token == refresh_token)
+        {
+            return;
+        }
+        self.profile = profile;
+        self.retain_images();
+        self.persist_cache();
+    }
+
+    pub(super) fn handle_subscriptions(
+        &mut self,
+        result: Result<Vec<Subscription>, String>,
+        ctx: &egui::Context,
+    ) {
+        self.active_job = None;
+        let refresh = std::mem::take(&mut self.pending_feed_refresh) || result.is_ok();
+        match result {
+            Ok(items) => {
+                self.subscriptions = items;
+                self.subscriptions_imported = true;
+                let previous = self.selected_channels.len();
+                self.selected_channels
+                    .retain(|id| self.subscriptions.iter().any(|item| &item.channel_id == id));
+                if self.selected_channels.len() != previous {
+                    self.cancel_feed();
+                    self.videos.clear();
+                }
+                self.retain_images();
+                self.notice = None;
+                self.error = None;
+                self.persist_cache();
+            }
+            Err(message) => self.set_status(Status::Error, message),
+        }
+        if refresh {
+            self.load_feed(ctx);
+        }
+    }
+
+    pub(super) fn handle_logged_out(&mut self, outcome: LogoutOutcome) {
+        self.active_job = None;
+        self.reset_account();
+        self.close_player();
+        self.screen = Screen::Login;
+        self.settings_open = false;
+        self.profile_open = false;
+        self.cleanup_pending = outcome.cleanup_pending();
+        self.notice = None;
+        match outcome.message() {
+            Some(message) => self.set_status(Status::Error, message),
+            None => {
+                self.error = None;
+                logging::info("Signed out and cleared local app data.");
+            }
+        }
+    }
+
     pub(super) fn restore_sign_in(
         &mut self,
-        credentials: Result<Option<Credentials>>,
-        discover_client: impl FnOnce() -> Result<Option<OAuthClient>>,
+        credentials: Result<Option<Credentials>, StorageError>,
+        discover_client: impl FnOnce() -> Result<Option<OAuthClient>, StorageError>,
     ) {
         match credentials {
             Ok(Some(credentials)) => {
@@ -44,7 +142,7 @@ impl FeedlessApp {
             Ok(None) => {}
             Err(error) => self.set_status(
                 Status::Error,
-                format!("Could not read saved sign-in: {error}"),
+                format!("Could not read saved sign-in: {}", text::storage(&error)),
             ),
         }
         if self.client.is_none() {
@@ -52,8 +150,8 @@ impl FeedlessApp {
                 Ok(client) => self.client = client,
                 Err(error) => {
                     let message = match self.error.take() {
-                        Some(previous) => format!("{previous}\n{error}"),
-                        None => error.to_string(),
+                        Some(previous) => format!("{previous}\n{}", text::storage(&error)),
+                        None => text::storage(&error),
                     };
                     self.set_status(Status::Error, message);
                 }
@@ -101,7 +199,10 @@ impl FeedlessApp {
             .as_ref()
             .map(|path| save_json(path, &self.local_state()));
         if let Some(Err(error)) = saved {
-            self.set_status(Status::Error, format!("Could not save app data: {error}"));
+            self.set_status(
+                Status::Error,
+                format!("Could not save app data: {}", text::storage(&error)),
+            );
         }
     }
 
@@ -115,7 +216,10 @@ impl FeedlessApp {
                 self.preferences = Preferences::default();
                 self.set_status(
                     Status::PreferenceError,
-                    format!("Could not read theme preferences: {error}"),
+                    format!(
+                        "Could not read theme preferences: {}",
+                        text::storage(&error)
+                    ),
                 );
             }
         }
@@ -131,13 +235,13 @@ impl FeedlessApp {
 
     pub(super) fn save_preferences(&mut self) {
         let saved = preferences_path(&self.state_path)
-            .ok_or_else(|| anyhow!("app data directory is unavailable"))
+            .ok_or(StorageError::AppDataMissing)
             .and_then(|path| save_json(&path, &self.preferences));
         match saved {
             Ok(()) => self.preference_error = None,
             Err(error) => self.set_status(
                 Status::PreferenceError,
-                format!("Could not save preferences: {error}"),
+                format!("Could not save preferences: {}", text::storage(&error)),
             ),
         }
     }
@@ -172,7 +276,7 @@ impl FeedlessApp {
         self.error = None;
         self.pending_feed_refresh = false;
         self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
-        match &self.login_worker {
+        match &self.services.login_worker {
             Some(worker) => worker(client, tx),
             None => spawn_login(&self.ctx, client, tx),
         }
@@ -218,7 +322,7 @@ impl FeedlessApp {
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.active_job = Some(ActiveJob::Subscriptions);
-        match &self.subscription_worker {
+        match &self.services.subscription_worker {
             Some(worker) => worker(client, session, tx, ctx.clone()),
             None => spawn_subscriptions(client, session, tx, ctx.clone()),
         }
@@ -256,14 +360,17 @@ impl FeedlessApp {
 
 fn spawn_login(ctx: &egui::Context, client: OAuthClient, tx: Sender<Event>) {
     spawn_worker(ctx, move || {
-        let result = login_flow(&client).and_then(|(session, access_token)| {
-            save_credentials(&Credentials {
-                client,
-                refresh_token: session.refresh_token.clone(),
-            })?;
-            Ok((session, access_token))
-        });
-        let _ = tx.send(Event::LoggedIn(result.map_err(|error| error.to_string())));
+        let result = login_flow(&client)
+            .map_err(|error| text::feed(&error))
+            .and_then(|(session, access_token)| {
+                save_credentials(&Credentials {
+                    client,
+                    refresh_token: session.refresh_token.clone(),
+                })
+                .map_err(|error| text::storage(&error))?;
+                Ok((session, access_token))
+            });
+        let _ = tx.send(Event::LoggedIn(result));
     });
 }
 
@@ -279,7 +386,7 @@ fn spawn_profile(
                 let access = session_access(&client, &client_config, &session)?;
                 fetch_profile(&client, &access)
             })
-            .map_err(|error| error.to_string());
+            .map_err(|error| text::feed(&error));
         let _ = tx.send(Event::Profile {
             refresh_token: session.refresh_token,
             result,
@@ -289,11 +396,10 @@ fn spawn_profile(
 
 fn spawn_subscriptions_with_access(access_token: String, tx: Sender<Event>, ctx: egui::Context) {
     spawn_worker(&ctx, move || {
-        let result =
-            data_api_client().and_then(|client| fetch_subscriptions(&client, &access_token));
-        let _ = tx.send(Event::Subscriptions(
-            result.map_err(|error| error.to_string()),
-        ));
+        let result = data_api_client()
+            .and_then(|client| fetch_subscriptions(&client, &access_token))
+            .map_err(|error| text::feed(&error));
+        let _ = tx.send(Event::Subscriptions(result));
     });
 }
 
@@ -304,33 +410,33 @@ fn spawn_subscriptions(
     ctx: egui::Context,
 ) {
     spawn_worker(&ctx, move || {
-        let result = data_api_client().and_then(|client| {
-            let access = session_access(&client, &client_config, &session)?;
-            fetch_subscriptions(&client, &access)
-        });
-        let _ = tx.send(Event::Subscriptions(
-            result.map_err(|error| error.to_string()),
-        ));
+        let result = data_api_client()
+            .and_then(|client| {
+                let access = session_access(&client, &client_config, &session)?;
+                fetch_subscriptions(&client, &access)
+            })
+            .map_err(|error| text::feed(&error));
+        let _ = tx.send(Event::Subscriptions(result));
     });
 }
 
 pub(super) fn run_logout(
     refresh_token: Option<&str>,
-    revoke: impl FnOnce(&str) -> Result<()>,
-    clear_cache: impl FnOnce() -> Result<()>,
-    clear_credentials: impl FnOnce() -> Result<()>,
+    revoke: impl FnOnce(&str) -> Result<(), FeedError>,
+    clear_cache: impl FnOnce() -> std::io::Result<()>,
+    clear_credentials: impl FnOnce() -> Result<(), StorageError>,
 ) -> LogoutOutcome {
     let remote_error = refresh_token.and_then(|token| {
         revoke(token)
             .err()
-            .map(|error| format!("Google revocation failed: {error}"))
+            .map(|error| format!("Google revocation failed: {}", text::feed(&error)))
     });
     let cache_error = clear_cache()
         .err()
         .map(|error| format!("Could not clear local app data: {error}"));
     let credential_error = clear_credentials()
         .err()
-        .map(|error| format!("Could not clear saved sign-in: {error}"));
+        .map(|error| format!("Could not clear saved sign-in: {}", text::storage(&error)));
     LogoutOutcome {
         remote_error,
         cache_error,
@@ -348,7 +454,7 @@ fn spawn_logout(
         let outcome = run_logout(
             refresh_token.as_deref(),
             revoke_token,
-            || Ok(clear_saved_feed(&state_path)?),
+            || clear_saved_feed(&state_path),
             delete_credentials,
         );
         let _ = tx.send(Event::LoggedOut(outcome));

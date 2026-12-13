@@ -136,14 +136,8 @@ pub(in crate::app::ui) fn cookie_refresh_button(
 ) -> egui::Response {
     let (_, rect) = ui.allocate_space(Vec2::splat(24.0));
     let response = ui
-        .interact(
-            rect,
-            ui.make_persistent_id("cookie_refresh"),
-            egui::Sense::click(),
-        )
+        .interact(rect, egui::Id::new("cookie_refresh"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    #[cfg(test)]
-    super::tests::record_cookie_refresh(&response, ui.clip_rect());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -183,14 +177,8 @@ pub(in crate::app::ui) fn cookie_refresh_button(
 pub(in crate::app::ui) fn settings_close_button(ui: &mut egui::Ui) -> egui::Response {
     let (_, rect) = ui.allocate_space(Vec2::splat(32.0));
     let response = ui
-        .interact(
-            rect,
-            ui.make_persistent_id("settings_close"),
-            egui::Sense::click(),
-        )
+        .interact(rect, egui::Id::new("settings_close"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    #[cfg(test)]
-    super::tests::record_close(&response, ui.clip_rect());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close settings")
     });

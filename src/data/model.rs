@@ -1,4 +1,3 @@
-use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -160,7 +159,11 @@ pub(crate) struct VideoMetadata {
     pub(crate) view_count: Option<u64>,
 }
 
-pub(crate) fn validate_video_id(id: &str) -> Result<()> {
+/// a video ID that is not the 11-character YouTube form.
+#[derive(Debug)]
+pub(crate) struct InvalidVideoId;
+
+pub(crate) fn validate_video_id(id: &str) -> Result<(), InvalidVideoId> {
     if id.len() == 11
         && id
             .bytes()
@@ -168,7 +171,7 @@ pub(crate) fn validate_video_id(id: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(anyhow!("Invalid YouTube video ID"))
+        Err(InvalidVideoId)
     }
 }
 

@@ -1,11 +1,7 @@
 use super::support::{
-    settings_app, synthetic_login_failure, synthetic_path, synthetic_subscription_failure,
-    synthetic_video,
+    playing_state, settings_app, synthetic_path, synthetic_services, synthetic_video,
 };
-use crate::app::{
-    ActiveJob, CancelToken, Event, FeedOwnerHandle, FeedlessApp, LogoutOutcome, PlaybackState,
-    Screen,
-};
+use crate::app::{ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Screen};
 use crate::data::model::{Profile, Subscription};
 use crate::feed::auth::{OAuthClient, Session};
 use crate::platform::storage::{load_state, preferences_path};
@@ -31,12 +27,11 @@ fn opening_settings_refreshes_once_per_open_and_resumes_interrupted_feed_on_fail
                 selected_channels: HashSet::from(["invalid/channel".into()]),
                 videos: vec![synthetic_video("cached")],
                 active_job: refreshing.then_some(ActiveJob::Feed),
-                feed_owner: refreshing.then(FeedOwnerHandle::new),
-                subscription_worker: Some(Arc::new(synthetic_subscription_failure)),
-                login_worker: Some(Arc::new(synthetic_login_failure)),
+                feed_cancel: refreshing.then(CancelToken::new),
+                services: synthetic_services(),
                 ..Default::default()
             };
-            let cancelled = app.feed_owner.as_ref().map(FeedOwnerHandle::cancellation);
+            let cancelled = app.feed_cancel.as_ref().map(CancelToken::shared);
             let import = Some(if signed_in {
                 ActiveJob::Subscriptions
             } else {
@@ -60,7 +55,7 @@ fn opening_settings_refreshes_once_per_open_and_resumes_interrupted_feed_on_fail
             app.open_settings(&ctx);
             assert_eq!(app.active_job, job);
             app.close_settings(&ctx);
-            let owner = app.feed_owner.as_ref().unwrap().cancellation();
+            let owner = app.feed_cancel.as_ref().unwrap().shared();
             app.close_settings(&ctx);
             assert!(app.owns_feed(&owner));
             app.open_settings(&ctx);
@@ -90,9 +85,8 @@ fn opening_settings_preserves_login_import_and_logout_receivers() {
             event_rx: Some(rx),
             pending_feed_refresh: true,
             profile_open: true,
-            playing: Some(synthetic_video("playing")),
-            subscription_worker: Some(Arc::new(synthetic_subscription_failure)),
-            login_worker: Some(Arc::new(synthetic_login_failure)),
+            playback: Some(playing_state(synthetic_video("playing"))),
+            services: synthetic_services(),
             ..Default::default()
         };
         app.open_settings(&ctx);
@@ -100,7 +94,7 @@ fn opening_settings_preserves_login_import_and_logout_receivers() {
         assert_eq!(app.settings_open, job != ActiveJob::Logout);
         assert_eq!(app.profile_open, job == ActiveJob::Logout);
         assert!(
-            app.playing.is_some(),
+            app.playing().is_some(),
             "settings overlays, never closes, playback"
         );
         assert_eq!(app.active_job, Some(job));
@@ -136,7 +130,7 @@ fn closing_settings_during_login_retains_refresh_through_login_failure() {
     assert!(!app.pending_feed_refresh);
     assert_eq!(app.active_job, Some(ActiveJob::Feed));
     assert_eq!(app.error.as_deref(), Some("synthetic login failure"));
-    let refresh = app.feed_owner.as_ref().unwrap().cancellation();
+    let refresh = app.feed_cancel.as_ref().unwrap().shared();
     app.close_settings(&ctx);
     assert!(app.owns_feed(&refresh));
 }
@@ -168,13 +162,13 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
             let ctx = egui::Context::default();
             let path = synthetic_path("pending-feed");
             let (tx, rx) = mpsc::channel();
-            let old_owner = FeedOwnerHandle::new();
-            let old_cancelled = old_owner.cancellation();
+            let old_owner = CancelToken::new();
+            let old_cancelled = old_owner.shared();
             let mut app = FeedlessApp {
                 settings_open: true,
                 active_job: Some(ActiveJob::Subscriptions),
                 event_rx: Some(rx),
-                feed_owner: Some(old_owner),
+                feed_cancel: Some(old_owner),
                 selected_channels: HashSet::from(["invalid/old".into()]),
                 videos: vec![synthetic_video("old feed")],
                 state_path: Some(path.clone()),
@@ -216,7 +210,7 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
             } else {
                 assert_eq!(app.active_job, Some(ActiveJob::Feed));
                 assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
-                let owner = app.feed_owner.as_ref().unwrap().cancellation();
+                let owner = app.feed_cancel.as_ref().unwrap().shared();
                 app.load_feed(&ctx);
                 assert!(app.owns_feed(&owner));
                 let rx = app.event_rx.as_ref().unwrap();
@@ -269,17 +263,7 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
     let mut app = FeedlessApp {
         screen: Screen::Feed,
         state_path: Some(path.clone()),
-        playing: Some(synthetic_video("playing")),
-        playback: Some(PlaybackState {
-            cancel: CancelToken::new(),
-            result: None,
-            media: None,
-            subscriber_count: None,
-            fullscreen: false,
-            last_progress_save: None,
-            progress_anchor: None,
-            started_ms: 0,
-        }),
+        playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
     app.persist_cache();
@@ -290,7 +274,7 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
     app.open_settings(&ctx);
     assert!(app.settings_open);
     assert!(
-        app.playback.is_some() && app.playing.is_some(),
+        app.playback.is_some() && app.playing().is_some(),
         "settings must overlay the player, not close it"
     );
     assert!(app.client.is_none());
@@ -302,14 +286,14 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
 #[test]
 fn settings_preserves_player_state_and_logout_clears_it() {
     let mut app = FeedlessApp {
-        playing: Some(synthetic_video("example")),
+        playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
     app.open_settings(&egui::Context::default());
     assert!(app.settings_open);
-    assert!(app.playing.is_some(), "settings must overlay the player");
+    assert!(app.playing().is_some(), "settings must overlay the player");
     let (tx, rx) = mpsc::channel();
-    app.playing = Some(synthetic_video("example"));
+    app.playback = Some(playing_state(synthetic_video("example")));
     app.profile = Profile {
         name: "Example Channel".into(),
         photo_url: Some("https://example.com/avatar.png".into()),
@@ -317,7 +301,7 @@ fn settings_preserves_player_state_and_logout_clears_it() {
     app.event_rx = Some(rx);
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
     app.poll_events(&egui::Context::default());
-    assert!(app.playing.is_none());
+    assert!(app.playing().is_none());
     assert!(!app.settings_open);
     assert!(app.profile.photo_url.is_none());
     assert_eq!(app.profile.name, "YouTube");

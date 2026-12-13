@@ -1,5 +1,5 @@
 use super::support::synthetic_path;
-use crate::app::{ActiveJob, CancelToken, CookieSetup, FeedlessApp};
+use crate::app::{ActiveJob, CancelToken, CookieSetup, CookieState, FeedlessApp};
 use crate::data::preferences::Preferences;
 use crate::platform::storage::{load_preferences, preferences_path};
 use std::{
@@ -52,12 +52,15 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
             ..Default::default()
         },
         active_job: Some(ActiveJob::Feed),
-        cookie_setup: Some(CookieSetup { cancel, result }),
+        cookies: CookieState {
+            setup: Some(CookieSetup::new(cancel, result)),
+            ..Default::default()
+        },
         ..Default::default()
     };
     app.save_preferences();
     app.poll_cookie_setup();
-    assert!(app.cookie_setup.is_some());
+    assert!(app.cookies.setup.is_some());
     assert_eq!(
         app.preferences.cookies,
         crate::data::preferences::CookieSource::Edge
@@ -69,7 +72,7 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     .unwrap();
     app.poll_cookie_setup();
     assert_eq!(app.active_job, Some(ActiveJob::Feed));
-    assert!(app.cookie_setup.is_none());
+    assert!(app.cookies.setup.is_none());
     assert!(app
         .notice
         .as_deref()
@@ -90,10 +93,7 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     app.save_preferences();
     let saved = fs::read(preferences_path(&app.state_path).unwrap()).unwrap();
     let (tx, result) = mpsc::channel();
-    app.cookie_setup = Some(CookieSetup {
-        cancel: CancelToken::new(),
-        result,
-    });
+    app.cookies.setup = Some(CookieSetup::new(CancelToken::new(), result));
     tx.send(Err("synthetic setup failure".into())).unwrap();
     app.poll_cookie_setup();
     assert_eq!(app.error.as_deref(), Some("synthetic setup failure"));
@@ -110,11 +110,11 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     let (tx, result) = mpsc::channel();
     let cancel = CancelToken::new();
     let flag = cancel.shared();
-    app.cookie_setup = Some(CookieSetup { cancel, result });
+    app.cookies.setup = Some(CookieSetup::new(cancel, result));
     flag.store(true, Ordering::Release);
     tx.send(Ok("synthetic late success".into())).unwrap();
     app.poll_cookie_setup();
-    assert!(app.cookie_setup.is_none());
+    assert!(app.cookies.setup.is_none());
     assert_eq!(app.active_job, Some(ActiveJob::Feed));
     assert_eq!(
         app.preferences.cookies,

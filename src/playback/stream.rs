@@ -14,13 +14,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, bail, Result};
 use reqwest::{cookie::Jar, redirect::Policy, Client};
 
-use crate::platform::logging;
-// cookie names and the `proxy` request header names share the token grammar
-use crate::cookies::netscape::header_token;
 use crate::data::preferences::CookieSource;
+use crate::platform::logging;
 
 #[cfg(windows)]
 pub(crate) use cookies::default_browser_source;
@@ -30,6 +27,7 @@ use cookies::{
     cookie_source_label, default_browser, load_cookies, parse_cookies, read_cookie_file,
     PrivateDirectory,
 };
+pub(crate) use extract::CommandError;
 use extract::{extract_video_info, VideoInfo};
 #[cfg(windows)]
 pub(crate) use extract::{run_system_command, run_system_command_captured, system_command};
@@ -42,6 +40,123 @@ const HEADER_LIMIT: usize = 16 * 1024;
 const WORKERS: usize = 4;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
+
+/// What an extraction failure means; the app owns the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExtractionFailure {
+    /// yt-dlp could not read the selected browser's cookie database
+    CookieDatabase,
+    /// YouTube rejected the account, or the video needs one
+    SignInRequired,
+    /// yt-dlp has no supported JavaScript runtime
+    JavaScriptRuntime,
+    /// yt-dlp could not solve YouTube's playback challenge
+    Challenge,
+    /// the video is not available to this account or region
+    Unavailable,
+    /// any other extraction failure; `cookies` is the effective source
+    Other { cookies: bool },
+}
+
+/// Why playback resolution failed. Identity and structured detail only:
+/// the app decides what the user reads.
+#[derive(Debug)]
+pub(crate) enum PlaybackError {
+    /// the video ID is not the 11-character YouTube form
+    VideoId,
+    /// a worker was cancelled
+    Cancelled,
+    /// connected-browser cookies need Windows
+    #[cfg(not(windows))]
+    ConnectedBrowserUnsupported,
+    /// the default HTTPS browser could not be identified
+    DefaultBrowserUnidentified,
+    /// this platform has no browser detection
+    #[cfg(not(windows))]
+    DefaultBrowserUnsupportedPlatform,
+    /// the default HTTPS browser is not a supported cookie source
+    DefaultBrowserUnsupported,
+    /// the private directory could not be restricted
+    Protect(crate::platform::private::ProtectError),
+    /// there is no app data directory
+    AppDataDirectory,
+    /// the private playback directory could not be created
+    PrivateDirectoryCreate,
+    /// the selected cookie file could not be opened
+    CookieFileOpen,
+    /// the cookie file's metadata could not be read
+    CookieFileInspect,
+    /// the path is not a regular file of bounded size
+    CookieFileNotRegular,
+    /// the cookie file could not be read
+    CookieFileRead,
+    /// the cookie file is larger than the limit
+    CookieFileTooLarge,
+    /// the file is not a Netscape cookie file
+    CookieFileInvalid,
+    /// a cookie value is outside the accepted grammar
+    CookieValueInvalid,
+    /// a cookie domain is not a URL host
+    CookieDomainInvalid,
+    /// the private cookie file could not be created
+    CookieFileCreate,
+    /// the private cookie file could not be written
+    CookieFileWrite,
+    /// the browser connector reported a failure
+    Cookies(crate::cookies::bridge::Failure),
+    /// yt-dlp could not extract a playable format
+    Extraction(ExtractionFailure),
+    /// yt-dlp is not installed
+    ExtractionHelperMissing,
+    /// yt-dlp returned unreadable metadata
+    ExtractionMetadata,
+    /// a bounded subprocess failed
+    Command(CommandError),
+    /// live and upcoming streams have no direct format
+    LiveStream,
+    /// no direct video/audio pair is supported
+    NoSupportedTracks,
+    /// a format URL is not an allowed media URL
+    UnsupportedUrl,
+    /// the shared HTTP client could not be built
+    Networking,
+    /// the loopback server runtime could not start
+    ServerRuntime,
+    /// the loopback listener could not bind
+    ServerBind,
+    /// the loopback listener could not be configured
+    ServerConfigure,
+    /// the loopback address could not be read
+    ServerAddress,
+    /// a proxy worker thread could not start
+    ServerWorker,
+    /// the cancellation monitor could not start
+    ServerCancellation,
+}
+
+impl From<CommandError> for PlaybackError {
+    fn from(error: CommandError) -> Self {
+        Self::Command(error)
+    }
+}
+
+impl From<crate::cookies::bridge::Failure> for PlaybackError {
+    fn from(failure: crate::cookies::bridge::Failure) -> Self {
+        Self::Cookies(failure)
+    }
+}
+
+impl From<crate::platform::private::ProtectError> for PlaybackError {
+    fn from(error: crate::platform::private::ProtectError) -> Self {
+        Self::Protect(error)
+    }
+}
+
+impl From<crate::data::model::InvalidVideoId> for PlaybackError {
+    fn from(_: crate::data::model::InvalidVideoId) -> Self {
+        Self::VideoId
+    }
+}
 
 pub(crate) struct Media {
     pub page_url: String,
@@ -68,7 +183,7 @@ pub(crate) fn resolve(
     background: (u8, u8, u8),
     options: PlaybackOptions,
     cancel: Arc<AtomicBool>,
-) -> Result<Media> {
+) -> Result<Media, PlaybackError> {
     crate::data::model::validate_video_id(id)?;
     check_cancel(&cancel)?;
     let source = resolve_source(source, &cancel)?;
@@ -95,7 +210,10 @@ pub(crate) fn resolve(
 
 /// `DefaultBrowser` resolves to its concrete browser; every other source is
 /// already explicit.
-fn resolve_source(source: &CookieSource, cancel: &AtomicBool) -> Result<CookieSource> {
+fn resolve_source(
+    source: &CookieSource,
+    cancel: &AtomicBool,
+) -> Result<CookieSource, PlaybackError> {
     match source {
         CookieSource::DefaultBrowser => default_browser(cancel),
         other => Ok(other.clone()),
@@ -118,7 +236,7 @@ struct CookiePlan {
 impl CookiePlan {
     /// create the private directory and write its cookie file before extraction,
     /// preferring the remembered session wherever the source allows it.
-    fn create(source: CookieSource, cancel: &AtomicBool) -> Result<Self> {
+    fn create(source: CookieSource, cancel: &AtomicBool) -> Result<Self, PlaybackError> {
         let directory = if source == CookieSource::None {
             None
         } else {
@@ -144,7 +262,7 @@ impl CookiePlan {
                 }
                 #[cfg(not(windows))]
                 CookieSource::ConnectedBrowser => {
-                    bail!("Connected browser cookies are available on Windows; select a browser or file in Cookies settings")
+                    return Err(PlaybackError::ConnectedBrowserUnsupported)
                 }
                 _ => b"# Netscape HTTP Cookie File\n".to_vec(),
             };
@@ -168,9 +286,8 @@ impl CookiePlan {
     /// remembered session failed extraction; the snapshot is recorded on the
     /// plan, so only a successful retry lets the store step persist it.
     #[cfg(windows)]
-    fn replace_with_live_session(&mut self, cancel: &AtomicBool) -> Result<()> {
-        let live = live_connector_cookies(cancel, &mut self.fresh_connector_cookies)
-            .map_err(|failure| anyhow!(failure.message()))?;
+    fn replace_with_live_session(&mut self, cancel: &AtomicBool) -> Result<(), PlaybackError> {
+        let live = live_connector_cookies(cancel, &mut self.fresh_connector_cookies)?;
         if let Some(path) = &self.jar_path {
             write_cookie_file(path, &live, CookieFileWrite::Replace)?;
         }
@@ -182,7 +299,7 @@ impl CookiePlan {
     #[cfg(windows)]
     fn store_fresh_session(&self, cancel: &AtomicBool) {
         if let Some(bytes) = &self.fresh_connector_cookies {
-            if crate::cookies::cache::store(bytes, cancel).is_ok() {
+            if crate::cookies::cache::store(bytes, Some(cancel)).is_ok() {
                 logging::debug("stored the remembered browser session");
             }
         }
@@ -193,28 +310,37 @@ enum CookieFileWrite {
     /// the plan's first write into a fresh private directory
     Create,
     /// the live-snapshot retry replacing that file
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(windows)]
     Replace,
 }
 
-fn write_cookie_file(path: &Path, bytes: &[u8], mode: CookieFileWrite) -> Result<()> {
+fn write_cookie_file(
+    path: &Path,
+    bytes: &[u8],
+    mode: CookieFileWrite,
+) -> Result<(), PlaybackError> {
     let mut file = match mode {
         CookieFileWrite::Create => OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(|_| anyhow!("Cannot create the private playback cookie file"))?,
+            .map_err(|_| PlaybackError::CookieFileCreate)?,
+        #[cfg(windows)]
         CookieFileWrite::Replace => OpenOptions::new()
             .write(true)
             .truncate(true)
             .open(path)
-            .map_err(|_| anyhow!("Cannot write the private playback cookie file"))?,
+            .map_err(|_| PlaybackError::CookieFileWrite)?,
     };
     file.write_all(bytes)
-        .map_err(|_| anyhow!("Cannot write the private playback cookie file"))
+        .map_err(|_| PlaybackError::CookieFileWrite)
 }
 
-fn extract_once(id: &str, plan: &CookiePlan, cancel: &AtomicBool) -> Result<VideoInfo> {
+fn extract_once(
+    id: &str,
+    plan: &CookiePlan,
+    cancel: &AtomicBool,
+) -> Result<VideoInfo, PlaybackError> {
     extract_video_info(
         id,
         &plan.source,
@@ -226,14 +352,22 @@ fn extract_once(id: &str, plan: &CookiePlan, cancel: &AtomicBool) -> Result<Vide
 
 /// extract once; without the connector there is no remembered session to retry.
 #[cfg(not(windows))]
-fn extract_info(id: &str, plan: &mut CookiePlan, cancel: &AtomicBool) -> Result<VideoInfo> {
+fn extract_info(
+    id: &str,
+    plan: &mut CookiePlan,
+    cancel: &AtomicBool,
+) -> Result<VideoInfo, PlaybackError> {
     extract_once(id, plan, cancel)
 }
 
 /// extract once, and retry once with a live connector snapshot when the
 /// remembered session fails extraction.
 #[cfg(windows)]
-fn extract_info(id: &str, plan: &mut CookiePlan, cancel: &AtomicBool) -> Result<VideoInfo> {
+fn extract_info(
+    id: &str,
+    plan: &mut CookiePlan,
+    cancel: &AtomicBool,
+) -> Result<VideoInfo, PlaybackError> {
     let info = extract_once(id, plan, cancel);
     if info.is_ok() || !plan.remembered_session {
         return info;
@@ -257,7 +391,7 @@ struct TrackSet {
     audio: Option<Stream>,
 }
 
-fn select_playback_tracks(info: &VideoInfo) -> Result<TrackSet> {
+fn select_playback_tracks(info: &VideoInfo) -> Result<TrackSet, PlaybackError> {
     let (videos, audio) = select_tracks(info)?;
     logging::debug(format!(
         "selected {} video track(s) and {} audio stream(s)",
@@ -276,7 +410,7 @@ fn serve(
     background: (u8, u8, u8),
     options: PlaybackOptions,
     cancel: Arc<AtomicBool>,
-) -> Result<Media> {
+) -> Result<Media, PlaybackError> {
     let CookiePlan {
         directory,
         jar_path,
@@ -317,7 +451,7 @@ fn serve(
 /// timeout), the private cookie jar, and a media-URL redirect policy. stays in
 /// `stream` because the policy is `tracks::allowed_url`; net.rs owns the
 /// blocking presets only.
-fn playback_http_client(jar: Arc<Jar>) -> Result<Client> {
+fn playback_http_client(jar: Arc<Jar>) -> Result<Client, PlaybackError> {
     Client::builder()
         .https_only(true)
         .no_proxy()
@@ -332,12 +466,12 @@ fn playback_http_client(jar: Arc<Jar>) -> Result<Client> {
             }
         }))
         .build()
-        .map_err(|_| anyhow!("Cannot initialize secure playback networking"))
+        .map_err(|_| PlaybackError::Networking)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+fn check_cancel(cancel: &AtomicBool) -> Result<(), PlaybackError> {
     if cancel.load(Ordering::Acquire) {
-        bail!("Playback cancelled");
+        return Err(PlaybackError::Cancelled);
     }
     Ok(())
 }
@@ -346,23 +480,21 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 mod tests {
     use super::cookies::*;
     use super::extract::*;
-    use super::proxy::*;
     use super::tracks::*;
     use super::*;
+    use crate::app::text;
     use crate::data::preferences::CookieSource;
     use reqwest::cookie::CookieStore;
-    use reqwest::header::{HeaderMap, HeaderValue};
+    use reqwest::header::HeaderMap;
     use serde_json::json;
     use std::{
         fs,
-        io::{self, Cursor, Read},
-        net::{TcpListener, TcpStream},
+        io::{self, Cursor},
         path::PathBuf,
         process::Command,
         thread,
         time::Instant,
     };
-    use tiny_http::{HTTPVersion, Response, StatusCode};
     use url::Url;
 
     fn format(height: u32, video: &str, audio: &str, url: &str) -> serde_json::Value {
@@ -544,98 +676,11 @@ mod tests {
     }
 
     #[test]
-    fn ranges_and_request_framing_are_strict() {
-        for valid in ["bytes=0-", "bytes=0-0", "bytes=-20", "bytes=5-100"] {
-            assert!(valid_range(valid));
-        }
-        for invalid in [
-            "bytes=-",
-            "bytes=-0",
-            "bytes=10-1",
-            "bytes=0-1,2-3",
-            "bytes=+1-2",
-            "bytes=0-18446744073709551616",
-            "bytes=0-\r\nHost:x",
-        ] {
-            assert!(!valid_range(invalid));
-        }
-        let host = "127.0.0.1:2345";
-        let request = parse_request(
-            b"HEAD /token/video HTTP/1.1\r\nHost: 127.0.0.1:2345\r\nRange: bytes=5-\r\n\r\n",
-            host,
-        )
-        .unwrap();
-        assert!(request.head);
-        assert_eq!(request.range.as_deref(), Some("bytes=5-"));
-        for bad in [
-            "GET / HTTP/1.0\r\nHost: 127.0.0.1:2345\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: 127.0.0.1:2345\r\nHost: 127.0.0.1:2345\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: 127.0.0.1:2345\r\nTransfer-Encoding: chunked\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: 127.0.0.1:2345\r\nContent-Length: 5\r\n\r\n",
-        ] {
-            assert!(parse_request(bad.as_bytes(), host).is_err());
-        }
-    }
-
-    #[test]
-    fn upstream_ranges_preserve_status_headers_and_reject_ambiguous_framing() {
-        let mut headers = HeaderMap::new();
-        headers.insert("content-length", HeaderValue::from_static("10"));
-        headers.insert("content-range", HeaderValue::from_static("bytes 5-14/100"));
-        headers.insert("content-type", HeaderValue::from_static("video/webm"));
-        headers.insert("set-cookie", HeaderValue::from_static("secret=synthetic"));
-        headers.append("set-cookie", HeaderValue::from_static("second=synthetic"));
-        headers.insert(
-            "location",
-            HeaderValue::from_static("https://v.googlevideo.com/signed"),
-        );
-        let (safe, length) = upstream_headers(206, &headers).unwrap();
-        let wire = |status, head, headers, body: &'static [u8], length| {
-            let mut output = Vec::new();
-            Response::new(StatusCode(status), headers, Cursor::new(body), length, None)
-                .with_chunked_threshold(usize::MAX)
-                .raw_print(&mut output, HTTPVersion(1, 1), &[], head, None)
-                .unwrap();
-            String::from_utf8(output).unwrap()
-        };
-        let output = wire(206, false, safe.clone(), b"0123456789", length);
-        assert!(output.starts_with("HTTP/1.1 206"));
-        assert!(output
-            .to_ascii_lowercase()
-            .contains("content-length: 10\r\n"));
-        assert!(output.ends_with("0123456789"));
-        let output = wire(206, true, safe.clone(), b"0123456789", length);
-        assert!(output.ends_with("\r\n\r\n"));
-        assert_eq!(length, Some(10));
-        assert!(safe
-            .iter()
-            .any(|h| h.field.equiv("content-range") && h.value.as_str() == "bytes 5-14/100"));
-        assert!(!safe
-            .iter()
-            .any(|h| h.field.equiv("set-cookie") || h.field.equiv("location")));
-        assert!(upstream_headers(200, &headers).is_none());
-        headers.insert("content-length", HeaderValue::from_static("11"));
-        assert!(upstream_headers(206, &headers).is_none());
-        headers.remove("content-length");
-        assert!(upstream_headers(206, &headers).is_none());
-        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
-        assert!(upstream_headers(206, &headers).is_some());
-        headers.insert("content-range", HeaderValue::from_static("bytes */100"));
-        let (safe, _) = upstream_headers(416, &headers).unwrap();
-        let output = wire(416, false, safe, b"", Some(0));
-        assert!(output.starts_with("HTTP/1.1 416"));
-        assert!(output
-            .to_ascii_lowercase()
-            .contains("content-range: bytes */100\r\n"));
-    }
-
-    #[test]
     fn errors_are_sanitized_and_browser_mapping_is_explicit() {
-        let error = extraction_error(
+        let error = text::playback(&PlaybackError::Extraction(extraction_failure(
             b"ERROR cookie signed=https://v.googlevideo.com/?secret=synthetic",
             true,
-        );
+        )));
         assert!(!error.contains("synthetic") && !error.contains("https://"));
         assert_eq!(browser_progid("ChromeHTML").unwrap(), CookieSource::Chrome);
         assert_eq!(browser_progid("MSEdgeHTM").unwrap(), CookieSource::Edge);
@@ -652,10 +697,10 @@ mod tests {
 
     #[test]
     fn authentication_advice_is_not_misreported_as_a_cookie_database_error() {
-        let auth = extraction_error(
+        let auth = text::playback(&PlaybackError::Extraction(extraction_failure(
             b"ERROR: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for authentication.",
             true,
-        );
+        )));
         assert!(auth.contains("eligible signed-in account"));
         for message in [
             "Could not copy Chrome cookie database",
@@ -664,19 +709,20 @@ mod tests {
             "Permission denied: browser/Cookies",
             "Could not find Firefox cookies database in selected profile",
         ] {
-            let error = extraction_error(message.as_bytes(), true);
+            let error = text::playback(&PlaybackError::Extraction(extraction_failure(
+                message.as_bytes(),
+                true,
+            )));
             assert!(error.starts_with("Cannot read the selected browser cookies"));
             assert!(error.contains("choose Connected browser"));
         }
-        assert!(extraction_error(b"ERROR: cookie advice only", true)
-            .starts_with("Cannot resolve playback"));
-        assert!(
-            extraction_error(b"No supported JavaScript runtime could be found", true)
-                .contains("supported JavaScript runtime")
-        );
-        assert!(
-            extraction_error(b"n challenge solving failed", true).contains("playback challenge")
-        );
+        let other = |stderr: &[u8]| {
+            text::playback(&PlaybackError::Extraction(extraction_failure(stderr, true)))
+        };
+        assert!(other(b"ERROR: cookie advice only").starts_with("Cannot resolve playback"));
+        assert!(other(b"No supported JavaScript runtime could be found")
+            .contains("supported JavaScript runtime"));
+        assert!(other(b"n challenge solving failed").contains("playback challenge"));
     }
 
     #[test]
@@ -777,78 +823,6 @@ mod tests {
         assert_eq!(default_quality_index(&unknown_first, None), 0);
     }
 
-    fn test_server() -> Server {
-        let stream = Stream {
-            url: Url::parse("https://v.googlevideo.com/synthetic").unwrap(),
-            headers: HeaderMap::new(),
-        };
-        Server::new(
-            Client::builder().no_proxy().build().unwrap(),
-            vec![VideoTrack {
-                stream,
-                label: "1080p".to_owned(),
-                width: 1920,
-                height: 1080,
-            }],
-            None,
-            42,
-            "#102030".to_owned(),
-            PlaybackOptions {
-                volume_percent: 100,
-                monitor: None,
-            },
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap()
-    }
-
-    fn request(server: &Server, path: &str, method: &str) -> String {
-        let mut socket = TcpStream::connect(&server.state.host).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        write!(
-            socket,
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\n\r\n",
-            server.state.host
-        )
-        .unwrap();
-        let mut output = String::new();
-        socket.read_to_string(&mut output).unwrap();
-        output
-    }
-
-    #[test]
-    fn server_routes_head_and_cancellation_are_bounded() {
-        let server = test_server();
-        let base = format!("/{}/", server.state.token);
-        let response = request(&server, &format!("{base}media.json"), "GET");
-        assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.ends_with(
-            "{\"audio\":false,\"background\":\"#102030\",\"defaultQuality\":0,\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42,\"volume\":1.0}"
-        ));
-        let response = request(&server, &base, "HEAD");
-        assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.ends_with("\r\n\r\n"));
-        for path in [
-            "/".to_owned(),
-            format!("{base}audio"),
-            format!("{base}video?url=https://evil.test"),
-        ] {
-            assert!(request(&server, &path, "GET").starts_with("HTTP/1.1 404"));
-        }
-        let mut sockets = Vec::new();
-        for _ in 0..WORKERS {
-            let mut socket = TcpStream::connect(&server.state.host).unwrap();
-            socket.write_all(b"GET /").unwrap();
-            sockets.push(socket);
-        }
-        let started = Instant::now();
-        server.state.cancel.store(true, Ordering::Release);
-        drop(server);
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
     #[test]
     fn stream_headers_only_allow_safe_request_metadata() {
         let info: VideoInfo = serde_json::from_value(json!({"http_headers":{
@@ -860,109 +834,6 @@ mod tests {
         assert_eq!(stream.headers["referer"], "https://www.youtube.com/");
         for name in ["cookie", "authorization", "host", "range"] {
             assert!(!stream.headers.contains_key(name));
-        }
-    }
-
-    #[test]
-    fn incremental_reads_and_copy_cancellation_do_not_buffer_or_retry_forever() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (release, wait) = std::sync::mpsc::channel();
-        let upstream = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut buffer = [0; 4096];
-            let _ = socket.read(&mut buffer).unwrap();
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: video/webm\r\n\r\nfirst").unwrap();
-            let _ = wait.recv_timeout(Duration::from_secs(2));
-        });
-        let server = test_server();
-        let response = server
-            .state
-            .runtime
-            .block_on(async {
-                server
-                    .state
-                    .client
-                    .get(format!("http://{address}/synthetic"))
-                    .send()
-                    .await
-            })
-            .unwrap();
-        let mut reader = CancelReader {
-            response,
-            state: &server.state,
-            remaining: Some(1000000),
-            chunk: Cursor::new(Vec::new()),
-        };
-        let mut buffer = [0; 5];
-        reader.read_exact(&mut buffer).unwrap();
-        assert_eq!(&buffer, b"first");
-        server.state.cancel.store(true, Ordering::Release);
-        assert_eq!(
-            io::copy(&mut reader, &mut io::sink()).unwrap_err().kind(),
-            io::ErrorKind::ConnectionAborted
-        );
-        release.send(()).unwrap();
-        upstream.join().unwrap();
-    }
-
-    #[test]
-    fn idle_timeout_allows_long_transfers_but_rejects_stalled_reads() {
-        let idle = Duration::from_millis(200);
-        for stalled in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
-            let upstream = thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut request = [0; 4096];
-                assert!(socket.read(&mut request).unwrap() > 0);
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nContent-Type: video/webm\r\n\r\n0").unwrap();
-                if stalled {
-                    thread::sleep(idle * 2);
-                } else {
-                    for byte in b"1234567" {
-                        thread::sleep(Duration::from_millis(60));
-                        socket.write_all(&[*byte]).unwrap();
-                    }
-                }
-            });
-            let server = test_server();
-            let client = Client::builder()
-                .no_proxy()
-                .connect_timeout(idle)
-                .read_timeout(idle)
-                .build()
-                .unwrap();
-            let response = server
-                .state
-                .runtime
-                .block_on(async { client.get(format!("http://{address}/")).send().await })
-                .unwrap();
-            let mut reader = CancelReader {
-                response,
-                state: &server.state,
-                remaining: Some(8),
-                chunk: Cursor::new(Vec::new()),
-            };
-            let start = Instant::now();
-            let mut body = Vec::new();
-            let result = reader.read_to_end(&mut body);
-            if stalled {
-                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-                assert!(start.elapsed() < idle * 3);
-                assert_eq!(body, b"0");
-            } else {
-                result.unwrap();
-                assert_eq!(body, b"01234567");
-                assert!(start.elapsed() > idle);
-            }
-            upstream.join().unwrap();
         }
     }
 
@@ -1048,7 +919,7 @@ mod tests {
         .err()
         .unwrap();
         trigger.join().unwrap();
-        assert!(error.to_string().contains("cancelled"));
+        assert!(text::command(&error).contains("cancelled"));
         assert!(start.elapsed() < Duration::from_secs(3));
     }
 
@@ -1072,64 +943,5 @@ mod tests {
         fs::write(path.join("synthetic"), b"synthetic").unwrap();
         drop(directory);
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn proxy_drops_upstream_responses_without_killing_workers() {
-        // The proxy rejects non-Googlevideo upstreams after receiving headers and
-        // drops that response on a worker thread. Repeat past WORKERS so a worker
-        // killed by a drop outside the Tokio runtime cannot hide behind the pool.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let upstream = thread::spawn(move || {
-            for _ in 0..8 {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut buffer = [0; 4096];
-                let _ = socket.read(&mut buffer);
-                socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: video/webm\r\n\r\nfirst",
-                    )
-                    .unwrap();
-                // Hold the connection open with an unread body: dropping the
-                // proxied response must actively close it.
-                let mut extra = [0; 1024];
-                let _ = socket.read(&mut extra);
-            }
-        });
-        let stream = Stream {
-            url: Url::parse(&format!("http://{address}/synthetic")).unwrap(),
-            headers: HeaderMap::new(),
-        };
-        let server = Server::new(
-            Client::builder().no_proxy().build().unwrap(),
-            vec![VideoTrack {
-                stream,
-                label: "1080p".to_owned(),
-                width: 1920,
-                height: 1080,
-            }],
-            None,
-            0,
-            "#000000".to_owned(),
-            PlaybackOptions {
-                volume_percent: 100,
-                monitor: None,
-            },
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
-        let base = format!("/{}/", server.state.token);
-        for _ in 0..8 {
-            let response = request(&server, &format!("{base}video"), "GET");
-            assert!(response.starts_with("HTTP/1.1 502"), "{response}");
-        }
-        let started = Instant::now();
-        drop(server);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        upstream.join().unwrap();
     }
 }

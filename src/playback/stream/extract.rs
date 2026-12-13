@@ -10,11 +10,41 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 
-use super::{check_cancel, ERROR_LIMIT, OUTPUT_LIMIT};
+use super::{check_cancel, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT};
 use crate::data::preferences::CookieSource;
+
+/// Why a bounded subprocess failed. Identity only: callers choose the text.
+#[derive(Debug)]
+pub(crate) enum CommandError {
+    /// the caller's worker was cancelled
+    Cancelled,
+    /// the process could not be started
+    Start,
+    /// the child's stdout pipe was unavailable
+    OutputPipe,
+    /// the child's stderr pipe was unavailable
+    ErrorPipe,
+    /// the stdout reader thread could not be started
+    OutputReader,
+    /// the stderr reader thread could not be started
+    ErrorReader,
+    /// the child wrote more than the caller's limit
+    OutputLimit,
+    /// the child outlived the caller's deadline
+    Timeout,
+    /// the exit status could not be read
+    Wait,
+    /// a reader thread's bounded output was unreadable
+    UnreadableOutput,
+    /// a reader thread's bounded errors were unreadable
+    UnreadableErrors,
+    /// a Windows system tool was not found
+    SystemTools,
+    /// the process exited unsuccessfully
+    Exited,
+}
 
 pub(super) fn extract_video_info(
     id: &str,
@@ -22,7 +52,7 @@ pub(super) fn extract_video_info(
     jar_path: Option<&Path>,
     directory: Option<&Path>,
     cancel: &AtomicBool,
-) -> Result<VideoInfo> {
+) -> Result<VideoInfo, PlaybackError> {
     let mut command = Command::new(yt_dlp_executable()?);
     command.args([
         "--ignore-config",
@@ -58,14 +88,13 @@ pub(super) fn extract_video_info(
         ERROR_LIMIT,
     )?;
     if !output.success {
-        bail!(extraction_error(
+        return Err(PlaybackError::Extraction(extraction_failure(
             &output.stderr,
-            *source != CookieSource::None
-        ));
+            *source != CookieSource::None,
+        )));
     }
     check_cancel(cancel)?;
-    serde_json::from_slice(&output.stdout)
-        .map_err(|_| anyhow!("yt-dlp returned invalid video metadata; update yt-dlp and retry"))
+    serde_json::from_slice(&output.stdout).map_err(|_| PlaybackError::ExtractionMetadata)
 }
 
 pub(super) fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
@@ -78,7 +107,7 @@ pub(super) fn browser_cookie_args(source: &CookieSource) -> &'static [&'static s
     }
 }
 
-fn yt_dlp_executable() -> Result<PathBuf> {
+fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
     let executable = if cfg!(windows) {
         "yt-dlp.exe"
     } else {
@@ -99,7 +128,7 @@ fn yt_dlp_executable() -> Result<PathBuf> {
             }
         }
     }
-    bail!("Install yt-dlp beside the application or on PATH, then retry playback")
+    Err(PlaybackError::ExtractionHelperMissing)
 }
 
 pub(super) struct Output {
@@ -134,8 +163,8 @@ pub(super) fn capture(
     timeout: Duration,
     stdout_limit: usize,
     stderr_limit: usize,
-) -> Result<Output> {
-    check_cancel(cancel)?;
+) -> Result<Output, CommandError> {
+    check_cancel(cancel).map_err(|_| CommandError::Cancelled)?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -145,19 +174,14 @@ pub(super) fn capture(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut process = crate::platform::process::OwnedChild::spawn(command).map_err(|_| {
-        anyhow!("Cannot start playback helper; check its installation and permissions")
-    })?;
+    let mut process =
+        crate::platform::process::OwnedChild::spawn(command).map_err(|_| CommandError::Start)?;
     let stdout = process
         .child
         .stdout
         .take()
-        .ok_or_else(|| anyhow!("Cannot read playback helper output"))?;
-    let stderr = process
-        .child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow!("Cannot read playback helper errors"))?;
+        .ok_or(CommandError::OutputPipe)?;
+    let stderr = process.child.stderr.take().ok_or(CommandError::ErrorPipe)?;
     let overflow = Arc::new(AtomicBool::new(false));
     let flag = overflow.clone();
     let out = thread::Builder::new()
@@ -167,7 +191,7 @@ pub(super) fn capture(
         Ok(handle) => handle,
         Err(_) => {
             let _ = process.terminate();
-            bail!("Cannot start playback output reader");
+            return Err(CommandError::OutputReader);
         }
     };
     let flag = overflow.clone();
@@ -179,28 +203,24 @@ pub(super) fn capture(
         Err(_) => {
             let _ = process.terminate();
             let _ = out.join();
-            bail!("Cannot start playback error reader");
+            return Err(CommandError::ErrorReader);
         }
     };
     let deadline = Instant::now() + timeout;
     let result = loop {
         if cancel.load(Ordering::Acquire) {
-            break Err(anyhow!("Playback cancelled"));
+            break Err(CommandError::Cancelled);
         }
         if overflow.load(Ordering::Acquire) {
-            break Err(anyhow!(
-                "Playback helper output exceeded the safety limit; update yt-dlp and retry"
-            ));
+            break Err(CommandError::OutputLimit);
         }
         if Instant::now() >= deadline {
-            break Err(anyhow!(
-                "Playback helper timed out; check the connection and Cookies setting"
-            ));
+            break Err(CommandError::Timeout);
         }
         match process.child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
             Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => break Err(anyhow!("Cannot wait for the playback helper")),
+            Err(_) => break Err(CommandError::Wait),
         }
     };
     // descendants can retain pipe handles even after the main process exits.
@@ -211,12 +231,12 @@ pub(super) fn capture(
     let stdout = stdout
         .ok()
         .and_then(|r| r.ok())
-        .ok_or_else(|| anyhow!("Cannot read bounded playback helper output"))?;
+        .ok_or(CommandError::UnreadableOutput)?;
     let stderr = stderr
         .ok()
         .and_then(|r| r.ok())
-        .ok_or_else(|| anyhow!("Cannot read bounded playback helper errors"))?;
-    check_cancel(cancel)?;
+        .ok_or(CommandError::UnreadableErrors)?;
+    check_cancel(cancel).map_err(|_| CommandError::Cancelled)?;
     Ok(Output {
         stdout,
         stderr,
@@ -224,7 +244,7 @@ pub(super) fn capture(
     })
 }
 
-pub(super) fn extraction_error(stderr: &[u8], cookies: bool) -> &'static str {
+pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFailure {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if text.contains("could not copy chrome cookie database")
         || text.contains("could not copy edge cookie database")
@@ -238,7 +258,7 @@ pub(super) fn extraction_error(stderr: &[u8], cookies: bool) -> &'static str {
         || text.contains("access is denied")
             && (text.contains("cookie") || text.contains("profile"))
     {
-        "Cannot read the selected browser cookies; choose Connected browser and use Connect browser for Chromium browsers, or select a fresh Netscape file in Cookies settings"
+        ExtractionFailure::CookieDatabase
     } else if text.contains("sign in")
         || text.contains("sign-in")
         || text.contains("not a bot")
@@ -246,36 +266,36 @@ pub(super) fn extraction_error(stderr: &[u8], cookies: bool) -> &'static str {
         || text.contains("members-only")
         || text.contains("age-restricted")
     {
-        "YouTube requires an eligible signed-in account; sign in to YouTube in the connected browser profile or select its fresh Netscape file in Cookies settings"
+        ExtractionFailure::SignInRequired
     } else if text.contains("javascript runtime") || text.contains("js runtime") {
-        "yt-dlp needs a supported JavaScript runtime; install one supported by your yt-dlp version, then retry playback"
+        ExtractionFailure::JavaScriptRuntime
     } else if text.contains("challenge") {
-        "yt-dlp could not solve YouTube's playback challenge; update yt-dlp and its supported JavaScript runtime, then retry playback"
+        ExtractionFailure::Challenge
     } else if text.contains("not available")
         || text.contains("unavailable")
         || text.contains("removed")
     {
-        "This video is unavailable to the selected account or region"
-    } else if cookies {
-        "Cannot resolve playback; update yt-dlp, check the connection and Cookies setting, then retry"
+        ExtractionFailure::Unavailable
     } else {
-        "Cannot resolve anonymous playback; update yt-dlp or select a signed-in browser in Cookies settings"
+        ExtractionFailure::Other { cookies }
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn system_command(name: &str) -> Result<Command> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| anyhow!("Cannot locate Windows system tools"))?;
+pub(crate) fn system_command(name: &str) -> Result<Command, CommandError> {
+    let root = std::env::var_os("SystemRoot").ok_or(CommandError::SystemTools)?;
     let path = PathBuf::from(root).join("System32").join(name);
     Ok(Command::new(path))
 }
 
 #[cfg(windows)]
-pub(crate) fn run_system_command(command: &mut Command, cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn run_system_command(
+    command: &mut Command,
+    cancel: &AtomicBool,
+) -> Result<(), CommandError> {
     let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
     if !output.success {
-        bail!("Windows could not register the browser connector for the current user");
+        return Err(CommandError::Exited);
     }
     Ok(())
 }
@@ -284,10 +304,10 @@ pub(crate) fn run_system_command(command: &mut Command, cancel: &AtomicBool) -> 
 pub(crate) fn run_system_command_captured(
     command: &mut Command,
     cancel: &AtomicBool,
-) -> Result<String> {
+) -> Result<String, CommandError> {
     let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
     if !output.success {
-        bail!("Windows system command failed");
+        return Err(CommandError::Exited);
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

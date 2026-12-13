@@ -1,13 +1,16 @@
 use super::support::{settings_app, synthetic_path, synthetic_video};
 use crate::app::account::run_logout;
-use crate::app::{ActiveJob, Event, FeedOwnerHandle, FeedlessApp, LogoutOutcome, Screen};
+use crate::app::text;
+use crate::app::{ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Screen};
 use crate::data::model::{LocalState, Profile};
 use crate::data::preferences::Preferences;
 use crate::design::theme::Theme;
 use crate::feed::auth::{Credentials, OAuthClient, Session};
 use crate::feed::youtube::fetch_subscriptions_with;
-use crate::platform::storage::{clear_saved_feed, load_preferences, load_state, preferences_path};
-use anyhow::anyhow;
+use crate::feed::FeedError;
+use crate::platform::storage::{
+    clear_saved_feed, load_preferences, load_state, preferences_path, StorageError,
+};
 use eframe::egui::{self, Color32};
 use std::{fs, sync::mpsc, sync::Arc};
 
@@ -24,7 +27,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                         assert_eq!(token, "synthetic-token");
                         calls.set(calls.get() | 1);
                         if remote_failure {
-                            Err(anyhow!("remote error"))
+                            Err(FeedError::Io(std::io::Error::other("remote error")))
                         } else {
                             Ok(())
                         }
@@ -32,7 +35,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                     || {
                         calls.set(calls.get() | 2);
                         if cache_failure {
-                            Err(anyhow!("cache error"))
+                            Err(std::io::Error::other("cache error"))
                         } else {
                             Ok(())
                         }
@@ -40,7 +43,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                     || {
                         calls.set(calls.get() | 4);
                         if credential_failure {
-                            Err(anyhow!("credential error"))
+                            Err(StorageError::Technical(anyhow::anyhow!("credential error")))
                         } else {
                             Ok(())
                         }
@@ -183,7 +186,7 @@ fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
         }
     });
     assert_eq!(calls, 2);
-    let error = result.unwrap_err().to_string();
+    let error = text::feed(&result.unwrap_err());
     assert!(error.contains("invalid channel ID"));
 
     let path = synthetic_path("invalid-subscription-id");
@@ -206,7 +209,7 @@ fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
     assert_eq!(app.error.as_deref(), Some(error.as_str()));
     assert!(!app.busy());
     assert!(!app.pending_feed_refresh);
-    assert!(app.feed_owner.is_none());
+    assert!(app.feed_cancel.is_none());
     fs::remove_file(path).unwrap();
 }
 
@@ -420,9 +423,12 @@ fn sign_in_restore_falls_back_on_credential_error_but_prefers_saved_client() {
     )
     .unwrap();
     let mut app = FeedlessApp::default();
-    app.restore_sign_in(Err(anyhow!("synthetic credential error")), || {
-        crate::platform::storage::load_client(&path)
-    });
+    app.restore_sign_in(
+        Err(StorageError::Technical(anyhow::anyhow!(
+            "synthetic credential error"
+        ))),
+        || crate::platform::storage::load_client(&path),
+    );
     assert_eq!(app.client.as_ref().unwrap().client_id, "local-client");
     assert!(app.session.is_none());
     assert_eq!(
@@ -477,14 +483,17 @@ fn client_discovery_failures_remain_visible_with_prior_startup_errors() {
             ..Default::default()
         };
         let credentials = if credential_failure {
-            Err(anyhow!("synthetic credential error"))
+            Err(StorageError::Technical(anyhow::anyhow!(
+                "synthetic credential error"
+            )))
         } else {
             Ok(None)
         };
         app.restore_sign_in(credentials, || {
-            Err(anyhow!(
-                "Could not resolve executable path for OAuth client configuration: synthetic failure"
-            ))
+            Err(StorageError::ExecutablePath {
+                kind: crate::platform::storage::ConfigKind::OAuthClient,
+                source: std::io::Error::other("synthetic failure"),
+            })
         });
         let message = app.error.unwrap();
         assert!(message.contains("Could not resolve executable path"));
@@ -521,9 +530,9 @@ fn absent_client_config_keeps_cached_feed_available() {
     assert!(app.error.is_none());
     assert_eq!(app.videos[0].title, "cached without OAuth");
     app.settings_open = false;
-    let owner = FeedOwnerHandle::new();
-    let cancellation = owner.cancellation();
-    app.feed_owner = Some(owner);
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
+    app.feed_cancel = Some(owner);
     app.active_job = Some(ActiveJob::Feed);
     app.open_settings(&ctx);
     assert!(app.owns_feed(&cancellation));

@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, Result};
+use super::PlaybackError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
@@ -155,7 +155,7 @@ fn rounded(number: Option<f64>) -> u64 {
 
 /// Every supported format at a distinct resolution/fps, best first. Duplicate
 /// codecs for one size collapse to the preferred codec so the menu stays short.
-fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrack>> {
+fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrack>, PlaybackError> {
     let mut candidates = formats;
     candidates.sort_by_key(|format| track_rank(format));
     candidates.reverse();
@@ -179,14 +179,16 @@ fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrac
     Ok(tracks)
 }
 
-pub(super) fn select_tracks(info: &VideoInfo) -> Result<(Vec<VideoTrack>, Option<Stream>)> {
+pub(super) fn select_tracks(
+    info: &VideoInfo,
+) -> Result<(Vec<VideoTrack>, Option<Stream>), PlaybackError> {
     if info.is_live == Some(true)
         || matches!(
             info.live_status.as_deref(),
             Some("is_live" | "is_upcoming" | "post_live")
         )
     {
-        bail!("Live and upcoming streams are not supported by direct playback");
+        return Err(PlaybackError::LiveStream);
     }
     let audio = info
         .formats
@@ -214,22 +216,22 @@ pub(super) fn select_tracks(info: &VideoInfo) -> Result<(Vec<VideoTrack>, Option
     if !combined.is_empty() {
         return Ok((build_tracks(combined, info)?, None));
     }
-    bail!("No supported direct VP9/AVC video with AAC/Opus audio is available; update yt-dlp or try another video")
+    Err(PlaybackError::NoSupportedTracks)
 }
 
 #[cfg(test)]
-pub(super) fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>)> {
+pub(super) fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>), PlaybackError> {
     let (mut videos, audio) = select_tracks(info)?;
     Ok((videos.remove(0).stream, audio))
 }
 
-fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream> {
+fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream, PlaybackError> {
     let url = format
         .url
         .as_deref()
         .and_then(|url| Url::parse(url).ok())
         .filter(allowed_url)
-        .ok_or_else(|| anyhow!("Unsupported playback URL"))?;
+        .ok_or(PlaybackError::UnsupportedUrl)?;
     let mut headers = HeaderMap::new();
     for (name, value) in info.http_headers.iter().chain(format.http_headers.iter()) {
         let lower = name.to_ascii_lowercase();

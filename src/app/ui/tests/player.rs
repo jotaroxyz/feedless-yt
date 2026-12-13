@@ -65,7 +65,7 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
         videos[0].title = "Playing title".into();
         let mut app = FeedlessApp {
             screen: Screen::Feed,
-            playing: Some(videos[0].clone()),
+            playback: Some(playing_state(videos[0].clone())),
             videos,
             ..Default::default()
         };
@@ -78,46 +78,47 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
             .monitor_size = Some(Vec2::new(monitor / zoom, 2160.0 / zoom));
+        let mut measured = None;
         let output = ctx.run(input, |ctx| {
-            FEED_FRAME.with_borrow_mut(|frame| *frame = Some(FeedFrame::default()));
             app.header(ctx);
             egui::CentralPanel::default().show(ctx, |ui| {
                 let available = ui.available_rect_before_wrap();
                 let content = super::content_rect(available, ctx);
                 app.feed_view(ui, ctx);
-                let bounds = app.player_bounds.unwrap();
-                assert_near(
-                    content.width(),
-                    (size.x / zoom - 16.0).min(monitor / zoom * 0.8),
-                );
-                assert_near(content.center().x, size.x / zoom / 2.0);
-                let scroll_width = egui::style::ScrollStyle::solid().allocated_width();
-                assert_near(
-                    bounds.width(),
-                    (content.width() - scroll_width - CARD_GAP) * 0.7,
-                );
-                assert_near(bounds.top(), content.top());
-                assert_near(bounds.left(), content.left());
-                // like the feed, the scrollbar hugs the window's right
-                // edge even when the centered content cap binds.
-                let scrollbar = FEED_FRAME
-                    .with_borrow(|frame| frame.as_ref().and_then(|frame| frame.scrollbar))
-                    .expect("reserved scrollbar");
-                assert_near(scrollbar.right(), available.right());
-                assert_near(
-                    scrollbar.width(),
-                    egui::style::ScrollStyle::solid().bar_width,
-                );
+                measured = Some((available, content));
             });
         });
+        let (available, content) = measured.unwrap();
+        let bounds = app.playback.as_ref().unwrap().bounds.unwrap();
+        assert_near(
+            content.width(),
+            (size.x / zoom - 16.0).min(monitor / zoom * 0.8),
+        );
+        assert_near(content.center().x, size.x / zoom / 2.0);
+        let scroll_width = egui::style::ScrollStyle::solid().allocated_width();
+        assert_near(
+            bounds.width(),
+            (content.width() - scroll_width - CARD_GAP) * 0.7,
+        );
+        assert_near(bounds.top(), content.top());
+        assert_near(bounds.left(), content.left());
+        // like the feed, the scrollbar hugs the window's right edge even
+        // when the centered content cap binds.
+        let scrollbar = scroll_bar(&output, &ctx, |bar| {
+            (bar.right() - available.right()).abs() < 0.1
+        });
+        assert_near(scrollbar.right(), available.right());
+        assert_near(
+            scrollbar.width(),
+            egui::style::ScrollStyle::solid().bar_width,
+        );
         assert!(!has_text(&output, "← Back to feed"));
-        let bounds = app.player_bounds.unwrap();
         assert!(header_text(&output, "Playing title").pos.y > bounds.bottom());
         assert!(header_text(&output, "Want more?").pos.x > bounds.right());
         if has_text(&output, "For you") {
             assert!(header_text(&output, "For you").pos.x > bounds.right());
         }
-        let frame = FEED_FRAME.with_borrow_mut(Option::take).unwrap();
+        let cards = feed_cards(&ctx, &app);
         for (heading, same_channel) in [("Want more?", true), ("For you", false)] {
             if !has_text(&output, heading) {
                 continue;
@@ -127,10 +128,9 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
                 text.galley.job.sections[0].format.font_id,
                 egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()))
             );
-            if let Some(first) = frame
-                .cards
+            if let Some((_, first)) = cards
                 .iter()
-                .find(|card| (card.video_id.parse::<usize>().unwrap() < 20) == same_channel)
+                .find(|(video_id, _)| (video_id.parse::<usize>().unwrap() < 20) == same_channel)
             {
                 assert_near(
                     first.rect.top() - text.pos.y - text.galley.size().y,
@@ -138,23 +138,23 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
                 );
             }
         }
-        let same: Vec<_> = frame
-            .cards
+        let same: Vec<_> = cards
             .iter()
-            .filter(|card| card.video_id.parse::<usize>().unwrap() < 20)
+            .filter(|(video_id, _)| video_id.parse::<usize>().unwrap() < 20)
             .collect();
-        let other: Vec<_> = frame
-            .cards
+        let other: Vec<_> = cards
             .iter()
-            .filter(|card| card.video_id.parse::<usize>().unwrap() >= 20)
+            .filter(|(video_id, _)| video_id.parse::<usize>().unwrap() >= 20)
             .collect();
         // sections cap at 2 same-channel and 10 other-channel videos.
         assert_eq!(same.len(), 2);
         assert_eq!(other.len(), 10);
-        assert!(frame
-            .cards
-            .iter()
-            .all(|card| card.video_id != "00000000000" && card.rect.left() > bounds.right()));
+        assert!(
+            cards
+                .iter()
+                .all(|(video_id, card)| video_id != "00000000000"
+                    && card.rect.left() > bounds.right())
+        );
     }
 }
 
@@ -169,7 +169,7 @@ fn player_is_sixteen_by_nine_and_stays_below_the_header() {
         apply_theme(&ctx);
         let mut app = FeedlessApp {
             screen: Screen::Feed,
-            playing: Some(synthetic_video("example")),
+            playback: Some(playing_state(synthetic_video("example"))),
             ..Default::default()
         };
         let input = egui::RawInput {
@@ -184,7 +184,7 @@ fn player_is_sixteen_by_nine_and_stays_below_the_header() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 app.feed_view(ui, ctx);
             });
-            let bounds = app.player_bounds.unwrap();
+            let bounds = app.playback.as_ref().unwrap().bounds.unwrap();
             assert!(bounds.top() >= content.top());
             assert!(bounds.bottom() <= content.bottom());
             assert!((bounds.width() / bounds.height() - 16.0 / 9.0).abs() < 0.001);
@@ -199,7 +199,7 @@ fn player_detail_gaps_are_tight_and_channel_text_fits_the_avatar() {
     apply_theme(&ctx);
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        playing: Some(synthetic_video("example")),
+        playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
     let size = Vec2::new(1100.0, 760.0);
@@ -215,7 +215,7 @@ fn player_detail_gaps_are_tight_and_channel_text_fits_the_avatar() {
             });
         },
     );
-    let bounds = app.player_bounds.unwrap();
+    let bounds = app.playback.as_ref().unwrap().bounds.unwrap();
     let title = header_text(&output, "example");
     assert_near(title.pos.y - bounds.bottom(), 7.0);
     let avatar = output
@@ -263,7 +263,7 @@ fn player_page_scrolls_as_one_area_over_the_recommendations() {
         .collect();
     let mut app = FeedlessApp {
         screen: Screen::Feed,
-        playing: Some(videos[0].clone()),
+        playback: Some(playing_state(videos[0].clone())),
         videos,
         ..Default::default()
     };
@@ -282,7 +282,7 @@ fn player_page_scrolls_as_one_area_over_the_recommendations() {
                 });
             },
         );
-        app.player_bounds.unwrap()
+        app.playback.as_ref().unwrap().bounds.unwrap()
     };
     let first = run(vec![]);
     let pointer = egui::pos2(first.right() + 80.0, first.center().y);

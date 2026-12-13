@@ -7,7 +7,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{anyhow, bail, Result};
 use reqwest::cookie::Jar;
 use url::Url;
 
@@ -20,9 +19,9 @@ use crate::{
 #[cfg(windows)]
 use crate::platform::logging;
 
-use super::check_cancel;
 #[cfg(windows)]
 use super::extract::{capture, system_command};
+use super::{check_cancel, PlaybackError};
 
 pub(super) fn cookie_source_label(source: &CookieSource) -> &'static str {
     match source {
@@ -54,8 +53,8 @@ pub(super) fn live_connector_cookies(
 pub(super) fn connector_cookies(
     cancel: &AtomicBool,
     fresh_connector_cookies: &mut Option<Vec<u8>>,
-) -> Result<(Vec<u8>, bool)> {
-    if let Some(bytes) = crate::cookies::cache::load(cancel) {
+) -> Result<(Vec<u8>, bool), PlaybackError> {
+    if let Some(bytes) = crate::cookies::cache::load(Some(cancel)) {
         logging::debug("using the remembered browser session for cookies");
         return Ok((bytes, true));
     }
@@ -64,25 +63,24 @@ pub(super) fn connector_cookies(
         Ok(bytes) => Ok((bytes, false)),
         Err(failure) if failure.cache_fallback_allowed() => {
             logging::debug(format!(
-                "connector unavailable ({}); retrying with the remembered browser session",
-                failure.message()
+                "connector unavailable ({failure:?}); retrying with the remembered browser session"
             ));
-            match crate::cookies::cache::load(cancel) {
+            match crate::cookies::cache::load(Some(cancel)) {
                 Some(bytes) => Ok((bytes, true)),
-                None => Err(anyhow!(failure.message())),
+                None => Err(PlaybackError::Cookies(failure)),
             }
         }
-        Err(failure) => Err(anyhow!(failure.message())),
+        Err(failure) => Err(PlaybackError::Cookies(failure)),
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn default_browser_source(cancel: &AtomicBool) -> Result<CookieSource> {
+pub(crate) fn default_browser_source(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
     default_browser(cancel)
 }
 
 #[cfg(windows)]
-pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource> {
+pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
     let mut command = system_command("reg.exe")?;
     command.args([
         "query",
@@ -103,16 +101,16 @@ pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource> {
             }
         }
     }
-    bail!("Cannot identify the default HTTPS browser; select a browser or file in Cookies settings")
+    Err(PlaybackError::DefaultBrowserUnidentified)
 }
 
 #[cfg(not(windows))]
-pub(super) fn default_browser(_: &AtomicBool) -> Result<CookieSource> {
-    bail!("Select a browser or file in Cookies settings on this platform")
+pub(super) fn default_browser(_: &AtomicBool) -> Result<CookieSource, PlaybackError> {
+    Err(PlaybackError::DefaultBrowserUnsupportedPlatform)
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn browser_progid(progid: &str) -> Result<CookieSource> {
+pub(super) fn browser_progid(progid: &str) -> Result<CookieSource, PlaybackError> {
     let progid = progid.to_ascii_lowercase();
     if progid == "chromehtml" || progid.starts_with("chromehtml.") {
         Ok(CookieSource::Chrome)
@@ -123,17 +121,17 @@ pub(super) fn browser_progid(progid: &str) -> Result<CookieSource> {
     } else if progid == "bravehtml" || progid.starts_with("bravehtml.") {
         Ok(CookieSource::Brave)
     } else {
-        bail!("The default HTTPS browser is unsupported; select a browser or file in Cookies settings")
+        Err(PlaybackError::DefaultBrowserUnsupported)
     }
 }
 
 pub(super) struct PrivateDirectory(pub(super) PathBuf);
 
 impl PrivateDirectory {
-    pub(super) fn new(cancel: &AtomicBool) -> Result<Self> {
+    pub(super) fn new(cancel: &AtomicBool) -> Result<Self, PlaybackError> {
         check_cancel(cancel)?;
         let base = crate::platform::storage::ensure_app_data_dir()
-            .ok_or_else(|| anyhow!("Cannot create the app data directory"))?;
+            .ok_or(PlaybackError::AppDataDirectory)?;
         let path = base.join(format!("playback-{}", random_token()));
         #[cfg(unix)]
         {
@@ -141,12 +139,12 @@ impl PrivateDirectory {
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&path)
-                .map_err(|_| anyhow!("Cannot create a private playback directory"))?;
+                .map_err(|_| PlaybackError::PrivateDirectoryCreate)?;
         }
         #[cfg(not(unix))]
-        fs::create_dir(&path).map_err(|_| anyhow!("Cannot create a private playback directory"))?;
+        fs::create_dir(&path).map_err(|_| PlaybackError::PrivateDirectoryCreate)?;
         let directory = Self(path);
-        protect_directory(&directory.0, cancel)?;
+        protect_directory(&directory.0, Some(cancel))?;
         Ok(directory)
     }
 }
@@ -163,33 +161,30 @@ impl Drop for PrivateDirectory {
     }
 }
 
-pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)
-        .map_err(|_| anyhow!("Cannot open the selected cookie file; check the Cookies setting"))?;
+pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>, PlaybackError> {
+    let file = File::open(path).map_err(|_| PlaybackError::CookieFileOpen)?;
     let metadata = file
         .metadata()
-        .map_err(|_| anyhow!("Cannot inspect the cookie file"))?;
+        .map_err(|_| PlaybackError::CookieFileInspect)?;
     if !metadata.is_file() || metadata.len() > netscape::COOKIE_LIMIT as u64 {
-        bail!("Cookies must be a regular Netscape file no larger than 4 MiB");
+        return Err(PlaybackError::CookieFileNotRegular);
     }
     let mut bytes = Vec::new();
     file.take(netscape::COOKIE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| anyhow!("Cannot read the cookie file"))?;
+        .map_err(|_| PlaybackError::CookieFileRead)?;
     if bytes.len() > netscape::COOKIE_LIMIT {
-        bail!("Cookie file exceeded the 4 MiB limit");
+        return Err(PlaybackError::CookieFileTooLarge);
     }
     Ok(bytes)
 }
 
 /// the user-selected file may hold any domain and needs no YouTube session
-pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>> {
-    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| {
-        anyhow!("Invalid Netscape cookie file; export a fresh file in Cookies settings")
-    })
+pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>, PlaybackError> {
+    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| PlaybackError::CookieFileInvalid)
 }
 
-pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<()> {
+pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), PlaybackError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -216,16 +211,14 @@ pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<()> {
                 |byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e),
             )
         }) {
-            bail!(
-                "Invalid playback cookie value; export a fresh Netscape file in Cookies settings"
-            );
+            return Err(PlaybackError::CookieValueInvalid);
         }
         let url = Url::parse(&format!(
             "{}://{}/",
             if cookie.secure { "https" } else { "http" },
             cookie.domain
         ))
-        .map_err(|_| anyhow!("Invalid cookie domain in Netscape file"))?;
+        .map_err(|_| PlaybackError::CookieDomainInvalid)?;
         let mut value = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
         if cookie.subdomains {
             value.push_str(&format!("; Domain={}", cookie.domain));
