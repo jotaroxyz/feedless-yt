@@ -1,5 +1,3 @@
-//! Bounded, in-memory image loading. Use one cache per egui context.
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Cursor, Read},
@@ -55,8 +53,6 @@ impl ImageCache {
         self.touch_url(url);
     }
 
-    /// Return a cloned texture handle, or queue a missing URL without blocking.
-    /// Pending, failed, and temporarily unqueued images all return `None`.
     pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Option<TextureHandle> {
         let entry_ready = self.entries.get(url).and_then(|e| match e {
             Entry::Ready(t) => Some(t.clone()),
@@ -67,7 +63,6 @@ impl ImageCache {
             return entry_ready;
         }
         if self.entries.contains_key(url) {
-            // Pending or Failed
             return None;
         }
 
@@ -84,7 +79,6 @@ impl ImageCache {
         None
     }
 
-    /// Call once per UI update to upload results for requests still in the cache.
     pub fn poll(&mut self, ctx: &egui::Context) {
         let Some(worker) = self.worker.as_ref() else {
             return;
@@ -98,7 +92,6 @@ impl ImageCache {
             let Some(entry) = self.entries.get_mut(&url) else {
                 continue;
             };
-            // A removed URL may have been requested again before its old result arrived.
             if !matches!(&*entry, Entry::Pending(id) if *id == completed.job.id) {
                 continue;
             }
@@ -113,8 +106,6 @@ impl ImageCache {
         }
     }
 
-    /// Keep the current feed/profile URLs, including images not presently drawn.
-    /// Removed failures can be retried; removed pending results will be discarded.
     pub fn retain(&mut self, urls: impl Iterator<Item = String>) {
         let urls: HashSet<String> = urls.collect();
         self.entries.retain(|url, _| urls.contains(url));
@@ -143,8 +134,6 @@ impl Worker {
     fn new(ctx: egui::Context) -> Self {
         let (jobs, job_rx) = mpsc::sync_channel::<Job>(QUEUE_CAPACITY);
         let (result_tx, results) = mpsc::sync_channel(QUEUE_CAPACITY);
-        // No join on drop: closed endpoints wake the worker; an active fetch times out.
-        // If spawning fails, the disconnected job channel leaves URLs retryable.
         let _ = thread::Builder::new()
             .name("image-cache".to_owned())
             .spawn(move || {
@@ -234,7 +223,6 @@ mod tests {
         bytes.into_inner()
     }
 
-    // Supplying channels avoids creating a worker or making network requests in tests.
     fn cache_with_channels() -> (ImageCache, Receiver<Job>, SyncSender<Completed>) {
         let (jobs, job_rx) = mpsc::sync_channel(1);
         let (result_tx, results) = mpsc::sync_channel(1);
@@ -366,7 +354,6 @@ mod tests {
         let (mut cache, _jobs, results) = cache_with_channels();
         let ctx = egui::Context::default();
 
-        // Fill cache beyond MAX_CACHED_IMAGES
         for i in 0..MAX_CACHED_IMAGES + 10 {
             let url = format!("https://example.com/img{}.png", i);
             cache.get(&ctx, &url);
@@ -380,13 +367,10 @@ mod tests {
             cache.poll(&ctx);
         }
 
-        // Cache should not exceed MAX_CACHED_IMAGES
         assert!(cache.entries.len() <= MAX_CACHED_IMAGES);
 
-        // Oldest entries should be evicted
         assert!(!cache.entries.contains_key("https://example.com/img0.png"));
         assert!(!cache.entries.contains_key("https://example.com/img5.png"));
-        // Newest entries should remain
         assert!(cache.entries.contains_key(&format!(
             "https://example.com/img{}.png",
             MAX_CACHED_IMAGES + 9

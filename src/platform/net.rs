@@ -1,15 +1,10 @@
 use reqwest::{blocking::Client, redirect::Policy};
 use std::time::Duration;
 
-/// Blocking HTTP client presets. each variant preserves the timeout,
-/// connect-timeout, and redirect policy of the call site it replaces;
-/// presets must not be harmonized without reviewing every site.
 #[derive(Clone, Copy)]
 pub(crate) enum HttpPreset {
     OAuthToken,
     OAuthRevoke,
-    /// OAuth-authenticated YouTube Data API calls (profile, subscriptions);
-    /// default redirects.
     DataApi,
     Feed,
     Images,

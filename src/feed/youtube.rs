@@ -101,7 +101,6 @@ fn subscription_object(
 }
 
 fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPage, FeedError> {
-    // serde also accepts positional arrays for structs; require subscription objects.
     let data = subscription_object(&value)?;
     if let Some(info) = data.get("pageInfo").filter(|info| !info.is_null()) {
         subscription_object(info)?;

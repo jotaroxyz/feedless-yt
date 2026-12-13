@@ -32,7 +32,6 @@ pub(crate) fn abbreviated_count(count: u64) -> String {
     if count < 1_000 {
         return count.to_string();
     }
-    // thresholds are where rounding at the lower unit would reach 1000
     let (divisor, suffix) = if count < 999_950 {
         (1_000_u64, "K")
     } else if count < 999_950_000 {
@@ -90,7 +89,6 @@ pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
         {
             return None;
         }
-        // youtube's legacy 4:3 variants can contain padding; mqdefault is widescreen.
         let path = format!("/{kind}/{id}/mqdefault.{extension}");
         url.set_path(&path);
         Some(url.into())

@@ -86,7 +86,6 @@ pub(crate) fn configure_ui(ctx: &egui::Context) {
 
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        // twice egui's default button padding.
         style.spacing.button_padding = Vec2::new(8.0, 2.0);
         style.animation_time = MOTION_HOVER;
     });
@@ -125,10 +124,8 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
         let fill = visuals.window_fill.lerp_to_gamma(neutral, amount);
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        // three times egui's default widget rounding.
         widget.rounding *= 3.0;
     }
-    // no resting border; hovered/active keep the accent stroke (also the focus ring).
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.open.bg_stroke = Stroke::NONE;
     visuals.extreme_bg_color = palette.background;
@@ -145,7 +142,6 @@ pub(crate) fn apply_theme(ctx: &egui::Context, theme: Theme) {
             },
         ),
     };
-    // egui derives weak text by blending toward this fill.
     visuals.widgets.noninteractive.weak_bg_fill = if palette.dark {
         visuals.window_fill
     } else {

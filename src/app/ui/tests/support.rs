@@ -29,20 +29,15 @@ pub(in crate::app::ui) use std::{
 
 pub(in crate::app::ui) const VIOLET: Color32 = Color32::from_rgb(180, 78, 255);
 
-/// interaction id every video card registers under; independent of the
-/// surrounding `Ui` so tests read the card egui actually laid out.
 pub(in crate::app::ui) fn card_id(video_id: &str) -> egui::Id {
     egui::Id::new(("video", video_id))
 }
 
-/// response of a control the last frame registered under `id`.
 pub(in crate::app::ui) fn control(ctx: &egui::Context, id: egui::Id) -> egui::Response {
     ctx.read_response(id)
         .unwrap_or_else(|| panic!("missing control {id:?}"))
 }
 
-/// egui clips a widget's interaction rect to the surrounding clip rect, so an
-/// untouched interaction rect means the control was fully inside it.
 pub(in crate::app::ui) fn fully_visible(response: &egui::Response) -> bool {
     response.interact_rect.contains_rect(response.rect)
 }
@@ -84,13 +79,11 @@ impl PartialEq for FeedCard {
 }
 
 impl FeedCard {
-    /// any part of the card inside its clip rect.
     pub(in crate::app::ui) fn visible(&self) -> bool {
         self.interact.is_positive()
     }
 }
 
-/// cards the last frame constructed, in document order.
 pub(in crate::app::ui) fn feed_cards(
     ctx: &egui::Context,
     app: &FeedlessApp,
@@ -122,8 +115,6 @@ pub(in crate::app::ui) fn feed_cards(
     cards
 }
 
-/// feed geometry re-derived from `grid_layout`, `VideoCardMetrics`, and the
-/// section-heading font.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app::ui) struct FeedLayout {
     pub(in crate::app::ui) available: egui::Rect,
@@ -140,13 +131,11 @@ impl FeedLayout {
         egui::style::ScrollStyle::solid()
     }
 
-    /// the scroll area's inner rect, scrollbar gutter reserved.
     pub(in crate::app::ui) fn viewport(&self) -> egui::Rect {
         self.available
             .with_max_x(self.available.right() - self.scroll_style().allocated_width())
     }
 
-    /// grid row a card was laid out in for the given scroll offset.
     pub(in crate::app::ui) fn row(&self, card: &FeedCard, offset: f32) -> usize {
         ((card.rect.top() + offset - self.viewport().top() - self.prefix) / self.pitch)
             .round()
@@ -178,8 +167,6 @@ pub(in crate::app::ui) fn feed_layout(ctx: &egui::Context, app: &FeedlessApp) ->
     let card = VIDEO_CARD_METRICS.height(ctx, width);
     let pitch = card + CARD_GAP;
     let heading = heading_height(ctx);
-    // the feed reserves the history shelf row and both headings above the grid,
-    // the full-page history only its heading.
     let prefix = if app.watch_history_open {
         FEED_PADDING + heading + FEED_HEADING_GAP
     } else if app.history_videos().is_empty() {
@@ -198,7 +185,6 @@ pub(in crate::app::ui) fn feed_layout(ctx: &egui::Context, app: &FeedlessApp) ->
     }
 }
 
-/// rects of the opaque solid scrollbars the last frame painted.
 pub(in crate::app::ui) fn scroll_bars(
     output: &egui::FullOutput,
     ctx: &egui::Context,
@@ -225,8 +211,6 @@ pub(in crate::app::ui) fn scroll_bar(
         .expect("solid scrollbar")
 }
 
-/// painted handle inside `bar`; shorter than the bar while the content
-/// overflows.
 pub(in crate::app::ui) fn scroll_handle(
     output: &egui::FullOutput,
     ctx: &egui::Context,
@@ -246,7 +230,6 @@ pub(in crate::app::ui) fn scroll_handle(
         .rect
 }
 
-/// rects of the watched bars the last frame painted.
 pub(in crate::app::ui) fn watched_bars(output: &egui::FullOutput) -> Vec<egui::Rect> {
     settings_rect_shapes(output)
         .into_iter()
@@ -266,7 +249,6 @@ pub(in crate::app::ui) fn synthetic_path(name: &str) -> PathBuf {
     ))
 }
 
-/// native playback state showing `video`, with no resolved media yet.
 pub(in crate::app::ui) fn playing_state(video: Video) -> PlaybackState {
     let mut state = PlaybackState::default();
     state.video = Some(video);
@@ -322,8 +304,6 @@ pub(in crate::app::ui) fn apply_theme(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| style.animation_time = 0.0);
 }
 
-/// post-setup fixture: the first-run cookie modal would otherwise
-/// (correctly) disable the header/page these tests drive directly.
 pub(in crate::app::ui) fn completed_setup(app: &mut FeedlessApp) {
     app.preferences.cookie_setup_completed = true;
 }
@@ -335,7 +315,6 @@ pub(in crate::app::ui) fn scrolling_app(count: usize) -> FeedlessApp {
         videos: (0..count)
             .map(|index| {
                 let mut video = synthetic_video(&format!("video {index}"));
-                // deliberately invalid IDs keep click tests away from every playback backend.
                 video.video_id = format!("test-{index}");
                 video
             })
@@ -350,7 +329,6 @@ pub(in crate::app::ui) struct FeedFrame {
     pub(in crate::app::ui) output: egui::FullOutput,
     pub(in crate::app::ui) layout: FeedLayout,
     pub(in crate::app::ui) cards: Vec<(String, FeedCard)>,
-    /// scroll offset the observed frame ended with.
     pub(in crate::app::ui) offset: f32,
 }
 
@@ -370,7 +348,6 @@ impl FeedFrame {
     }
 }
 
-/// the feed's scroll area id, built from the same literals `feed_grid` uses.
 fn feed_scroll_id(ui: &egui::Ui) -> egui::Id {
     ui.make_persistent_id(egui::Id::new("feed"))
         .with(egui::Id::new("scroll_area"))
@@ -418,9 +395,6 @@ pub(in crate::app::ui) fn feed_frame(
 ) -> FeedFrame {
     let mut reached = None;
     let output = feed_pass(ctx, app, size, offset, events, &mut reached);
-    // egui keeps two passes of widget rects and `read_response` reports the older
-    // one, while hit-testing needs the newer one to keep them; replaying the
-    // frame without its events leaves the observed pass in the slot reads use.
     let _ = feed_pass(ctx, app, size, offset, vec![], &mut None);
     FeedFrame {
         output,
@@ -551,10 +525,6 @@ pub(in crate::app::ui) fn settings_frame_at(
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
     let output = settings_pass(ctx, app, size, time, events);
-    // egui keeps two passes of widget rects and `read_response` reports the older
-    // one, while hit-testing needs the newer one to keep them; replaying the
-    // frame without its events (and without advancing time) leaves the observed
-    // pass in the slot reads use.
     let _ = settings_pass(ctx, app, size, time, vec![]);
     output
 }
@@ -568,7 +538,6 @@ pub(in crate::app::ui) fn settings_frame(
     if app.settings_open
         && egui::containers::AreaState::load(ctx, egui::Id::new("settings_popup")).is_none()
     {
-        // settle initial geometry and the settings fade before input; never replay events.
         let frames = 20;
         for _ in 0..frames {
             settings_frame_at(

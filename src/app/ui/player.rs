@@ -10,10 +10,6 @@ pub(in crate::app::ui) const WANT_MORE_LIMIT: usize = 2;
 pub(in crate::app::ui) const FOR_YOU_LIMIT: usize = 10;
 pub(in crate::app::ui) const TITLE_CARD_GAP: f32 = 9.0;
 
-/// Player recommendations, latest first (published descending, video ID
-/// ascending on ties, matching `model::sort_videos`): up to two from the
-/// current channel, then up to ten from other channels. The playing video
-/// is excluded from both.
 pub(in crate::app::ui) fn player_recommendations<'a>(
     videos: &'a [Video],
     current: &Video,
@@ -53,16 +49,12 @@ impl FeedlessApp {
     ) {
         let available = ui.available_rect_before_wrap();
         let content = content_rect(available, ctx);
-        // the scroll area spans the full width like the feed, so its
-        // scrollbar sits at the window's right edge; the content stays
-        // capped and centered inside it, scrollbar gutter included.
         let inner_width =
             (content.width() - egui::style::ScrollStyle::solid().allocated_width()).max(0.0);
         let left_offset = content.left() - available.left();
         let (same, others) = player_recommendations(&self.videos, video);
         let mut retry = false;
         let mut clicked = None;
-        // the whole page scrolls as one area; the player moves with it.
         ui.scope_builder(
             egui::UiBuilder::new()
                 .id_salt("player_page")
@@ -91,7 +83,6 @@ impl FeedlessApp {
                                     ui.spacing_mut().item_spacing.x = CARD_GAP;
                                     ui.vertical(|ui| {
                                         ui.set_width(left_width);
-                                        // gaps below are explicit add_space values.
                                         ui.spacing_mut().item_spacing.y = 0.0;
                                         let title = ui.painter().layout_job(card_text_job(
                                             &video.title,
@@ -100,9 +91,6 @@ impl FeedlessApp {
                                             FONT_HEADING,
                                             ui.visuals().text_color(),
                                         ));
-                                        // below the media: 7 pt gap, title, 9 pt gap,
-                                        // and the 42 pt channel row; the retry
-                                        // button gets its own reserve when shown.
                                         let reserve =
                                             58.0 + if self.error.is_some() { 36.0 } else { 0.0 };
                                         let height = (left_width * 9.0 / 16.0).min(
@@ -119,9 +107,6 @@ impl FeedlessApp {
                                         if let Some(state) = &mut self.playback {
                                             state.bounds = Some(bounds);
                                         }
-                                        // matches the 8 pt thumbnail radius; the player
-                                        // page clips its stage to the same radius
-                                        // (square again in fullscreen).
                                         ui.painter().rect_filled(
                                             bounds,
                                             RADIUS_MD,

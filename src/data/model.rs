@@ -27,8 +27,6 @@ pub(crate) struct LocalState {
     pub(crate) profile: Option<Profile>,
     #[serde(default)]
     pub(crate) videos: Vec<Video>,
-    /// videos opened in this app, most recent first; local only, not the
-    /// account's YouTube watch history (the Data API exposes no such data).
     #[serde(default)]
     pub(crate) watch_history: Vec<Video>,
     #[serde(default)]
@@ -51,8 +49,6 @@ pub(crate) fn record_watch_history(history: &mut Vec<Video>, video: Video) {
     history.truncate(WATCH_HISTORY_LIMIT);
 }
 
-/// record a playback position; zero does not create an entry. returns whether
-/// history or progress changed and the cache should be persisted.
 pub(crate) fn record_watch_progress(
     history: &mut Vec<Video>,
     progress: &mut BTreeMap<String, WatchProgress>,
@@ -159,7 +155,6 @@ pub(crate) struct VideoMetadata {
     pub(crate) view_count: Option<u64>,
 }
 
-/// a video ID that is not the 11-character YouTube form.
 #[derive(Debug)]
 pub(crate) struct InvalidVideoId;
 
@@ -275,7 +270,6 @@ mod tests {
         assert_eq!(parse_iso_duration("P1DT2H3M4S"), Some(93_784));
         assert_eq!(parse_iso_duration("PT1H30M"), Some(5_400));
         assert_eq!(parse_iso_duration("not-a-duration"), None);
-        // month/year/week date units are rejected, as before.
         assert_eq!(parse_iso_duration("P1Y"), None);
         assert_eq!(parse_iso_duration("P1M"), None);
         assert_eq!(parse_iso_duration("P1W"), None);
@@ -345,7 +339,6 @@ mod tests {
         assert_eq!(restored.videos.len(), 1);
         assert_eq!(restored.watch_history.len(), 1);
         assert_eq!(restored.watch_progress["Abc_-012345"].position_seconds, 30);
-        // legacy caches without the field restore as an empty history.
         let legacy: LocalState =
             serde_json::from_str(r#"{"selected_channels":["channel-a"]}"#).unwrap();
         assert!(legacy.watch_history.is_empty());
@@ -426,7 +419,6 @@ mod tests {
             100,
             100
         ));
-        // a finished video restarts instead of resuming at the end.
         assert_eq!(resume_position_seconds(&progress, &video), 0);
         assert_eq!(watched_fraction_for(&progress, &video), Some(1.0));
         for index in 0..WATCH_HISTORY_LIMIT {

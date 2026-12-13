@@ -1,5 +1,3 @@
-//! Discord Rich Presence snapshots and the AFK clock.
-
 use super::{input_has_activity, FeedlessApp, Screen};
 use crate::platform::{logging, storage::discover_discord_app_id};
 use eframe::egui;
@@ -9,7 +7,6 @@ impl FeedlessApp {
     pub(super) fn set_discord_presence(&mut self, enabled: bool) {
         self.preferences.discord_presence = enabled;
         if enabled {
-            // elapsed starts at enable-time, not pre-enable/login time.
             self.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
             self.presence.was_playing = self.playing().is_some();
         } else {
@@ -53,9 +50,6 @@ impl FeedlessApp {
             return;
         }
         if self.presence.app_id.is_none() {
-            // discovery runs once per enable (toggle-on); retrying file IO
-            // on the UI thread every 30s is not worth it. the
-            // presence discovery stamp records the attempt.
             if self.presence.discovery_at.is_some() {
                 return;
             }
@@ -119,9 +113,6 @@ impl FeedlessApp {
                 ),
                 main_since_ms: self.presence.main_since_ms.unwrap_or(now_ms),
             });
-        // paused activities omit timestamps, so an unchanged pause is
-        // fully identical and the dedupe below suppresses resends;
-        // play<->pause still differs (timestamps presence) and sends.
         if self.presence.last.as_ref() == Some(&activity) {
             return;
         }

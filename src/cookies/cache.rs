@@ -39,8 +39,6 @@ fn path() -> Option<PathBuf> {
 }
 
 fn validate_cookies(bytes: &[u8], now: u64) -> bool {
-    // a cached snapshot is YouTube-only, signed-in, and bounded like the
-    // connector bridge that produced it
     netscape::validate(bytes, netscape::Policy::snapshot(now, COOKIE_LIMIT))
 }
 
@@ -120,8 +118,6 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-/// `None` is a caller with nothing to cancel (the UI thread's setup/probe
-/// results); `Some` aborts the read or write when its worker was cancelled.
 pub(crate) fn load(cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return None;
@@ -159,9 +155,6 @@ pub(crate) fn load(cancel: Option<&AtomicBool>) -> Option<Vec<u8>> {
     cookies
 }
 
-/// Whether a remembered session exists and still validates (unexpired,
-/// signed-in). Loads and validates rather than merely checking the file,
-/// so a stale or corrupt cache never reads as connected.
 pub(crate) fn has_valid(cancel: Option<&AtomicBool>) -> bool {
     load(cancel).is_some()
 }

@@ -1,10 +1,3 @@
-//! per-session log files under `<app data>/logs`.
-//!
-//! `init` creates `<app data>/logs/feedless-yt.exe_DD-MM-YYYY_HH_MM_SS.log` for
-//! the current GUI session and deletes log files whose name timestamp is at
-//! least seven days old. console mirroring happens only in debug builds and
-//! only after `init`, so tests and the cookie native host stay silent.
-
 use chrono::{Duration, Local, NaiveDateTime};
 use std::{
     fmt::Display,
@@ -65,8 +58,6 @@ fn sink() -> &'static Mutex<Sink> {
     })
 }
 
-/// open the session log file, drop expired logs, and restrict the folder to
-/// the current user.
 pub(crate) fn init() {
     #[cfg(all(windows, debug_assertions))]
     enable_console_colors();
@@ -84,8 +75,6 @@ pub(crate) fn init() {
                 sink.console = cfg!(debug_assertions);
             }
             if permission_error {
-                // log-only wording; the user-facing copy for this failure is
-                // authored by the app.
                 warn("could not restrict the log directory to this user: Cannot protect the private directory");
             }
             info(format!(
@@ -119,8 +108,6 @@ fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
     let directory = crate::platform::storage::ensure_app_data_dir()?.join(LOG_DIRECTORY);
     fs::create_dir_all(&directory).ok()?;
     let removed = prune(&directory, now);
-    // session files inherit the restricted DACL; older logs are restricted in
-    // place so the folder stays private as a whole.
     let permission_error = restrict(&directory).is_err();
     for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
         let _ = restrict(&entry.path());
@@ -147,7 +134,6 @@ fn file_name(created: NaiveDateTime) -> String {
     format!("{APP_NAME}{EXE_MARKER}{}{SUFFIX}", created.format(STAMP))
 }
 
-/// creation time carried by a session log file name.
 fn created_at(path: &Path) -> Option<NaiveDateTime> {
     let name = path.file_name()?.to_str()?;
     let stamp = name
@@ -157,7 +143,6 @@ fn created_at(path: &Path) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(stamp, STAMP).ok()
 }
 
-/// remove session log files at least seven days old; returns how many went.
 fn prune(directory: &Path, now: NaiveDateTime) -> usize {
     let Some(cutoff) = now.checked_sub_signed(Duration::days(RETENTION_DAYS)) else {
         return 0;
@@ -217,8 +202,7 @@ fn enable_console_colors() {
         GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
         STD_ERROR_HANDLE,
     };
-    // SAFETY: the standard handle and mode pointer are valid for these calls;
-    // redirected stderr simply reports an invalid handle.
+    // SAFETY: the standard handle and mode pointer are valid for these calls; redirected stderr reports an invalid handle.
     unsafe {
         let handle = GetStdHandle(STD_ERROR_HANDLE);
         let mut mode = 0;

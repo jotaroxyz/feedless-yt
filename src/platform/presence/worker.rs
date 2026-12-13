@@ -41,7 +41,6 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // best-effort clear; the worker also clears on disconnect.
         let _ = self.tx.send(None);
     }
 }
@@ -169,24 +168,20 @@ fn try_connect(
             dead.clone(),
             cancel.clone(),
         );
-        let abort = |writer: &Arc<Mutex<PipeStream>>, dead: &AtomicBool, cancel: &AtomicBool| {
-            'abort: {
-                // terminate the reader blocked on this attempt before retrying,
-                // otherwise each failed handshake leaks a reader thread/handle.
-                cancel.store(true, Ordering::Relaxed);
-                if let Ok(stream) = writer.lock() {
-                    #[cfg(unix)]
-                    {
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = &*stream;
-                    }
-                    break 'abort;
+        let abort = |writer: &Arc<Mutex<PipeStream>>, dead: &AtomicBool, cancel: &AtomicBool| 'abort: {
+            cancel.store(true, Ordering::Relaxed);
+            if let Ok(stream) = writer.lock() {
+                #[cfg(unix)]
+                {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
                 }
-                dead.store(true, Ordering::Relaxed);
+                #[cfg(not(unix))]
+                {
+                    let _ = &*stream;
+                }
+                break 'abort;
             }
+            dead.store(true, Ordering::Relaxed);
         };
         {
             let Ok(mut stream) = writer.lock() else {

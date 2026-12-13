@@ -4,17 +4,11 @@ use std::{
     time::Duration,
 };
 
-/// decision returned before each read attempt in `read_exact`.
 pub(crate) enum PollStep {
-    /// attempt the read now.
     Ready,
-    /// wait, then re-run the wait closure without reading.
     Retry(Duration),
 }
 
-/// fill `buf` exactly, calling `wait` before every read attempt.
-/// `wait` errors propagate; `WouldBlock`/`TimedOut` reads sleep
-/// `retry_delay` and retry, `Interrupted` reads retry immediately.
 pub(crate) fn read_exact<R: Read>(
     reader: &mut R,
     mut buf: &mut [u8],
@@ -47,9 +41,6 @@ pub(crate) fn read_exact<R: Read>(
     Ok(())
 }
 
-/// write all `parts` in order, calling `check` before every write attempt;
-/// does not flush. `WouldBlock`/`TimedOut` writes sleep `retry_delay` and
-/// retry, `Interrupted` writes retry immediately.
 pub(crate) fn write_exact<W: Write>(
     writer: &mut W,
     parts: &[&[u8]],

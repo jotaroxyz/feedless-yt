@@ -1,21 +1,13 @@
 use super::support::*;
 
-// the remembered session is one process-wide cache file, so the tests that
-// store/forget it must not interleave (removing this needs an injection seam
-// outside this file).
 #[cfg(windows)]
 static COOKIE_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// settle-loop budget: one popup frame per pass (1/60 s of egui time, so a full
-/// budget covers the fade) within a wall-clock ceiling for the worker hand-off.
 #[cfg(windows)]
 const SETTLE_FRAMES: usize = 200;
 #[cfg(windows)]
 const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// grind a settle loop until `pass` reports the awaited worker state landed, or
-/// until it rendered `SETTLE_FRAMES` passes and `SETTLE_BUDGET` is spent; passes
-/// yield instead of sleeping a fixed span.
 #[cfg(windows)]
 fn settle(mut pass: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + SETTLE_BUDGET;
@@ -95,9 +87,6 @@ fn popup_click_label(
     label: &str,
 ) -> egui::FullOutput {
     let mut owned = popup_frame(ctx, app, size, vec![]);
-    // the popup re-centers when its content height changes (probe result
-    // lands, detail line appears), moving buttons between passes; settle
-    // first, then re-derive the click point from the settled output.
     let mut current = output;
     for _ in 0..3 {
         let point = header_text(current, label).pos
@@ -491,8 +480,6 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             let mut reached = HashSet::new();
             for _ in 0..count + 20 {
                 settings_frame(&ctx, &mut app, size, key_press(egui::Key::Tab));
-                // a freshly focused swatch eases into view over a few frames, so render until it
-                // is; every tab stop in between still needs one frame for the scroll offset.
                 let focused_theme = Theme::ALL.into_iter().find(|theme| {
                     ctx.memory(|memory| memory.focused()) == Some(settings_theme(&ctx, *theme).id)
                 });
@@ -860,8 +847,6 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
         let ctx = egui::Context::default();
         apply_theme(&ctx);
         let mut app = settings_app(&ctx, count);
-        // the cookie combo's own id is egui's auto id; the trailing file input
-        // carries a literal one, so pin the popup's content fit through it.
         #[cfg(not(windows))]
         {
             app.preferences.cookies =
@@ -1017,7 +1002,6 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     };
     app.preferences.cookie_setup_completed = true;
     let _ = crate::cookies::cache::forget();
-    // browser not running: silent no-op, status and cache untouched.
     app.start_cookie_refresh(&ctx);
     settle(|| {
         app.poll_cookie_refresh();
@@ -1026,7 +1010,6 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     assert!(app.cookies.refresh.is_none());
     assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
     assert!(crate::cookies::cache::load(None).is_none());
-    // browser running: snapshot replaces the cache, still silently.
     app.services.cookie_refresher = Some(Arc::new(cookie_refresh_snapshot));
     app.start_cookie_refresh(&ctx);
     settle(|| {
@@ -1037,7 +1020,6 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     assert_eq!(app.cookies.status, super::CookieStatus::Unknown);
     let cached = crate::cookies::cache::load(None).unwrap();
     assert!(String::from_utf8_lossy(&cached).contains("SAPISID"));
-    // cleanup: leave no remembered session behind for other tests.
     assert!(crate::cookies::cache::forget().is_ok());
 }
 
@@ -1051,7 +1033,6 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
     assert!(crate::cookies::cache::has_valid(None));
     let size = Vec2::new(1100.0, 1000.0);
-    // Settings: indicator shows the saved session in green.
     let mut app = settings_app(&ctx, 2);
     app.services.cookie_checker = Some(Arc::new(cookie_check_failed));
     let output = settings_frame(&ctx, &mut app, size, vec![]);
@@ -1061,13 +1042,11 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
         egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.fill == Color32::from_rgb(46, 158, 98)
     )));
     assert!(!has_text(&output, "Not connected"));
-    // Reload validates the cache and skips the live probe entirely.
     app.cookies.status = super::CookieStatus::Unknown;
     app.reload_cookie_status(&ctx);
     assert_eq!(app.cookies.status, super::CookieStatus::SavedSession);
     assert!(app.cookies.check.is_none());
     assert!(app.cookies.check_error.is_none());
-    // Forgetting the cache makes the same Reload probe live (and fail).
     assert!(crate::cookies::cache::forget().is_ok());
     assert!(!crate::cookies::cache::has_valid(None));
     app.cookies.status = super::CookieStatus::Unknown;
@@ -1078,8 +1057,6 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
         app.cookies.check.is_none()
     });
     assert_eq!(app.cookies.status, super::CookieStatus::NotConnected);
-    // Popup: first-run live probe fails, but a saved session still
-    // allows Continue there.
     assert!(crate::cookies::cache::store(SYNTHETIC_COOKIES, None).is_ok());
     let popup_size = Vec2::new(760.0, 560.0);
     let mut popup_app = FeedlessApp {
@@ -1144,14 +1121,12 @@ fn settings_cookies_show_only_status_and_reconnect() {
         egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.stroke.color == ctx.style().visuals.error_fg_color
     )));
     assert!(output_contains(&output, "synthetic detail"));
-    // the refresh icon beside the heading re-runs the probe.
     let refresh = cookie_refresh(&ctx);
     assert_eq!(refresh.rect.size(), Vec2::splat(24.0));
     assert!(fully_visible(&refresh));
     settings_click(&ctx, &mut app, refresh.rect.center());
     assert_eq!(app.cookies.status, super::CookieStatus::Checking);
     let _ = settings_frame(&ctx, &mut app, size, vec![]);
-    // Re-connect opens the connection popup instead of running setup directly.
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     let text = header_text(&output, "Re-connect browser");
     let point = text.pos + text.galley.rect.center().to_vec2();
@@ -1279,19 +1254,16 @@ fn settings_channel_gutters_are_solid_reserved_and_restore_style() {
         let output = settings_frame(&ctx, &mut app, size, vec![]);
         let bounds = settings_content_rect(&ctx);
         for selected in [true, false] {
-            // each channel list reserves its own opaque solid gutter.
             let bar = scroll_bar(&output, &ctx, |bar| {
                 (bar.center().x < bounds.center().x) == selected
             });
             assert_near(bar.width(), solid.bar_width);
             assert_near(bar.height(), 240.0);
             for index in (usize::from(!selected)..count).step_by(2) {
-                // rows span the list without an inset on the bar side.
                 let row = settings_channel(&ctx, &format!("channel-{index}"));
                 assert_near(row.rect.right(), bar.left() - solid.bar_inner_margin);
             }
             if count == 100 {
-                // an overflowing list paints a handle shorter than its bar.
                 assert!(scroll_handle(&output, &ctx, bar).height() < bar.height());
             }
         }
@@ -1484,7 +1456,6 @@ fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
         .expect("visible feed card outside the popup");
     assert!(!popup.contains(background));
     settings_click(&ctx, &mut app, background);
-    // the page behind the modal keeps painting but receives no input.
     assert!(feed.iter().any(|(_, card)| card.rect.contains(background)));
     assert_eq!(feed_cards(&ctx, &app), feed);
     assert_eq!(app.error.as_deref(), Some("modal error"));
@@ -1624,7 +1595,6 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     assert!(!app.settings_open);
     assert_eq!(app.active_job, Some(ActiveJob::Feed));
     let refresh = app.feed_cancel.as_ref().unwrap().shared();
-    // invalid synthetic channel IDs prevent real requests; do not poll the worker.
     settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(app.owns_feed(&refresh));
     assert!(!refresh.load(Ordering::Relaxed));
@@ -1842,7 +1812,6 @@ fn settings_controls_disappear_with_the_closed_popup_and_follow_the_latest_pass(
     for theme in Theme::ALL {
         assert_eq!(settings_theme(&ctx, theme).rect.size(), Vec2::splat(44.0));
     }
-    // the closing frame still paints the fading popup, so its controls exist.
     app.settings_open = false;
     settings_frame(&ctx, &mut app, size, vec![]);
     assert!(ctx.read_response(egui::Id::new("settings_close")).is_some());
@@ -1862,7 +1831,6 @@ fn settings_controls_disappear_with_the_closed_popup_and_follow_the_latest_pass(
     for theme in Theme::ALL {
         assert!(ctx.read_response(egui::Id::new(("theme", theme))).is_none());
     }
-    // a discarded pass must not leave the previous pass's rows behind.
     let mut passes = 0;
     let output = ctx.run(header_input(760.0, vec![]), |ctx| {
         passes += 1;
@@ -1900,7 +1868,6 @@ fn settings_controls_report_real_clips_for_offscreen_disabled_and_sizing_rows() 
     }
     for sizing in [false, true] {
         let _ = ctx.run(header_input(760.0, vec![]), |ctx| {
-            // use the same per-pass reset as the app before exercising isolated widgets.
             app.settings_open = false;
             app.settings_popup(ctx);
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1930,14 +1897,12 @@ fn settings_controls_report_real_clips_for_offscreen_disabled_and_sizing_rows() 
                         let read = control(ctx, id);
                         assert_eq!(read.id, response.id);
                         assert_eq!(read.rect, response.rect);
-                        // the narrow clip clips interaction, not geometry.
                         assert_eq!(read.interact_rect, ui.clip_rect().intersect(response.rect));
                         assert!(!read.interact_rect.contains_rect(response.rect));
                     }
                 });
             });
         });
-        // the sizing pass registers the same identities as a rendered one.
         assert!(ctx
             .read_response(egui::Id::new(("settings_channel", "channel-0")))
             .is_some());

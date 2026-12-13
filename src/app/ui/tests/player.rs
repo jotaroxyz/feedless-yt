@@ -12,7 +12,6 @@ fn player_recommendations_take_latest_two_same_channel_and_ten_others() {
         video
     };
     let current = make("current", "channel-a", 28);
-    // deliberately shuffled: selection must follow published_at, not order.
     let mut videos = vec![
         make("a-old", "channel-a", 1),
         make("a-new", "channel-a", 27),
@@ -33,7 +32,6 @@ fn player_recommendations_take_latest_two_same_channel_and_ten_others() {
     assert!(others
         .windows(2)
         .all(|pair| pair[0].published_at > pair[1].published_at));
-    // no channel on the playing video: nothing is same-channel.
     let mut orphan = current.clone();
     orphan.channel_id.clear();
     let (same, others) = super::player_recommendations(&videos, &orphan);
@@ -102,8 +100,6 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
         );
         assert_near(bounds.top(), content.top());
         assert_near(bounds.left(), content.left());
-        // like the feed, the scrollbar hugs the window's right edge even
-        // when the centered content cap binds.
         let scrollbar = scroll_bar(&output, &ctx, |bar| {
             (bar.right() - available.right()).abs() < 0.1
         });
@@ -146,7 +142,6 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
             .iter()
             .filter(|(video_id, _)| video_id.parse::<usize>().unwrap() >= 20)
             .collect();
-        // sections cap at 2 same-channel and 10 other-channel videos.
         assert_eq!(same.len(), 2);
         assert_eq!(other.len(), 10);
         assert!(

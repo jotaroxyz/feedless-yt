@@ -19,9 +19,6 @@ pub(in crate::app::ui) fn grid_layout(available: f32) -> (usize, f32) {
     )
 }
 
-/// Shared frame of the feed and the watch-history page: a solid scrollbar
-/// area inside the monitor-width cap, both borrowed spacing styles restored
-/// afterwards.
 #[derive(Clone, Copy)]
 struct FeedFrame {
     scroll: egui::style::ScrollStyle,
@@ -54,7 +51,6 @@ impl FeedFrame {
         }
     }
 
-    /// the padded card area inside the scroll area.
     fn content(&self, ui: &egui::Ui, height: f32) -> egui::Rect {
         egui::Rect::from_min_size(
             ui.max_rect().min + Vec2::new(self.left_padding, FEED_PADDING),
@@ -87,8 +83,6 @@ impl FeedlessApp {
         );
     }
 
-    /// watched videos, most recent first; fresh feed metadata preferred
-    /// over the stored snapshot when the video is still in the feed.
     pub(in crate::app::ui) fn history_videos(&self) -> Vec<Video> {
         self.watch_history
             .iter()
@@ -132,8 +126,6 @@ impl FeedlessApp {
         };
         let card_height = VIDEO_CARD_METRICS.height(ctx, width);
         let has_history = !history_videos.is_empty();
-        // the shelf row holds cards only (no scrollbar); overflow gets a
-        // Show-all button in the last visible slot instead.
         let history_row_height = card_height;
         let history_heading = ui.painter().layout_no_wrap(
             "Watch history".into(),
@@ -164,7 +156,6 @@ impl FeedlessApp {
             + if has_history { FEED_HEADING_GAP } else { 0.0 };
         let pitch = card_height + CARD_GAP;
         let height = prefix + (rows as f32 * pitch - CARD_GAP).max(0.0) + FEED_PADDING;
-        // clamp before laying out the visible rows.
         let scroll_id = ui.make_persistent_id(egui::Id::new("scroll_area"));
         let card_size = Vec2::new(width, card_height);
         let resized = ui.data_mut(|data| {
@@ -173,7 +164,6 @@ impl FeedlessApp {
             std::mem::replace(previous, card_size) != card_size
         });
         if resized {
-            // grid cells use the previous pass's sizes; settle them before painting a resize.
             ctx.request_discard("feed card size changed");
         }
         if rows > 0 {
@@ -327,7 +317,6 @@ impl FeedlessApp {
             && (layout_offset < 0.0
                 || layout_offset > (scroll.content_size.y - scroll.inner_rect.height()).max(0.0))
         {
-            // egui clamps after painting; use its corrected offset before display.
             ctx.request_discard("empty feed scroll offset out of bounds");
         }
         frame.finish(ui);

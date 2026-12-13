@@ -169,7 +169,6 @@ test("a replacement after cancellation performs its own fresh read after the pre
         }) : Promise.resolve([cookie({ value: "replacement-synthetic" })]));
         const port = f.ports[0];
         port.onMessage.emit({ type: "cookies", id: 1 });
-        // native cancellation stops waiting for 1 and sends 2 on the same port.
         port.onMessage.emit({ type: "cookies", id: 2 });
         await flush();
         assert.equal(f.calls.length, 1);
@@ -232,8 +231,6 @@ test("a late disconnected-profile response cannot leak into a new host connectio
     assert.equal(f.calls.length, 2);
 });
 
-// appended wave-2 cross-language constant checks: worker.js literals must
-// equal the Rust definitions parsed as text from protocol.rs / cache.rs.
 const rustPath = (...parts) => join(__dirname, "..", "src", ...parts);
 
 function rustConst(text, name) {

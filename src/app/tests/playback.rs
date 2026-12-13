@@ -126,7 +126,6 @@ fn replaced_stream_results_cannot_override_the_current_request() {
     new_tx.send(Err("current".into())).unwrap();
     app.poll_playback(&ctx);
     assert_eq!(app.error.as_deref(), Some("current"));
-    // the reply is read; the page keeps its job, whose token still guards the session.
     assert!(app
         .playback
         .as_ref()

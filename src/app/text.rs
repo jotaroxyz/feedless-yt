@@ -1,20 +1,11 @@
-//! user-facing text for typed failures from the lower layers.
-//!
-//! nothing below `app/` authors status copy: a low layer names the failure and
-//! this module decides what the user reads. `set_status` stays the only path
-//! into the status alerts.
-
 use crate::cookies::bridge::{CookieError, Failure};
 use crate::feed::FeedError;
 use crate::platform::private::ProtectError;
 use crate::platform::storage::{ConfigKind, StorageError};
 use crate::playback::stream::{CommandError, ExtractionFailure, PlaybackError};
 
-/// shown once the connector host is registered; loading the extension stays a
-/// manual browser step.
 pub(crate) const COOKIE_SETUP_COMPLETE: &str = "Connector registered. Load the unpacked extension from the opened folder in your browser's extensions page, sign in to YouTube there if needed, then check the connection.";
 
-/// the player and feed share one video-ID floor.
 pub(crate) const INVALID_VIDEO_ID: &str = "Invalid YouTube video ID";
 
 pub(crate) fn feed(error: &FeedError) -> String {

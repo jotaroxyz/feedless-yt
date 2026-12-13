@@ -1,6 +1,3 @@
-// YouTube cookie section of the settings popup and, on Windows, the modal
-// connect-your-browser popup.
-
 #[cfg(windows)]
 use super::super::CookieStatus;
 use super::super::FeedlessApp;
@@ -32,8 +29,6 @@ pub(in crate::app::ui) fn cookie_label(source: &CookieSource) -> &'static str {
 }
 
 impl FeedlessApp {
-    /// first-run modal: no close affordance, Continue only once a live probe
-    /// returned signed-in cookies or a valid saved session exists.
     #[cfg(windows)]
     pub(crate) fn cookie_setup_popup(&mut self, ctx: &egui::Context) {
         if !self.cookie_popup_open() {
@@ -45,8 +40,6 @@ impl FeedlessApp {
         let screen = ctx.screen_rect();
         let width = (screen.width() - 48.0).clamp(1.0, 560.0);
         let frame = settings_window_frame(&ctx.style());
-        // raised over Settings when opened from it, so the settings window
-        // is dimmed along with the page behind both.
         super::super::popup::show_modal(
             ctx,
             super::super::popup::ModalSpec {
@@ -120,8 +113,6 @@ impl FeedlessApp {
                     if check.clicked() {
                         self.reload_cookie_status(ctx);
                     }
-                    // a popup opened from Settings (setup already completed once)
-                    // may be left without fixing the connection; first-run may not.
                     if self.cookies.popup_forced
                         && self.preferences.cookie_setup_completed
                         && animated_button(ui, egui::Button::new("Close")).clicked()
@@ -152,8 +143,6 @@ impl FeedlessApp {
         );
     }
 
-    /// settings' YouTube cookies section: connection status on Windows,
-    /// cookie-source choices elsewhere.
     pub(in crate::app::ui) fn cookie_settings(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(section_group_title("YouTube cookies"));

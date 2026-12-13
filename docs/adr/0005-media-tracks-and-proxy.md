@@ -1,0 +1,35 @@
+# 0005: media tracks and proxy
+
+## Context
+
+yt-dlp offers many formats for one video; the page can only play one video element
+and one audio element. googlevideo throttles concurrent range requests from one
+client, and reqwest/hyper responses do cleanup work when dropped.
+
+## Decisions
+
+- expose every supported format at a distinct resolution/fps, best first. duplicate
+  codecs at one size collapse to the preferred (AVC/mp4) format even against a
+  higher-bitrate VP9 track, so the menu stays short.
+- fps up to 30 shares one label and therefore one track.
+- the default track is the highest at or below the monitor's native short side
+  (tracks are best-first, so the first fit wins); if every track exceeds it, the
+  lowest; unknown monitor or unknown dimensions fall back to the best track. the
+  short side of a portrait track is its width.
+- a 403 is retried once immediately and once more after a six-second
+  cancellation-aware cooldown: long streams draw throttling 403s under concurrent
+  range requests, the immediate retry covers transient ones, the delayed retry the
+  throttled case.
+- proxy worker threads enter the tokio runtime context, because dropped
+  reqwest/hyper responses spawn cleanup (notably HTTP/2 stream resets) that panics
+  outside a reactor.
+- an error after response headers closes the connection; a second response is never
+  appended.
+- upstream requests are https-only, no proxy, bounded connect/read with no total
+  timeout, with the private cookie jar and a media-url redirect policy. the policy
+  lives in `stream` because it needs `tracks::allowed_url`; `platform::net` owns only
+  the blocking presets.
+- cookie names and the `proxy` request-header names share the http token grammar.
+- blocking presets in `platform::net` keep the timeout, connect-timeout, and
+  redirect policy of the call sites they replaced; they are not harmonized without
+  reviewing every site.

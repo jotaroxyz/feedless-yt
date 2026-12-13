@@ -100,7 +100,6 @@ test("formatTime renders m:ss and h:mm:ss", () => {
     assert.equal(initialQualityIndex(3, 1.5), 0);
 });
 
-// queued media events and deferred play promises reproduce native transport races.
 test("native play and pause control both streams and mirror sound/rate", async () => {
     const { video, audio, messages } = setup();
     await video.play();
@@ -128,7 +127,6 @@ test("a user pause survives an outstanding audio play promise", async () => {
     await flush();
     video.pause();
     await flush();
-    // a late native completion must not restart either stream.
     audio.paused = false;
     resolve();
     await flush();
@@ -149,7 +147,6 @@ test("popup pause holds both streams and resumes only a wanted stream", async ()
     await flush();
     assert.equal(video.paused, true);
     assert.equal(audio.paused, true);
-    // a play attempt completing under the popup must not restart either stream.
     video.paused = false;
     audio.paused = false;
     video.emit("canplay");
@@ -160,7 +157,6 @@ test("popup pause holds both streams and resumes only a wanted stream", async ()
     await flush();
     assert.equal(video.paused, false);
     assert.equal(audio.paused, false);
-    // a user pause is not undone by the popup clearing.
     video.pause();
     await flush();
     transport.setPopupPaused(true);
@@ -322,18 +318,14 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     };
     vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
     await flush();
-    // the server-selected default track (native-resolution match) plays first.
     assert.equal(video.src, "video1");
     assert.equal(audio.src, "audio");
     assert.equal(els.stage.style.background, "#112233");
-    // saved volume is applied to both elements before playback.
     assert.equal(video.volume, 0.4);
     assert.equal(audio.volume, 0.4);
     assert.equal(els.volume.value, "40");
-    // the menu lists every offered track.
     assert.equal(els.quality.textContent, "720p");
     assert.equal(els.quality.hidden, false);
-    // nothing has buffered yet, so the toggle is a disabled spinner.
     assert.equal(els.toggle.disabled, true);
     assert.ok(els.toggle.innerHTML.includes("spin"));
     assert.deepEqual(els.menu.children.map(item => item.textContent), ["1080p", "720p"]);
@@ -358,13 +350,11 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     audio.readyState = 4;
     video.emit("play");
     assert.equal(messages.at(-1), "feedless:progress:48:100:1");
-    // scrubbing previews the target time before committing the seek.
     els.seek.value = "30";
     els.seek.emit("input");
     assert.equal(els.time.textContent, "0:30 / 1:40");
     els.seek.emit("change");
     assert.equal(video.currentTime, 30);
-    // volume slider applies live and only reports on commit.
     els.volume.value = "70";
     els.volume.emit("input");
     assert.equal(video.volume, 0.7);
@@ -372,7 +362,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(messages.includes("feedless:volume:70"), false);
     els.volume.emit("change");
     assert.equal(messages.at(-1), "feedless:volume:70");
-    // mute zeroes the volume; unmuting restores the last level.
     els.volumeBtn.emit("click");
     assert.equal(video.volume, 0);
     assert.equal(els.volume.value, "0");
@@ -380,8 +369,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     els.volumeBtn.emit("click");
     assert.equal(video.volume, 0.7);
     assert.equal(messages.at(-1), "feedless:volume:70");
-    // a pointer-driven change releases focus on commit so auto-hide can
-    // re-arm; a keyboard change (no pointerdown) keeps it.
     els.volume.emit("pointerdown");
     els.volume.value = "55";
     els.volume.emit("input");
@@ -400,7 +387,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     els.volumeBtn.emit("click");
     assert.equal(video.volume, 0);
     assert.equal(els.volumeBtn.blurred, true);
-    // switching quality swaps the source but keeps position and playback.
     video.readyState = 4;
     audio.readyState = 4;
     await video.play();
@@ -416,7 +402,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     await flush();
     assert.ok(video.plays > plays);
     assert.equal(video.paused, false);
-    // a track that fails to load rolls back to the previous one.
     els.menu.children[1].emit("click");
     assert.equal(video.src, "video1");
     video.emit("error");
@@ -426,7 +411,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     video.emit("loadedmetadata");
     assert.equal(video.currentTime, 33);
     assert.equal(messages.includes("feedless:playback-error"), false);
-    // buffering swaps the toggle for an unclickable spinner until canplay.
     video.emit("waiting");
     await flush();
     assert.equal(els.toggle.disabled, true);
@@ -439,7 +423,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     await flush();
     assert.equal(els.toggle.disabled, false);
     assert.equal(video.paused, false);
-    // the toggle button pauses both streams through the transport.
     els.toggle.emit("click");
     await flush();
     assert.equal(video.paused, true);
@@ -460,7 +443,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     key("F5", { repeat: true });
     key("ArrowRight");
     assert.equal(video.currentTime, 38);
-    // arrow keys on the volume slider adjust volume, not the position.
     key("ArrowRight", { target: els.volume });
     assert.equal(video.currentTime, 38);
     key(" ", { target: { tagName: "BUTTON" } });
@@ -470,7 +452,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(video.paused, false);
     key("ArrowLeft");
     assert.equal(video.currentTime, 33);
-    // audio-only buffering also spins, and `ended` never leaves it stuck.
     audio.emit("waiting");
     assert.equal(els.toggle.disabled, true);
     audio.emit("canplay");
@@ -481,7 +462,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     video.emit("ended");
     assert.equal(els.toggle.disabled, false);
     video.ended = false;
-    // the parent can sync page state for shortcuts it handled itself.
     assert.equal(typeof page.window.feedlessSetFullscreen, "function");
     page.window.feedlessSetFullscreen(true);
     assert.deepEqual(messages.filter(message => message.startsWith("feedless:fullscreen")), [
@@ -492,7 +472,6 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(messages.filter(message => message === "feedless:refresh-feed").length, 1);
     assert.equal(prevented, 8);
     assert.equal(stopped, 2);
-    // a modal popup dims the video in-page and inertizes the stage.
     page.window.feedlessSetPopupPaused(true);
     await flush();
     assert.equal(video.paused, true);

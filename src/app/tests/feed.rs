@@ -347,7 +347,6 @@ fn rss_worker_does_not_wait_for_its_metadata_gate() {
     let guard = gate.lock().unwrap();
     let (tx, rx) = mpsc::channel();
     let owner = Arc::new(AtomicBool::new(false));
-    // invalid channel IDs exercise the RSS worker without any HTTP requests.
     spawn_feed(
         Some(OAuthClient {
             client_id: "unused-client".into(),

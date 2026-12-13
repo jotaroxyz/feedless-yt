@@ -1,9 +1,6 @@
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
-// activity types (Discord.ActivityTypes): Playing=0, Streaming=1,
-// Listening=2, Watching=3. older GameSDK docs listed Watching=2, which
-// current clients render as Listening; 3 is the value they map to Watching.
 pub(crate) const ACTIVITY_TYPE_PLAYING: u32 = 0;
 pub(crate) const ACTIVITY_TYPE_WATCHING: u32 = 3;
 
@@ -121,9 +118,6 @@ fn non_empty_truncated(text: &str) -> Option<String> {
     (!truncated.is_empty()).then_some(truncated)
 }
 
-// Discord throttles SET_ACTIVITY (~15s per client in practice, less in
-// docs), so rapid text-only changes queue behind the throttler and make
-// every later swap lag; dots are cosmetic, cycling every 4s.
 pub(crate) fn animated_dots(now_ms: i64) -> &'static str {
     ["", ".", "..", "..."][(now_ms / 4000).rem_euclid(4) as usize]
 }
@@ -132,9 +126,6 @@ fn strip_trailing_dots(state: &str) -> &str {
     state.trim_end_matches('.')
 }
 
-// identity change deserving an immediate send despite the cooldown:
-// type/details/state (dots stripped)/assets/timestamps-presence differ.
-// timestamps values themselves and dot-only state changes are cosmetic.
 pub(super) fn priority_change(prev: &Option<Option<Activity>>, next: &Option<Activity>) -> bool {
     let Some(prev_activity) = prev.as_ref() else {
         return true;
@@ -156,8 +147,6 @@ pub(super) fn priority_change(prev: &Option<Option<Activity>>, next: &Option<Act
 
 fn video_timestamps(video: &VideoSnap, _now_ms: i64) -> Option<Timestamps> {
     match video.anchor {
-        // paused: omit timestamps entirely (no bar, no warp on resend);
-        // presence text stays. playing anchors below keep the bar.
         Some(anchor) if anchor.paused => None,
         Some(anchor) => {
             let report = anchor.report_ms;
@@ -190,8 +179,6 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
             details: non_empty_truncated(&video.title),
             state: non_empty_truncated(&video.channel),
             timestamps: video_timestamps(video, snapshot.now_ms),
-            // external thumbnails dropped: current clients reject
-            // mp:external; large image is the static theme logo. revisit later.
             assets: Some(Assets {
                 large_image: Some(logo_key(snapshot.dark).into()),
                 large_text: Some("Now watching".into()),
@@ -315,12 +302,9 @@ mod tests {
         let value = serde_json::to_value(&activity).unwrap();
         assert!(value.get("timestamps").is_none());
         assert_eq!(activity.details.as_deref(), Some("A title"));
-        // resending later at a different now_ms must not warp anything:
-        // rebuilding the same paused snapshot is identical.
         snap.now_ms = 999_999;
         let rebuilt = build_activity(&snap);
         assert_eq!(rebuilt, activity);
-        // playing anchor at finished position still ends at report time.
         video.anchor = Some(Anchor {
             report_ms: 50_000,
             position_secs: 100,
@@ -339,7 +323,6 @@ mod tests {
         let unicode = truncate128(&"é".repeat(100));
         assert_eq!(unicode.len(), 128);
         assert_eq!(unicode.chars().count(), 64);
-        // 127 ascii + one 4-byte emoji straddling the limit: drop the emoji.
         let mixed = format!("{}🎬", "a".repeat(127));
         let truncated = truncate128(&mixed);
         assert_eq!(truncated.len(), 127);
@@ -386,46 +369,36 @@ mod tests {
             }
         }
         let prev = Some(Some(main_activity("Scrolling")));
-        // dots-only change is cosmetic.
         assert!(!priority_change(
             &prev,
             &Some(main_activity("Scrolling..."))
         ));
-        // identical is not priority.
         assert!(!priority_change(&prev, &Some(main_activity("Scrolling"))));
-        // timestamps-only (values) change is cosmetic.
         let mut moved = main_activity("Scrolling");
         moved.timestamps = Some(Timestamps {
             start: Some(9_999),
             end: Some(19_999),
         });
         assert!(!priority_change(&prev, &Some(moved)));
-        // type change is priority.
         let mut watching = main_activity("Scrolling");
         watching.activity_type = ACTIVITY_TYPE_WATCHING;
         assert!(priority_change(&prev, &Some(watching)));
-        // details change is priority.
         let mut titled = main_activity("Scrolling");
         titled.details = Some("A title".into());
         assert!(priority_change(&prev, &Some(titled)));
-        // state base change (not dots) is priority.
         assert!(priority_change(&prev, &Some(main_activity("In settings"))));
-        // assets change (theme logo swap) is priority.
         let mut themed = main_activity("Scrolling");
         themed.assets.as_mut().unwrap().large_image = Some(LOGO_DARK_KEY.into());
         assert!(priority_change(&prev, &Some(themed)));
-        // timestamps presence change is priority.
         let mut bare = main_activity("Scrolling");
         bare.timestamps = None;
         assert!(priority_change(&prev, &Some(bare)));
-        // None transitions are priority; None->None is not.
         assert!(priority_change(&prev, &None));
         assert!(priority_change(
             &Some(None),
             &Some(main_activity("Scrolling"))
         ));
         assert!(!priority_change(&Some(None), &None));
-        // nothing sent yet is priority.
         assert!(priority_change(&None, &Some(main_activity("Scrolling"))));
         assert!(priority_change(&None, &None));
     }
@@ -458,8 +431,6 @@ mod tests {
         let activity = build_activity(&snap);
         assert_eq!(activity.state.as_deref(), Some("Scrolling.."));
         assert_eq!(activity.assets.as_ref().unwrap().small_image, None);
-        // main large_text is the theme hover text in every main state
-        // (sleeping keeps the moon/'Idle' small image above).
         assert_eq!(
             activity.assets.as_ref().unwrap().large_text.as_deref(),
             Some("This user is on dark theme!")

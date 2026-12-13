@@ -29,7 +29,6 @@ impl OwnedChild {
             let mut child = child;
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-            // shortcut: descendants can escape before assignment; use atomic job-list spawning when stable Rust supports it.
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0
             {
                 let error = io::Error::last_os_error();

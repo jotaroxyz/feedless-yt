@@ -146,7 +146,6 @@ function pairedTransport(video, audio, send) {
         Promise.all(promises).then(() => {
             if (attempt !== generation || !wanted || popupPaused || failed || !ready()) pause();
         }, () => {
-            // cancellation during pause, seek, or buffering is expected.
             if (attempt === generation && wanted && ready()) fail();
         }).finally(() => {
             starting = false;
@@ -214,8 +213,6 @@ function pairedTransport(video, audio, send) {
     mirror();
     return {
         fail,
-        // app popup up: hold playback (resuming only a wanted stream) so
-        // the native window is never hidden to stop the video.
         setPopupPaused(value) {
             popupPaused = value;
             if (value) { generation++; pause(); }
@@ -257,14 +254,9 @@ if (typeof module !== "undefined" && module.exports) {
     const mutedSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16 9l6 6M22 9l-6 6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>';
     let fullscreen = false;
     let transport;
-    // the Rust side installs feedlessSetPopupPaused as an initialization
-    // script, so a pause requested before this script runs is not lost.
     let popupPaused = window.__feedlessPopupPaused === true;
     window.__feedlessOnPopupPaused = value => {
         popupPaused = value;
-        // the window stays visible behind the modal; its controls go inert
-        // and the video dims with the rest of the page (egui paint cannot
-        // cover the native child, so the page dims itself).
         stage.style.pointerEvents = value ? "none" : "";
         popupDim.style.opacity = value ? "1" : "0";
         if (transport) transport.setPopupPaused(value);
@@ -328,7 +320,6 @@ if (typeof module !== "undefined" && module.exports) {
         else scheduleHide();
     }
     for (const item of [video, audio]) {
-        // a new load supersedes any pending seek on that element.
         for (const name of ["loadstart", "emptied"]) {
             item.addEventListener(name, () => { seekingOn.delete(item); waitingOn.add(item); refreshBuffering(); });
         }
@@ -339,7 +330,6 @@ if (typeof module !== "undefined" && module.exports) {
             item.addEventListener(name, () => { waitingOn.delete(item); seekingOn.delete(item); refreshBuffering(); });
         }
         item.addEventListener("seeked", () => { seekingOn.delete(item); refreshBuffering(); });
-        // terminal states must not leave the spinner stuck.
         for (const name of ["ended", "error", "abort"]) {
             item.addEventListener(name, () => { waitingOn.delete(item); seekingOn.delete(item); refreshBuffering(); });
         }
@@ -395,8 +385,6 @@ if (typeof module !== "undefined" && module.exports) {
         lastReportedVolume = pct;
         send(`feedless:volume:${pct}`);
     }
-    // a pointer drag/click leaves keyboard focus on the control, which
-    // blocks auto-hide; release it on commit. keyboard stays focused.
     volumeSlider.addEventListener("pointerdown", () => { volumeByPointer = true; });
     volumeBtn.addEventListener("pointerdown", () => { volumeByPointer = true; });
     volumeSlider.addEventListener("input", () => {
@@ -510,8 +498,6 @@ if (typeof module !== "undefined" && module.exports) {
         const track = qualities[index];
         if (!track || index === qualityIndex) return;
         const previousIndex = qualityIndex;
-        // a rapid second switch inherits the first one's intent instead of
-        // sampling the transient paused state of the aborted load.
         const wasPlaying = pendingSwitch ? switchWasPlaying : !video.paused && !video.ended;
         switchWasPlaying = wasPlaying;
         if (pendingSwitch) pendingSwitch.cancel();
@@ -519,8 +505,6 @@ if (typeof module !== "undefined" && module.exports) {
         updateQualityButton();
         const target = video.currentTime || 0;
         const rate = video.playbackRate;
-        // freeze the separate audio track while the video reloads; the
-        // transport realigns it when the new track seeks to the target.
         audio.pause();
         if (transport) transport.hold(true);
         let settled = false;
@@ -542,7 +526,6 @@ if (typeof module !== "undefined" && module.exports) {
             settled = true;
             cleanup();
             pendingSwitch = null;
-            // roll back to the previous working track instead of failing.
             qualityIndex = previousIndex;
             updateQualityButton();
             const restore = () => {

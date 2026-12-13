@@ -1,12 +1,5 @@
-//! Netscape cookie file rules shared by the user-selected file (`stream`), the
-//! DPAPI session cache, and the connector bridge. `Policy` selects what each
-//! call site accepts.
-
-/// maximum size of a user-selected Netscape cookie file
 pub(crate) const COOKIE_LIMIT: usize = 4 * 1024 * 1024;
 
-// the browser snapshot policy only compiles where its consumers are: the
-// Windows DPAPI cache and the connector bridge.
 #[cfg(any(windows, test))]
 pub(crate) const COUNT_LIMIT: usize = 1024;
 
@@ -19,23 +12,19 @@ const VALUE_LIMIT: usize = 8192;
 const HEADERS: [&str; 2] = ["# Netscape HTTP Cookie File", "# HTTP Cookie File"];
 const SESSION_NAMES: [&str; 3] = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
 
-/// one cookie line; `domain` never carries the leading dot
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row<'a> {
     pub(crate) domain: &'a str,
-    /// the file's subdomain flag, not the domain's leading dot
     pub(crate) subdomains: bool,
     pub(crate) path: &'a str,
     pub(crate) secure: bool,
     pub(crate) http_only: bool,
-    /// 0 for a session cookie
     pub(crate) expires: u64,
     pub(crate) name: &'a str,
     pub(crate) value: &'a str,
 }
 
 impl Row<'_> {
-    /// whether this row carries a usable signed-in YouTube session at `now`
     fn signed_in(&self, now: u64) -> bool {
         SESSION_NAMES.contains(&self.name)
             && !self.value.is_empty()
@@ -55,29 +44,20 @@ impl Row<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
-    /// not a well-formed Netscape cookie file under the policy
     Format,
-    /// the policy requires a signed-in YouTube session and there is none
     SignInRequired,
 }
 
-/// acceptance rules; the values live in the call-site constructors below
 #[derive(Clone, Copy)]
 pub(crate) struct Policy {
     youtube_only: bool,
-    /// `Some(now)` requires a signed-in session that is usable at `now`
     signed_in: Option<u64>,
-    /// maximum bytes of the cookie text, input or serialized output
     bytes: usize,
-    /// maximum number of rows
     rows: Option<usize>,
-    /// browser cookie-store caps and the subdomain-flag/domain pairing rule
     browser: bool,
 }
 
 impl Policy {
-    /// `stream`'s user-selected file: any domain, no session requirement, no
-    /// browser caps, at most a 4 MiB file of 16 KiB lines.
     pub(crate) const fn file() -> Self {
         Self {
             youtube_only: false,
@@ -88,9 +68,6 @@ impl Policy {
         }
     }
 
-    /// a browser cookie-store snapshot: YouTube-only, signed-in, browser caps,
-    /// `bytes` bound. `cache` passes its cached-cookie limit and the
-    /// connector bridge its native message limit.
     #[cfg(any(windows, test))]
     pub(crate) const fn snapshot(now: u64, bytes: usize) -> Self {
         Self {
@@ -103,7 +80,6 @@ impl Policy {
     }
 }
 
-/// parse cookie text; the result is all-or-nothing, with no partial rows
 pub(crate) fn parse(bytes: &[u8], policy: Policy) -> Result<Vec<Row<'_>>, Error> {
     if bytes.is_empty() || bytes.len() > policy.bytes {
         return Err(Error::Format);
@@ -164,14 +140,11 @@ pub(crate) fn parse(bytes: &[u8], policy: Policy) -> Result<Vec<Row<'_>>, Error>
     Ok(rows)
 }
 
-/// `parse` as the DPAPI session cache's yes/no answer.
 #[cfg(any(windows, test))]
 pub(crate) fn validate(bytes: &[u8], policy: Policy) -> bool {
     parse(bytes, policy).is_ok()
 }
 
-/// serialize rows, validating each against `policy` and bounding the output by
-/// `policy.bytes`
 #[cfg(any(windows, test))]
 pub(crate) fn serialize(rows: &[Row<'_>], policy: Policy) -> Result<Vec<u8>, Error> {
     use std::fmt::Write as _;
@@ -184,7 +157,6 @@ pub(crate) fn serialize(rows: &[Row<'_>], policy: Policy) -> Result<Vec<u8>, Err
         if !accepted(row, &policy) {
             return Err(Error::Format);
         }
-        // writing to a `String` cannot fail
         let _ = writeln!(
             output,
             "{}{}{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -258,7 +230,6 @@ fn valid_value(value: &str, browser: bool) -> bool {
     (!browser || value.len() <= VALUE_LIMIT) && !value.chars().any(char::is_control)
 }
 
-/// HTTP token bytes; cookie names and request header names share the grammar
 pub(crate) fn header_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }

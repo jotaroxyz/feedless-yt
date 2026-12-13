@@ -19,7 +19,6 @@ pub(super) fn synthetic_path(name: &str) -> PathBuf {
     ))
 }
 
-/// native playback state showing `video`, with no resolved media yet.
 pub(super) fn playing_state(video: Video) -> PlaybackState {
     let mut state = PlaybackState::default();
     state.video = Some(video);
@@ -77,7 +76,6 @@ pub(super) fn synthetic_login_failure(_: OAuthClient, tx: mpsc::Sender<Event>) {
         .unwrap();
 }
 
-/// account workers faked to fail; every other service stays real.
 pub(super) fn synthetic_services() -> Services {
     Services {
         subscription_worker: Some(Arc::new(synthetic_subscription_failure)),

@@ -495,7 +495,6 @@ fn incomplete_native_frames_and_cookie_waits_have_deadlines() {
     port.hello().unwrap();
     let (_client, server) = pair();
     server.set_nonblocking(true).unwrap();
-    // a partial native frame cannot hold a playback request open indefinitely.
     extension.write_all(&100_u32.to_ne_bytes()).unwrap();
     extension.write_all(b"{").unwrap();
     let start = Instant::now();

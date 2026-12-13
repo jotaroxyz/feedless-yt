@@ -57,7 +57,6 @@ pub(in crate::app::ui) fn animated_button(
     button: egui::Button<'_>,
 ) -> egui::Response {
     let widgets = ui.visuals().widgets.clone();
-    // interaction is resolved before the pass from the previous widget rectangle.
     let previous = ui.ctx().read_response(ui.next_auto_id());
     if let Some(response) = &previous {
         if ui.is_rect_visible(response.rect) && ui.is_enabled() && response.enabled() {
@@ -166,7 +165,6 @@ pub(in crate::app::ui) fn alert(ui: &mut egui::Ui, message: &str, error: bool) {
     ui.add_space(SPACE_XS);
 }
 
-/// the page's error, preference-error, and notice alerts, in that order.
 pub(in crate::app::ui) fn status_alerts(ui: &mut egui::Ui, app: &FeedlessApp) {
     for (message, error) in [
         (app.error.as_deref(), true),
@@ -303,8 +301,6 @@ pub(in crate::app::ui) fn section_group_title(text: &str) -> RichText {
         .strong()
 }
 
-/// circular avatar filling `rect`: the photo when loaded, otherwise initials
-/// on the selection fill.
 pub(in crate::app::ui) fn avatar(
     ui: &egui::Ui,
     rect: egui::Rect,

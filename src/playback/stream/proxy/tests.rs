@@ -290,9 +290,6 @@ fn idle_timeout_allows_long_transfers_but_rejects_stalled_reads() {
 
 #[test]
 fn proxy_drops_upstream_responses_without_killing_workers() {
-    // The proxy rejects non-Googlevideo upstreams after receiving headers and
-    // drops that response on a worker thread. Repeat past WORKERS so a worker
-    // killed by a drop outside the Tokio runtime cannot hide behind the pool.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let upstream = thread::spawn(move || {
@@ -308,8 +305,6 @@ fn proxy_drops_upstream_responses_without_killing_workers() {
                     b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: video/webm\r\n\r\nfirst",
                 )
                 .unwrap();
-            // Hold the connection open with an unread body: dropping the
-            // proxied response must actively close it.
             let mut extra = [0; 1024];
             let _ = socket.read(&mut extra);
         }

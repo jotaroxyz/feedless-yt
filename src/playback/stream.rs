@@ -41,96 +41,53 @@ const WORKERS: usize = 4;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
 
-/// What an extraction failure means; the app owns the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtractionFailure {
-    /// yt-dlp could not read the selected browser's cookie database
     CookieDatabase,
-    /// YouTube rejected the account, or the video needs one
     SignInRequired,
-    /// yt-dlp has no supported JavaScript runtime
     JavaScriptRuntime,
-    /// yt-dlp could not solve YouTube's playback challenge
     Challenge,
-    /// the video is not available to this account or region
     Unavailable,
-    /// any other extraction failure; `cookies` is the effective source
     Other { cookies: bool },
 }
 
-/// Why playback resolution failed. Identity and structured detail only:
-/// the app decides what the user reads.
 #[derive(Debug)]
 pub(crate) enum PlaybackError {
-    /// the video ID is not the 11-character YouTube form
     VideoId,
-    /// a worker was cancelled
     Cancelled,
-    /// connected-browser cookies need Windows
     #[cfg(not(windows))]
     ConnectedBrowserUnsupported,
-    /// the default HTTPS browser could not be identified
     DefaultBrowserUnidentified,
-    /// this platform has no browser detection
     #[cfg(not(windows))]
     DefaultBrowserUnsupportedPlatform,
-    /// the default HTTPS browser is not a supported cookie source
     DefaultBrowserUnsupported,
-    /// the private directory could not be restricted
     Protect(crate::platform::private::ProtectError),
-    /// there is no app data directory
     AppDataDirectory,
-    /// the private playback directory could not be created
     PrivateDirectoryCreate,
-    /// the selected cookie file could not be opened
     CookieFileOpen,
-    /// the cookie file's metadata could not be read
     CookieFileInspect,
-    /// the path is not a regular file of bounded size
     CookieFileNotRegular,
-    /// the cookie file could not be read
     CookieFileRead,
-    /// the cookie file is larger than the limit
     CookieFileTooLarge,
-    /// the file is not a Netscape cookie file
     CookieFileInvalid,
-    /// a cookie value is outside the accepted grammar
     CookieValueInvalid,
-    /// a cookie domain is not a URL host
     CookieDomainInvalid,
-    /// the private cookie file could not be created
     CookieFileCreate,
-    /// the private cookie file could not be written
     CookieFileWrite,
-    /// the browser connector reported a failure
     Cookies(crate::cookies::bridge::Failure),
-    /// yt-dlp could not extract a playable format
     Extraction(ExtractionFailure),
-    /// yt-dlp is not installed
     ExtractionHelperMissing,
-    /// yt-dlp returned unreadable metadata
     ExtractionMetadata,
-    /// a bounded subprocess failed
     Command(CommandError),
-    /// live and upcoming streams have no direct format
     LiveStream,
-    /// no direct video/audio pair is supported
     NoSupportedTracks,
-    /// a format URL is not an allowed media URL
     UnsupportedUrl,
-    /// the shared HTTP client could not be built
     Networking,
-    /// the loopback server runtime could not start
     ServerRuntime,
-    /// the loopback listener could not bind
     ServerBind,
-    /// the loopback listener could not be configured
     ServerConfigure,
-    /// the loopback address could not be read
     ServerAddress,
-    /// a proxy worker thread could not start
     ServerWorker,
-    /// the cancellation monitor could not start
     ServerCancellation,
 }
 
@@ -208,8 +165,6 @@ pub(crate) fn resolve(
     )
 }
 
-/// `DefaultBrowser` resolves to its concrete browser; every other source is
-/// already explicit.
 fn resolve_source(
     source: &CookieSource,
     cancel: &AtomicBool,
@@ -220,22 +175,16 @@ fn resolve_source(
     }
 }
 
-/// private playback cookies for one resolve: the effective source, the private
-/// directory holding the `cookies.txt` written before extraction, and whether
-/// those bytes came from the remembered browser session.
 struct CookiePlan {
     source: CookieSource,
     directory: Option<PrivateDirectory>,
     jar_path: Option<PathBuf>,
     remembered_session: bool,
-    /// live connector snapshot, stored only after extraction succeeds
     #[cfg(windows)]
     fresh_connector_cookies: Option<Vec<u8>>,
 }
 
 impl CookiePlan {
-    /// create the private directory and write its cookie file before extraction,
-    /// preferring the remembered session wherever the source allows it.
     fn create(source: CookieSource, cancel: &AtomicBool) -> Result<Self, PlaybackError> {
         let directory = if source == CookieSource::None {
             None
@@ -282,9 +231,6 @@ impl CookiePlan {
         self.directory.as_ref().map(|dir| dir.0.as_path())
     }
 
-    /// replace the private cookie file with a live connector snapshot after the
-    /// remembered session failed extraction; the snapshot is recorded on the
-    /// plan, so only a successful retry lets the store step persist it.
     #[cfg(windows)]
     fn replace_with_live_session(&mut self, cancel: &AtomicBool) -> Result<(), PlaybackError> {
         let live = live_connector_cookies(cancel, &mut self.fresh_connector_cookies)?;
@@ -294,8 +240,6 @@ impl CookiePlan {
         Ok(())
     }
 
-    /// persist the connector snapshot taken during extraction as the remembered
-    /// session.
     #[cfg(windows)]
     fn store_fresh_session(&self, cancel: &AtomicBool) {
         if let Some(bytes) = &self.fresh_connector_cookies {
@@ -307,9 +251,7 @@ impl CookiePlan {
 }
 
 enum CookieFileWrite {
-    /// the plan's first write into a fresh private directory
     Create,
-    /// the live-snapshot retry replacing that file
     #[cfg(windows)]
     Replace,
 }
@@ -350,7 +292,6 @@ fn extract_once(
     )
 }
 
-/// extract once; without the connector there is no remembered session to retry.
 #[cfg(not(windows))]
 fn extract_info(
     id: &str,
@@ -360,8 +301,6 @@ fn extract_info(
     extract_once(id, plan, cancel)
 }
 
-/// extract once, and retry once with a live connector snapshot when the
-/// remembered session fails extraction.
 #[cfg(windows)]
 fn extract_info(
     id: &str,
@@ -372,8 +311,6 @@ fn extract_info(
     if info.is_ok() || !plan.remembered_session {
         return info;
     }
-    // The remembered session did not pass extraction; retry once with a
-    // fresh live snapshot instead of failing playback outright.
     logging::debug(
         "remembered browser session failed extraction; retrying with a live connector snapshot",
     );
@@ -385,7 +322,6 @@ fn extract_info(
     retried
 }
 
-/// the proxy's playable selection from one extraction.
 struct TrackSet {
     videos: Vec<VideoTrack>,
     audio: Option<Stream>,
@@ -401,7 +337,6 @@ fn select_playback_tracks(info: &VideoInfo) -> Result<TrackSet, PlaybackError> {
     Ok(TrackSet { videos, audio })
 }
 
-/// load the private jar, start the proxy, and build the page handle.
 fn serve(
     plan: CookiePlan,
     info: VideoInfo,
@@ -447,10 +382,6 @@ fn serve(
     })
 }
 
-/// async playback client: HTTPS-only, no proxy, bounded connect/read (no total
-/// timeout), the private cookie jar, and a media-URL redirect policy. stays in
-/// `stream` because the policy is `tracks::allowed_url`; net.rs owns the
-/// blocking presets only.
 fn playback_http_client(jar: Arc<Jar>) -> Result<Client, PlaybackError> {
     Client::builder()
         .https_only(true)
@@ -550,8 +481,6 @@ mod tests {
         assert!(audio.is_some());
         let labels: Vec<_> = tracks.iter().map(|track| track.label.as_str()).collect();
         assert_eq!(labels, ["1080p60", "1080p", "720p", "360p"]);
-        // duplicate 720p collapses to the preferred AVC/mp4 format, even
-        // against a much higher-bitrate VP9 track.
         assert_eq!(tracks[2].stream.url.path(), "/avc720");
         let (best, _) = select_streams(&info).unwrap();
         assert_eq!(best.url.path(), "/vp91080p60");
@@ -814,10 +743,8 @@ mod tests {
             0,
             "degenerate monitor"
         );
-        // portrait track: short side is the width.
         let portrait = vec![track(2160, 3840), track(720, 1280)];
         assert_eq!(default_quality_index(&portrait, Some((1920, 1080))), 1);
-        // unknown dimensions never win over a known fit at or below native.
         let unknown_first = vec![track(0, 0), track(1920, 1080)];
         assert_eq!(default_quality_index(&unknown_first, Some((1920, 1080))), 1);
         assert_eq!(default_quality_index(&unknown_first, None), 0);

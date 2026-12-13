@@ -46,7 +46,6 @@ impl VideoCardMetrics {
 
     pub(in crate::app::ui) fn body_height(self, ctx: &egui::Context) -> f32 {
         let text_height = ctx.fonts(|fonts| {
-            // round wrapped rows up; egui rounds a single-row galley to the nearest ui point.
             let title_height = fonts
                 .row_height(&egui::FontId::proportional(self.title_size))
                 .ceil()
@@ -69,9 +68,6 @@ impl VideoCardMetrics {
 
 pub(in crate::app::ui) const CARD_GAP: f32 = SPACE_LG;
 
-/// watched bar along the bottom of a thumbnail; `None` at zero or unknown
-/// progress. bottom corners use the thumbnail radius (the right corner only
-/// when the bar reaches the edge).
 pub(in crate::app::ui) fn watched_bar(
     image_rect: egui::Rect,
     fraction: Option<f32>,

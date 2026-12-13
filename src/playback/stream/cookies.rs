@@ -46,9 +46,6 @@ pub(super) fn live_connector_cookies(
     Ok(bytes)
 }
 
-/// Prefer a valid remembered session so routine playback does not wait on the
-/// browser connector; fall back to a live snapshot, then to the cache again
-/// when the connector is merely unavailable. Returns (bytes, used_cached).
 #[cfg(windows)]
 pub(super) fn connector_cookies(
     cancel: &AtomicBool,
@@ -179,7 +176,6 @@ pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>, PlaybackError> {
     Ok(bytes)
 }
 
-/// the user-selected file may hold any domain and needs no YouTube session
 pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>, PlaybackError> {
     netscape::parse(bytes, netscape::Policy::file()).map_err(|_| PlaybackError::CookieFileInvalid)
 }
@@ -197,7 +193,6 @@ pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), PlaybackError>
         if cookie.expires != 0 && cookie.expires <= now {
             continue;
         }
-        // validate the cookie-value grammar before adding Set-Cookie attributes; keep quotes intact.
         let unquoted = if cookie.value.starts_with('"') {
             cookie
                 .value

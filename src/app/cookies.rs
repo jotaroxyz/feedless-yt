@@ -1,5 +1,3 @@
-//! browser connector setup, connection probes, and the remembered session.
-
 use super::{
     spawn_worker, text, CancelToken, CookieCheck, CookieRefresh, CookieSetup, CookieStatus,
     FeedlessApp, Job, Status,
@@ -41,7 +39,6 @@ impl FeedlessApp {
                 self.preferences.cookies = preferences::CookieSource::ConnectedBrowser;
                 self.save_preferences();
                 self.set_status(Status::Notice, status);
-                // the extension still has to be loaded by hand; probe again.
                 self.cookies.status = CookieStatus::Unknown;
                 self.cookies.check_error = None;
             }
@@ -62,15 +59,11 @@ impl FeedlessApp {
         self.save_preferences();
     }
 
-    /// Reload (Settings refresh icon / popup Check): a valid saved
-    /// session is itself a connection, so validate the cache first and
-    /// only probe the live connector on a miss.
     #[cfg(windows)]
     pub(super) fn reload_cookie_status(&mut self, ctx: &egui::Context) {
         if self.cookies.check.is_some() {
             return;
         }
-        // the UI thread owns this call, so there is no cancellation to observe.
         if crate::cookies::cache::has_valid(None) {
             self.cookies.status = CookieStatus::SavedSession;
             self.cookies.check_error = None;
@@ -100,10 +93,6 @@ impl FeedlessApp {
         self.cookies.check = Some(CookieCheck::new(cancel, result));
     }
 
-    /// One-time refresh at startup: only when the default browser is
-    /// already running do we ask the connector for a fresh snapshot and
-    /// replace the remembered session. Never launches the browser and
-    /// never touches the status indicator.
     #[cfg(windows)]
     pub(super) fn start_cookie_refresh(&mut self, ctx: &egui::Context) {
         if self.cookies.refresh.is_some() || self.cookies.check.is_some() {
@@ -153,8 +142,6 @@ impl FeedlessApp {
             Ok(bytes) => {
                 self.cookies.status = CookieStatus::Connected;
                 self.cookies.check_error = None;
-                // the successful probe is the one-time setup extract:
-                // remember it so playback no longer needs the browser.
                 if crate::cookies::cache::store(&bytes, None).is_ok() {
                     logging::debug("remembered the browser session from setup");
                 }

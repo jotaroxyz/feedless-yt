@@ -1,18 +1,14 @@
-// hand-painted icon controls and the glyph helpers they share.
-
 #[cfg(windows)]
 use super::super::CookieStatus;
 use super::widgets::hover_amount;
 use crate::design::tokens::RADIUS_SM;
 use eframe::egui::{self, Color32, Stroke, Vec2};
 
-/// angle the checking indicators rotate with.
 #[cfg(windows)]
 fn rotating_angle(ui: &egui::Ui) -> f32 {
     (ui.ctx().input(|input| input.time) * 3.0 % (2.0 * std::f64::consts::PI)) as f32
 }
 
-/// line-stepped arc from `start` over `sweep` radians; returns its end angle.
 #[cfg(windows)]
 fn arc(
     painter: &egui::Painter,
@@ -30,7 +26,6 @@ fn arc(
     start + sweep
 }
 
-/// arrowhead closing the refresh arc at `end_angle`.
 #[cfg(windows)]
 fn arc_arrow(
     painter: &egui::Painter,
@@ -48,7 +43,6 @@ fn arc_arrow(
     }
 }
 
-/// crossing lines of half-length `extent` (the close X, the disconnected ×).
 fn cross(painter: &egui::Painter, center: egui::Pos2, extent: f32, stroke: Stroke) {
     for sign in [1.0_f32, -1.0] {
         painter.line_segment(
@@ -61,7 +55,6 @@ fn cross(painter: &egui::Painter, center: egui::Pos2, extent: f32, stroke: Strok
     }
 }
 
-/// gear for the settings row of the profile menu.
 pub(in crate::app::ui) fn gear_glyph(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let stroke = Stroke::new(1.5_f32, color);
     painter.circle_stroke(center, 5.0, stroke);
@@ -72,7 +65,6 @@ pub(in crate::app::ui) fn gear_glyph(painter: &egui::Painter, center: egui::Pos2
     }
 }
 
-/// door-and-arrow for the log-out row of the profile menu.
 pub(in crate::app::ui) fn logout_glyph(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -102,7 +94,6 @@ pub(in crate::app::ui) fn logout_glyph(
     ));
 }
 
-/// idle-transparent icon chrome: hover fill, focus ring.
 fn icon_chrome(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, amount: f32) {
     if amount > 0.0 {
         let visuals = if response.is_pointer_button_down_on() {

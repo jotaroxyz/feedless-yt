@@ -21,6 +21,7 @@
 ## Work Guidance
 
 - use plain JavaScript and built-in Node test tools; no package manager or bundling step.
+- code carries no explanatory comments; decisions live in [../docs/adr/README.md](../docs/adr/README.md).
 
 ## Verification
 

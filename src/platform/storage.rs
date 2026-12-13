@@ -14,55 +14,39 @@ const APP_DATA_DIR_NAME: &str = "feedless-yt";
 const CREDENTIAL_SERVICE: &str = "feedless-yt";
 const CREDENTIAL_USER: &str = "google-session";
 
-/// which configuration file an error concerns; the app names it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ConfigKind {
     OAuthClient,
     DiscordAppId,
 }
 
-/// Why a storage operation failed. Identity and structured detail only:
-/// the app decides what the user reads.
 #[derive(Debug)]
 pub(crate) enum StorageError {
-    /// the OAuth client file is not JSON
     ClientJson,
-    /// the file has neither an `installed` nor a `web` block
     ClientMissingBlock,
-    /// the file still carries the template placeholders
     ClientPlaceholder,
-    /// an empty client id or secret
     ClientEmpty,
-    /// the executable path could not be resolved
     ExecutablePath {
         kind: ConfigKind,
         source: std::io::Error,
     },
-    /// the executable has no parent directory
-    ExecutableDirectory { kind: ConfigKind },
-    /// the runtime client file could not be read
+    ExecutableDirectory {
+        kind: ConfigKind,
+    },
     ClientRead {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// the runtime client file could not be parsed
     ClientParse {
         path: PathBuf,
         cause: Box<StorageError>,
     },
-    /// the Discord app id file could not be read
     DiscordAppIdRead,
-    /// the app id is not 17 to 20 digits
     DiscordAppIdInvalid,
-    /// the Discord app id file is not JSON
     DiscordAppIdJson,
-    /// the Discord app id file has no client_id/app_id
     DiscordAppIdMissing,
-    /// there is no app data directory
     AppDataMissing,
-    /// the credential store failed
     Keyring(keyring::Error),
-    /// an underlying io/serde failure
     Technical(anyhow::Error),
 }
 
@@ -126,7 +110,6 @@ fn embedded_client() -> Option<OAuthClient> {
     })
 }
 
-/// one configuration file beside the executable and the identity used in its errors.
 struct ConfigFile {
     name: &'static str,
     kind: ConfigKind,
@@ -147,14 +130,11 @@ fn development_config(file: &ConfigFile) -> Option<PathBuf> {
     Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(file.name))
 }
 
-/// release builds have no package-root fallback, only the runtime file and the embedded value.
 #[cfg(not(debug_assertions))]
 fn development_config(_: &ConfigFile) -> Option<PathBuf> {
     None
 }
 
-/// the runtime file beside the executable is authoritative: only a missing file
-/// falls back to the embedded value, and then to the debug package-root file.
 fn discover_beside_executable<T>(
     file: &ConfigFile,
     executable: impl FnOnce() -> std::io::Result<PathBuf>,
@@ -387,7 +367,6 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    /// the user-visible text of a failure: the app owns it.
     fn text_of(error: &super::StorageError) -> String {
         text::storage(error)
     }
@@ -635,8 +614,6 @@ mod tests {
 
     #[test]
     fn embedded_client_filters_placeholders() {
-        // build.rs rejects YOUR_CLIENT placeholders; the embedded helper
-        // also filters them so a placeholder can never become credentials.
         let _ = embedded_client();
         let client = OAuthClient {
             client_id: "YOUR_CLIENT_ID".into(),
@@ -667,7 +644,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(text_of(&error), "Discord app id must be 17 to 20 digits");
         assert!(!text_of(&error).contains("invalid-value"));
-        // runtime wins over embedded.
         fs::write(
             executable.with_file_name("discord_app_id.json"),
             r#"{"client_id":"333333333333333333"}"#,

@@ -328,7 +328,6 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
         } else {
             Theme::LightTeal
         };
-        // restore_preferences replaced preferences with defaults
         completed_setup(&mut app);
         let preference_error = app.preference_error.clone().unwrap();
         assert!(preference_error.contains(if startup_read {

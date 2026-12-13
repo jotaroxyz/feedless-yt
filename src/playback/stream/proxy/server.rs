@@ -139,9 +139,6 @@ impl Drop for Server {
 }
 
 fn worker(state: Arc<State>, index: usize) {
-    // reqwest/hyper responses spawn connection cleanup (notably HTTP/2 stream
-    // resets) when dropped. Keep this thread inside the runtime context so
-    // those drops find a reactor instead of panicking.
     let _runtime_guard = state.runtime.enter();
     while !state.stopped() {
         match state.listener.accept() {
@@ -290,7 +287,6 @@ fn serve(socket: &mut TcpStream, state: &State) {
         };
         if let Some(stream) = stream {
             if proxy(socket, state, stream, &request).is_err() {
-                // proxy errors after headers must close the connection, never append another response.
                 let _ = socket.shutdown(Shutdown::Both);
             }
         } else {

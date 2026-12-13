@@ -91,7 +91,6 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<(), CookieError> {
         process::{Command, Stdio},
     };
     let installation = install(cancel)?;
-    // shell applications outlive setup; Windows needs no child reaper.
     #[allow(clippy::zombie_processes)]
     let launch = |command: &mut Command| -> Result<(), CookieError> {
         if cancel.load(Ordering::Acquire) {

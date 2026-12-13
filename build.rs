@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-// one validator for the app and the build script: `src/platform/app_id.rs`.
 mod app_id {
     include!("src/platform/app_id.rs");
 }

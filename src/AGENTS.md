@@ -48,6 +48,7 @@
 ## Work Guidance
 
 - keep coordination in the owning `app/` submodule and rendering in the child UI; follow the existing module boundaries above.
+- code carries no explanatory comments; the non-obvious decisions behind this runtime live in [../docs/adr/README.md](../docs/adr/README.md). the ratchet is `cargo test --locked comment_budget`.
 - cookie/authentication fixes stay in extraction and connector code; do not change `playback/player.rs`, `playback/player.html`, or `playback/player.test.cjs` for them.
 
 ## Verification

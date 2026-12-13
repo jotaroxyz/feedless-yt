@@ -1,8 +1,5 @@
 "use strict";
 
-// HOST, COOKIE_LIMIT, and MESSAGE_LIMIT mirror HOST_NAME, COOKIE_COUNT_LIMIT,
-// and MESSAGE_LIMIT in src/cookies/bridge/protocol.rs; worker.test.cjs checks
-// they stay in sync with the Rust definitions.
 const HOST = "com.feedless_yt.cookies";
 const RECONNECT_ALARM = "feedless-reconnect";
 const COOKIE_LIMIT = 1024;
@@ -140,7 +137,6 @@ function connect() {
         connection = chrome.runtime.connectNative(HOST);
         port = connection;
         connection.onDisconnect.addListener(() => {
-            // reading lastError consumes the browser's diagnostic without logging it.
             void chrome.runtime.lastError;
             if (port === connection) port = null;
             const cancelInitialization = sessionInitializationAbort.get(connection);
@@ -155,7 +151,6 @@ function connect() {
 }
 
 function start() {
-    // a periodic alarm also recovers after a native-host crash or machine sleep.
     void chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
     connect();
 }

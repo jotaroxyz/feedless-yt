@@ -12,7 +12,6 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     let feed = header_text(&output, "For you");
     assert_near(feed.pos.y, HEADER_HEIGHT + FEED_PADDING);
     assert!(watched_bars(&output).is_empty());
-    // seed progress for the first card and a history entry.
     let mut video = app.videos[0].clone();
     video.video_id = "Abc_-012345".into();
     video.duration = Some(100);
@@ -30,7 +29,6 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Watch history"));
     assert!(!has_text(&output, "Show all"));
-    // the thumbnail slot of the only shelf card, from its real response.
     let thumbnails = |ctx: &egui::Context, app: &FeedlessApp| -> (egui::Rect, egui::Rect) {
         let card = feed_cards(ctx, app)
             .into_iter()
@@ -50,7 +48,6 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     };
     let (card, image) = thumbnails(&ctx, &app);
     let (bar, rounding) = watched_bar(image, Some(0.25)).expect("partial watched bar");
-    // partial bar: soft bottom-left only (interior right end stays square).
     assert_eq!(
         rounding,
         egui::Rounding {
@@ -63,13 +60,11 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     assert_eq!(watched_bars(&output), vec![bar]);
     assert_near(bar.left(), card.left());
     assert_near(bar.width(), card.width() * 0.25);
-    // moved, not duplicated: exactly one card, painted once.
     assert_eq!(count_text(&output, &video.title), 1);
     let history = header_text(&output, "Watch history");
     let feed = header_text(&output, "For you");
     assert!(card.top() > history.pos.y + history.galley.size().y);
     assert!(card.bottom() <= feed.pos.y + 0.1);
-    // full bar reaches the right edge: both bottom corners are soft.
     app.watch_progress
         .get_mut(&video.video_id)
         .unwrap()
@@ -106,7 +101,6 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
         .filter(|(video_id, _)| video_id.starts_with("hist"))
         .count();
     assert_eq!(shelf_history, layout.columns.saturating_sub(1));
-    // thumbnail-height, level with the shelf thumbnails.
     assert_near(
         button.height(),
         VIDEO_CARD_METRICS.image_height(layout.width),
@@ -117,7 +111,6 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
     {
         assert_near(button.top(), card.1.rect.top());
     }
-    // click the button: the full-page history replaces the feed.
     let point = button.center();
     for pressed in [true, false] {
         let _ = feed_frame(
@@ -140,7 +133,6 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Watch history"));
     assert!(!has_text(&output, "For you"));
-    // the shelf's Show-all button is gone with the page it belongs to.
     assert!(!has_text(&output, "Show all"));
     let cards = feed_cards(&ctx, &app);
     for index in 0..5 {
@@ -151,7 +143,6 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
             "history page missing card {index}"
         );
     }
-    // the header brand returns from the history page to the feed.
     let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
     let (mesh, _) = header_logo_shape(&output, &app);
     let point = mesh.calc_bounds().center();
@@ -233,7 +224,6 @@ fn feed_sections_reserve_an_empty_card_row_above_for_you() {
                 let bottom = feed_frame(&ctx, &mut app, short, Some(f32::MAX), vec![]);
                 assert!(bottom.cards.iter().any(|(_, card)| card.visible()));
             } else if selected && !loading {
-                // the history shelf itself is the content; no empty-feed message.
                 assert!(!has_text(&output, "No videos found yet."));
             } else {
                 let message = if !selected {
@@ -281,7 +271,6 @@ fn feed_width_tracks_the_monitor_without_changing_height_or_identity() {
                 });
             };
             let output = ctx.run(input.clone(), |ctx| render(ctx, &mut app));
-            // a second pass leaves the observed frame where `read_response` reads it.
             let mut replay = input.clone();
             replay.events.clear();
             let _ = ctx.run(replay, |ctx| render(ctx, &mut app));
@@ -297,7 +286,6 @@ fn feed_width_tracks_the_monitor_without_changing_height_or_identity() {
                 viewport.width() + scroll_style.allocated_width(),
                 available.width(),
             );
-            // the reserved gutter hugs the window edge and the content cap.
             assert_near(scrollbar.right(), window_width);
             assert_near(
                 scrollbar.left(),
@@ -346,8 +334,6 @@ fn feed_width_tracks_the_monitor_without_changing_height_or_identity() {
 
 #[test]
 fn virtual_feed_geometry_and_actual_card_constructions() {
-    // one context and one app per video count: a fresh pair rebuilds the font atlas and
-    // re-decodes the header logo on every layout.
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     for count in [1, 2, 3, 100, 1000, 101] {
@@ -370,7 +356,6 @@ fn virtual_feed_geometry_and_actual_card_constructions() {
             let rows = count.div_ceil(columns);
             let extent = layout.prefix + rows as f32 * pitch - CARD_GAP + FEED_PADDING;
             let max_offset = (extent - viewport.height()).max(0.0);
-            // include row transitions and the scroll area's clipping margin.
             for offset in [
                 0.0,
                 layout.prefix - 0.5,
@@ -531,7 +516,6 @@ fn virtual_feed_scrollbar_click_and_drag_update_cards_without_activation() {
     );
     let released = feed_frame(&ctx, &mut app, size, None, vec![]);
     assert_eq!(released.cards, after_drag.cards);
-    // dragging the bar never activates the cards it scrolls past.
     assert!(app.playing().is_none());
     assert!(app.error.is_none());
     assert_eq!(ctx.style().spacing.scroll, original_scroll_style);
@@ -554,7 +538,6 @@ fn virtual_feed_clamps_after_resize_and_shrink_without_a_blank_frame() {
         (narrow, 1),
     ] {
         app.videos.truncate(count);
-        // the clamp lands in the following pass.
         feed_frame(&ctx, &mut app, size, None, vec![]);
         let frame = feed_frame(&ctx, &mut app, size, None, vec![]);
         let layout = frame.layout;
@@ -563,13 +546,11 @@ fn virtual_feed_clamps_after_resize_and_shrink_without_a_blank_frame() {
         let extent = layout.prefix + rows as f32 * layout.pitch - CARD_GAP + FEED_PADDING;
         assert!(frame.cards.iter().any(|(_, card)| card.visible()));
         if extent > viewport.height() {
-            // clamped to the end of the shrunken feed, not past it.
             assert_near(
                 viewport.bottom() - frame.cards.last().unwrap().1.rect.bottom(),
                 FEED_PADDING,
             );
         } else {
-            // a feed shorter than the viewport sits at the top.
             assert_near(frame.offset, 0.0);
             assert_near(
                 frame.cards.last().unwrap().1.rect.bottom(),
@@ -610,8 +591,6 @@ fn clearing_a_scrolled_feed_reveals_the_empty_state_and_keeps_it_scrollable() {
     let frame = feed_frame(&ctx, &mut app, short, Some(0.0), vec![]);
     assert!(frame.cards.is_empty());
     let output = settings_frame(&ctx, &mut app, short, vec![]);
-    // the remembered offset of the cleared feed is clamped, so the empty
-    // state stays on screen instead of leaving a blank viewport.
     let message = header_text(&output, "No videos found yet.");
     let viewport = feed_layout(&ctx, &app).viewport();
     assert!(message.pos.y >= viewport.top());
@@ -647,8 +626,6 @@ fn virtual_feed_preserves_video_ids_and_scrolled_click_target() {
     let middle_target = middle.card(&target).expect("middle target card");
     assert_near(same.rect.left(), middle_target.rect.left());
     let pos = same.rect.center();
-    // exactly one card sits under the pointer, so its own response is the
-    // only one that can activate.
     let hits: Vec<&str> = moved
         .cards
         .iter()

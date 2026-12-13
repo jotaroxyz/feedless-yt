@@ -77,7 +77,6 @@ fn header_logo_follows_active_theme_and_reuses_texture() {
         )
     });
     assert_ne!(logos[0], logos[1]);
-    // one context per test: a fresh one rebuilds the font atlas, which dwarfs the frames.
     let ctx = egui::Context::default();
     configure_ui(&ctx);
     for (screen, scale) in [1.0, 1.25, 1.5, 1.75, 2.0]
@@ -222,10 +221,8 @@ fn header_brand_returns_to_feed_while_playing() {
 
 #[test]
 fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
-    // one context per test: a fresh one rebuilds the font atlas, which dwarfs the frames.
     let ctx = egui::Context::default();
     apply_theme(&ctx);
-    // one app per test too: a fresh one decodes the bundled logo again on every combo.
     let mut app = FeedlessApp {
         profile: Profile {
             name: "a very long username ".repeat(30),
@@ -687,7 +684,6 @@ fn profile_menu_supports_keyboard_focus_and_settings_activation() {
             .to_vec()
     };
     let _ = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
-    // first tab reaches the clickable brand while playing; second reaches the avatar.
     let _ = ctx.run(header_input(760.0, key(egui::Key::Tab)), |ctx| {
         app.header(ctx)
     });

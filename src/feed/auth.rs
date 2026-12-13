@@ -43,8 +43,6 @@ impl Session {
     }
 }
 
-/// a callback request that is not the expected redirect; it is ignored and
-/// awaited again, so it never becomes user text.
 #[derive(Debug)]
 struct CallbackRejected;
 

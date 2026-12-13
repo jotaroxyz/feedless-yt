@@ -15,34 +15,20 @@ use serde::Deserialize;
 use super::{check_cancel, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT};
 use crate::data::preferences::CookieSource;
 
-/// Why a bounded subprocess failed. Identity only: callers choose the text.
 #[derive(Debug)]
 pub(crate) enum CommandError {
-    /// the caller's worker was cancelled
     Cancelled,
-    /// the process could not be started
     Start,
-    /// the child's stdout pipe was unavailable
     OutputPipe,
-    /// the child's stderr pipe was unavailable
     ErrorPipe,
-    /// the stdout reader thread could not be started
     OutputReader,
-    /// the stderr reader thread could not be started
     ErrorReader,
-    /// the child wrote more than the caller's limit
     OutputLimit,
-    /// the child outlived the caller's deadline
     Timeout,
-    /// the exit status could not be read
     Wait,
-    /// a reader thread's bounded output was unreadable
     UnreadableOutput,
-    /// a reader thread's bounded errors were unreadable
     UnreadableErrors,
-    /// a Windows system tool was not found
     SystemTools,
-    /// the process exited unsuccessfully
     Exited,
 }
 
@@ -119,7 +105,6 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
     if let Some(path) = sibling.filter(|path| path.is_file()) {
         return Ok(path);
     }
-    // resolve PATH explicitly: Windows' executable search also includes the working directory.
     for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         if directory.is_absolute() {
             let path = directory.join(executable);
@@ -168,7 +153,7 @@ pub(super) fn capture(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW for extraction and system helpers.
+        command.creation_flags(0x0800_0000);
     }
     command
         .stdin(Stdio::null())
@@ -223,7 +208,6 @@ pub(super) fn capture(
             Err(_) => break Err(CommandError::Wait),
         }
     };
-    // descendants can retain pipe handles even after the main process exits.
     let _ = process.terminate();
     let stdout = out.join();
     let stderr = err.join();
@@ -311,8 +295,6 @@ pub(crate) fn run_system_command_captured(
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
-
-/// The Windows default HTTPS browser as a named cookie source.
 
 #[derive(Deserialize)]
 pub(super) struct VideoInfo {

@@ -17,9 +17,6 @@ pub(super) struct VideoTrack {
     pub(super) height: u32,
 }
 
-/// Highest track at or below the monitor's native short side (tracks are
-/// best-first, so the first fit wins); if every track exceeds it, the lowest
-/// track. Unknown dimensions and unknown monitors fall back to the best track.
 pub(super) fn default_quality_index(tracks: &[VideoTrack], monitor: Option<(u32, u32)>) -> usize {
     let Some((width, height)) = monitor.filter(|&(width, height)| width > 0 && height > 0) else {
         return 0;
@@ -153,8 +150,6 @@ fn rounded(number: Option<f64>) -> u64 {
         .unwrap_or(0)
 }
 
-/// Every supported format at a distinct resolution/fps, best first. Duplicate
-/// codecs for one size collapse to the preferred codec so the menu stays short.
 fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrack>, PlaybackError> {
     let mut candidates = formats;
     candidates.sort_by_key(|format| track_rank(format));
@@ -162,7 +157,6 @@ fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrac
     let mut seen = Vec::new();
     let mut tracks = Vec::new();
     for format in candidates {
-        // fps up to 30 shares one label, so it shares one track.
         let fps = rounded(format.fps);
         let key = (rounded(format.height), if fps > 30 { fps } else { 0 });
         if seen.contains(&key) {

@@ -1,0 +1,26 @@
+# architectural decision records
+
+non-obvious decisions that code cannot show. each record states the constraint or
+trade-off behind the current implementation. records are the place for *why*; the
+code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
+*what*.
+
+| record | covers |
+| --- | --- |
+| [0001](0001-modal-stack-and-page-blocking.md) | modal levels, backdrop ordering, page blocking |
+| [0002](0002-native-player-window-clipping.md) | native child region clipping, fullscreen |
+| [0003](0003-player-ipc-protocol.md) | trusted page, wire format, fullscreen sync |
+| [0004](0004-playback-reports-and-persistence.md) | player event queue, autosave, progress anchors |
+| [0005](0005-media-tracks-and-proxy.md) | track selection, 403 retries, proxy threading |
+| [0006](0006-remembered-cookie-session.md) | DPAPI session cache, live fallback and retry |
+| [0007](0007-connector-protocol-and-limits.md) | native messaging limits, host duties, late replies |
+| [0008](0008-discord-presence-publishing.md) | activity types, dots, priority change, timestamps |
+| [0009](0009-egui-passes-and-tests.md) | egui pass model and the rendering test harness |
+| [0010](0010-persisted-data-and-secrets.md) | serde compatibility, config precedence, private dirs |
+| [0011](0011-ui-metrics-and-layout.md) | design tokens, spacing relations, scroll gutters |
+| [0012](0012-image-cache-lifecycle.md) | bounded image cache, worker lifetime, test seams |
+| [0013](0013-workers-and-cancellation.md) | worker slots, cancel tokens, stale results |
+| [0014](0014-feed-sources-and-enrichment.md) | UULF feed source, publish order, enrichment |
+
+adding a comment must mean adding a record here; durable rules belong in the
+nearest `AGENTS.md` instead.

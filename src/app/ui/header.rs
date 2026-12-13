@@ -39,7 +39,6 @@ impl FeedlessApp {
                     {
                         self.header_logo = None;
                     }
-                    // read before the logo borrow below, which lasts through the layout.
                     let playing = self.playing().is_some();
                     let logo = self.header_logo.get_or_insert_with(|| {
                         let image = image::load_from_memory(logo_bytes)
@@ -246,7 +245,6 @@ impl FeedlessApp {
         self.profile_open = ui.memory(|memory| memory.is_popup_open(popup_id));
         #[cfg(windows)]
         {
-            // the native player clips this rect out instead of hiding.
             self.profile_popup_rect = if self.profile_open {
                 egui::containers::AreaState::load(ui.ctx(), popup_id).map(|state| state.rect())
             } else {
@@ -277,7 +275,6 @@ pub(in crate::app::ui) fn profile_menu_button(
             egui::TextStyle::Button.resolve(ui.style()),
             color,
         );
-        // reserve icon space without changing the accessible button label.
         text.sections[0].leading_space = 24.0;
         let mut button = egui::Button::new(text).min_size(Vec2::new(ui.available_width(), 32.0));
         if !ui.is_enabled() {

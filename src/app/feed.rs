@@ -1,5 +1,3 @@
-//! feed selection, launch, and cancellation.
-
 use super::format::video_thumbnail_url;
 use super::{spawn_worker, text, ActiveJob, CancelToken, Event, FeedlessApp, Status};
 use crate::{
@@ -25,8 +23,6 @@ use std::{
 };
 
 impl FeedlessApp {
-    /// a feed reply is accepted only from the refresh that is still current
-    /// and not cancelled.
     pub(super) fn owns_feed(&self, owner: &Arc<AtomicBool>) -> bool {
         self.feed_cancel
             .as_ref()
@@ -90,7 +86,6 @@ impl FeedlessApp {
         }
     }
 
-    /// metadata for the feed that is still current only.
     pub(super) fn handle_enriched(
         &mut self,
         owner: &Arc<AtomicBool>,
@@ -194,9 +189,6 @@ impl FeedlessApp {
         if self.settings_open || self.active_job == Some(ActiveJob::Logout) {
             return;
         }
-        // overlay over the current page: playback (even fullscreen) stays
-        // up behind the popup, paused; `sync_player` pauses the media and
-        // region-clips the popup rect out of the native child.
         self.profile_open = false;
         self.settings_open = true;
         if self.client.is_none()
@@ -245,7 +237,6 @@ pub(super) fn spawn_feed(
         {
             return;
         }
-        // publish RSS now; metadata enrichment below can take a while.
         repaint.request_repaint();
 
         let (Ok(client), Some(feed), Some(config), Some(session)) = (
@@ -287,7 +278,6 @@ pub(super) fn run_metadata_operation(
     if videos.is_empty() {
         return Ok(Vec::new());
     }
-    // enrichment failures never reach the user; they only end the operation.
     let _guard = gate
         .lock()
         .map_err(|_| "metadata operation gate unavailable".to_owned())?;
@@ -305,7 +295,6 @@ pub(super) fn run_metadata_operation(
     Ok(metadata)
 }
 
-/// the Google Data API preset used by profile, subscriptions, and metadata.
 pub(super) fn data_api_client() -> Result<Client, FeedError> {
     Ok(crate::platform::net::http_client(
         crate::platform::net::HttpPreset::DataApi,

@@ -1,9 +1,6 @@
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 
-/// Process image name for the default HTTPS browser's cookie source, or
-/// `None` for unsupported browsers. Used to detect an already-running
-/// browser without ever launching one.
 #[cfg(any(windows, test))]
 pub(crate) fn browser_image_name(
     source: &crate::data::preferences::CookieSource,
@@ -17,7 +14,6 @@ pub(crate) fn browser_image_name(
     }
 }
 
-/// Whether `tasklist` output contains a process with this image name.
 #[cfg(any(windows, test))]
 pub(super) fn tasklist_has_image(output: &str, image: &str) -> bool {
     output
@@ -26,8 +22,6 @@ pub(super) fn tasklist_has_image(output: &str, image: &str) -> bool {
         .any(|name| name.trim_matches('"').eq_ignore_ascii_case(image))
 }
 
-/// Detect whether the user's default browser is already running. Never
-/// launches anything; any failure reads as "not running".
 #[cfg(windows)]
 pub(crate) fn default_browser_running(cancel: &AtomicBool) -> bool {
     let Ok(source) = crate::playback::stream::default_browser_source(cancel) else {

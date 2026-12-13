@@ -220,9 +220,9 @@ fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
     let title = text_center(&video.title);
     for (point, expected) in [
         (thumbnail.center(), true),
-        (thumbnail.left_bottom() + Vec2::new(18.0, 26.0), false), // creator avatar
+        (thumbnail.left_bottom() + Vec2::new(18.0, 26.0), false),
         (title, false),
-        (text_center(&video.channel_title), false), // metadata
+        (text_center(&video.channel_title), false),
         (thumbnail.center_bottom() + Vec2::new(0.0, 4.0), false),
         (thumbnail.left_center() - Vec2::new(1.0, 0.0), false),
         (thumbnail.right_center() + Vec2::new(1.0, 0.0), false),
@@ -244,7 +244,6 @@ fn card_hover_feedback_is_thumbnail_only_without_changing_activation() {
     }
     for (enabled, clipped) in [(false, false), (true, true)] {
         let point = thumbnail.left_center() + Vec2::new(20.0, 0.0);
-        // settle the changed clip/enabled state before testing hover.
         let _ = frame(vec![], enabled, clipped);
         let (output, _, activated) =
             frame(vec![egui::Event::PointerMoved(point)], enabled, clipped);
@@ -436,7 +435,6 @@ fn card_metadata_stays_bounded_with_long_channels_missing_views_and_narrow_width
                     assert_near(text.pos.y - title.pos.y - title.galley.size().y, 3.0);
                     assert!(clip.right() <= title.pos.x + width - 48.0 + 0.01);
                     assert!(text.pos.y + text.galley.size().y <= title.pos.y - 8.0 + 72.0);
-                    // a glyph can be wider than a tiny card; its paint must still be clipped.
                     let painted =
                         egui::Rect::from_min_size(text.pos, text.galley.size()).intersect(*clip);
                     assert!(painted.right() <= title.pos.x + width - 48.0 + 0.01);

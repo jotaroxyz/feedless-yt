@@ -1,6 +1,3 @@
-// settings popup: channel selection, theme, presence, and the section
-// headers around the cookie controls owned by `cookies`.
-
 use super::super::FeedlessApp;
 use super::icons::settings_close_button;
 use super::widgets::{
@@ -219,7 +216,6 @@ impl FeedlessApp {
             previous
         });
         if previous_pass != Some(pass) {
-            // seed closed before the first opening; update and popup share one animation tick.
             let target = previous_pass.is_some() && self.settings_open;
             let progress = ctx.animate_bool_with_time(id, target, MOTION_SETTINGS_FADE);
             self.settings_visibility = egui::emath::easing::quadratic_in_out(progress);
@@ -243,8 +239,6 @@ impl FeedlessApp {
         let measured_size = egui::containers::AreaState::load(ctx, id)
             .map(|state| state.rect().size())
             .unwrap_or(size + frame.total_margin().sum());
-        // a raised cookie popup dims this window, so its controls go inert
-        // beneath it even while settings itself is open.
         #[cfg(windows)]
         let inert = !self.settings_open || self.cookie_popup_open();
         #[cfg(not(windows))]
@@ -265,7 +259,6 @@ impl FeedlessApp {
             },
             |ui| {
                 ui.multiply_opacity(self.settings_visibility);
-                // UiBuilder disables interaction without adding egui's disabled-color tint.
                 ui.scope_builder(
                     egui::UiBuilder {
                         disabled: inert,

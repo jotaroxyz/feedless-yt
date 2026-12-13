@@ -70,7 +70,6 @@ fn channel_feed_url(channel_id: &str) -> Result<Url> {
         .filter(|suffix| suffix.len() == 22 && valid_channel_id(suffix))
         .ok_or_else(|| anyhow!("invalid channel ID"))?;
     let mut url = Url::parse("https://www.youtube.com/feeds/videos.xml")?;
-    // youtube's UULF uploads playlist contains the channel's videos without shorts or live streams.
     url.query_pairs_mut()
         .append_pair("playlist_id", &format!("UULF{suffix}"));
     Ok(url)

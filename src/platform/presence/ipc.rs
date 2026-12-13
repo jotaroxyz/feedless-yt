@@ -120,8 +120,6 @@ enum FrameAction {
     None,
 }
 
-// pure frame classification, testable without a pipe: Discord's READY
-// dispatch arrives as cmd:"DISPATCH", evt:"READY" (not cmd:"READY").
 fn classify_frame(opcode: u32, payload: &[u8], ready: &AtomicBool) -> FrameAction {
     match opcode {
         OP_PING => FrameAction::Pong,
@@ -162,8 +160,6 @@ enum Poll {
     Gone,
 }
 
-// windows named pipes have no std read timeout; PeekNamedPipe reports
-// buffered bytes, and returns failure once the peer has closed.
 #[cfg(windows)]
 fn pipe_poll(reader: &PipeStream) -> Poll {
     use std::os::windows::io::AsRawHandle;
@@ -307,7 +303,6 @@ mod tests {
     #[test]
     fn reader_classifies_dispatch_ready_ping_and_close() {
         let ready = AtomicBool::new(false);
-        // Discord sends cmd:"DISPATCH", evt:"READY" (not cmd:"READY").
         assert_eq!(
             classify_frame(
                 OP_FRAME,
@@ -317,8 +312,6 @@ mod tests {
             FrameAction::None
         );
         assert!(ready.load(Ordering::Relaxed));
-        // a bare cmd:READY is not Discord's shape and must not ready us:
-        // use a fresh flag to prove only DISPATCH+evt qualifies.
         let ready_bare = AtomicBool::new(false);
         let _ = classify_frame(OP_FRAME, br#"{"cmd":"READY"}"#, &ready_bare);
         assert!(!ready_bare.load(Ordering::Relaxed));

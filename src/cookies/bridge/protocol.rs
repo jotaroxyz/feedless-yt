@@ -12,8 +12,6 @@ pub(super) const MESSAGE_LIMIT: usize = 512 * 1024;
 pub(super) const DESCRIPTOR_LIMIT: usize = 4096;
 pub(super) const REQUEST_LIMIT: usize = 1024;
 pub(super) const COOKIE_COUNT_LIMIT: usize = 1024;
-// the extension caps a snapshot at COOKIE_COUNT_LIMIT; the netscape serializer
-// enforces the same bound, so the two must not drift.
 const _: () = assert!(COOKIE_COUNT_LIMIT == crate::cookies::netscape::COUNT_LIMIT);
 pub(super) const POLL: Duration = Duration::from_millis(50);
 pub(super) const COOKIE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -122,8 +120,6 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
-/// serialize a browser snapshot: `Policy::snapshot` keeps it YouTube-only,
-/// signed in, and within the native message limit
 pub(super) fn netscape(cookies: &[BrowserCookie], now: u64) -> BridgeResult<Vec<u8>> {
     let rows: Vec<_> = cookies
         .iter()
@@ -138,8 +134,6 @@ pub(super) fn netscape(cookies: &[BrowserCookie], now: u64) -> BridgeResult<Vec<
     )
 }
 
-/// the JSON cookie shape rejects a session cookie with an expiry and a
-/// host-only cookie with a domain attribute; the rest are Netscape rules
 fn row(cookie: &BrowserCookie) -> Option<Row<'_>> {
     if cookie.session && cookie.expiration_date.is_some()
         || !cookie.session && !cookie.expiration_date.is_some_and(|expiry| expiry > 0)

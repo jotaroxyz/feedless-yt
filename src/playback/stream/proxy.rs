@@ -1,5 +1,3 @@
-//! loopback media proxy: request/header policy, accept loop, upstream streaming.
-
 mod policy;
 mod relay;
 mod server;

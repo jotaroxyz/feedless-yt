@@ -5,12 +5,9 @@ use std::{
 
 use rand::{distributions::Alphanumeric, Rng};
 
-/// Why restricting a private directory failed; the caller chooses the text.
 #[derive(Debug)]
 pub(crate) enum ProtectError {
-    /// the caller's worker was cancelled before the change
     Cancelled,
-    /// the host rejected the permission change
     Permissions,
 }
 
@@ -22,9 +19,6 @@ pub(crate) fn random_token() -> String {
         .collect()
 }
 
-/// restrict `path` to the current user. `None` is work with nothing to
-/// cancel (startup, logging); `Some` aborts before the change when the
-/// caller's worker was cancelled.
 pub(crate) fn protect_directory(
     path: &Path,
     cancel: Option<&AtomicBool>,
@@ -67,7 +61,6 @@ fn protect(path: &Path) -> std::io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-    // aligned storage keeps the token's SID alive through the ACL update.
     let mut user = [0_usize; 512];
     let mut length = 0;
     if unsafe {
@@ -90,7 +83,6 @@ fn protect(path: &Path) -> std::io::Result<()> {
     let mut descriptor = SECURITY_DESCRIPTOR::default();
     let descriptor_ptr = addr_of_mut!(descriptor).cast();
     let name: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    // replace the whole DACL, including explicit grants left by an older directory.
     let success = unsafe {
         InitializeAcl(acl, acl_size as u32, ACL_REVISION) != 0
             && AddAccessAllowedAceEx(
@@ -98,7 +90,7 @@ fn protect(path: &Path) -> std::io::Result<()> {
                 ACL_REVISION,
                 OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
                 0x001f_01ff,
-                sid, // FILE_ALL_ACCESS
+                sid,
             ) != 0
             && InitializeSecurityDescriptor(descriptor_ptr, 1) != 0
             && SetSecurityDescriptorDacl(descriptor_ptr, 1, acl, 0) != 0

@@ -8,17 +8,8 @@ use wry::{
     NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-/// fixed user-facing playback failure; never carries page text.
 pub const PLAYBACK_ERROR: &str = "Playback failed. Retry playback.";
 
-/// player IPC messages, wire version 1 (unchanged wire strings).
-///
-/// page -> Rust travels as `feedless:...` strings through
-/// `window.ipc.postMessage` (see player.html); Rust -> page travels as
-/// `window.feedlessSet*` scripts evaluated on the view. `decode` parses
-/// page -> Rust bodies once into typed variants; `encode` is the single
-/// construction site for both directions. `SetFullscreen`/`SetPopupPaused`
-/// are Rust-originated only and are never produced by `decode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlayerMessage {
     Refresh,
@@ -35,7 +26,6 @@ enum PlayerMessage {
 }
 
 impl PlayerMessage {
-    /// current wire version; version 1 carries no version bytes on the wire.
     const VERSION: u8 = 1;
     const MAX_WIRE_LEN: usize = 48;
     const REFRESH: &'static str = "feedless:refresh-feed";
@@ -75,8 +65,6 @@ impl PlayerMessage {
             .split(':')
             .collect();
         let (position, duration, playing) = match fields.as_slice() {
-            // the flagless form is accepted for compatibility; `encode`
-            // always emits the canonical flagged form the page sends.
             [position, duration] => (position, duration, true),
             [position, duration, flag] => match *flag {
                 "1" => (position, duration, true),
@@ -136,8 +124,6 @@ impl PlayerMessage {
     }
 }
 
-/// one report from the page, in IPC order; the IPC handler is the only
-/// producer and `Player::drain_events` the only consumer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerEvent {
     Refresh,
@@ -215,7 +201,6 @@ impl Player {
                         playing,
                     },
                     PlayerMessage::Volume(value) => PlayerEvent::Volume(value),
-                    // Rust-originated variants; `decode` never yields these.
                     PlayerMessage::SetFullscreen(_) | PlayerMessage::SetPopupPaused(_) => return,
                 };
                 let _ = reports.send(event);
@@ -236,7 +221,6 @@ impl Player {
         Ok(player)
     }
 
-    /// everything the page reported since the last pass, in IPC order.
     pub fn drain_events(&self) -> Vec<PlayerEvent> {
         self.events.try_iter().collect()
     }
@@ -269,8 +253,6 @@ impl Player {
         Ok(())
     }
 
-    /// pause/resume the media for an app popup; never hides the window,
-    /// so an occluded/hidden WebView cannot interrupt playback.
     pub fn set_popup_paused(&mut self, value: bool) -> Result<()> {
         if self.popup_paused == value {
             return Ok(());
@@ -289,10 +271,6 @@ impl Player {
         zoom: f32,
         excluded: Option<Rect>,
     ) -> Result<()> {
-        // egui clips by repainting; the native child is only clipped by the
-        // parent window, so region-clip it to the visible content area,
-        // minus any popup rect it would otherwise paint over. the region
-        // uses physical pixels relative to the view origin.
         let hwnd = self.view.hwnd().0;
         let scale = unsafe {
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
@@ -404,8 +382,6 @@ fn logical_xy(rect: wry::Rect) -> (f64, f64, f64, f64) {
     (x, y, width, height)
 }
 
-/// the parts of `bounds ∩ clip` left after subtracting `excluded` (a popup
-/// rect): top/bottom strips plus the left/right middles, empty pieces dropped.
 fn visible_pieces(view: Rect, clip: Rect, excluded: Option<Rect>) -> Vec<Rect> {
     let visible = view.intersect(clip);
     if visible.width() <= 0.0 || visible.height() <= 0.0 {
@@ -436,8 +412,6 @@ fn visible_pieces(view: Rect, clip: Rect, excluded: Option<Rect>) -> Vec<Rect> {
         .collect()
 }
 
-/// Intersection of the view with the clip rect, in physical pixels relative
-/// to the view origin. Empty intersections collapse to a zero-size region.
 fn region_rect(view: wry::Rect, clip: wry::Rect, scale: f64) -> (i32, i32, i32, i32) {
     let (vx, vy, vw, vh) = logical_xy(view);
     let (cx, cy, cw, ch) = logical_xy(clip);
@@ -450,7 +424,6 @@ fn region_rect(view: wry::Rect, clip: wry::Rect, scale: f64) -> (i32, i32, i32, 
 }
 
 fn logical_bounds(rect: Rect, zoom: f32) -> wry::Rect {
-    // egui points include app zoom; wry logical coordinates include only OS scaling.
     let scale = f64::from(zoom);
     wry::Rect {
         position: LogicalPosition::new(
@@ -588,7 +561,6 @@ mod tests {
         ] {
             assert_eq!(PlayerMessage::decode(&message.encode()), Some(message));
         }
-        // canonical encodings are byte-identical to the strings the page sends.
         assert_eq!(PlayerMessage::Refresh.encode(), "feedless:refresh-feed");
         assert_eq!(
             PlayerMessage::Fullscreen(true).encode(),
@@ -609,11 +581,8 @@ mod tests {
             "feedless:progress:123:456:0"
         );
         assert_eq!(PlayerMessage::Volume(42).encode(), "feedless:volume:42");
-        // the legacy flagless progress form decodes as playing and
-        // re-encodes in the canonical flagged form.
         let legacy = PlayerMessage::decode("feedless:progress:123:456").unwrap();
         assert_eq!(legacy.encode(), "feedless:progress:123:456:1");
-        // the Rust-originated scripts are unchanged.
         assert_eq!(
             PlayerMessage::SetFullscreen(true).encode(),
             "window.feedlessSetFullscreen && window.feedlessSetFullscreen(true)"
@@ -630,7 +599,6 @@ mod tests {
             PlayerMessage::SetPopupPaused(false).encode(),
             "window.feedlessSetPopupPaused && window.feedlessSetPopupPaused(false)"
         );
-        // unknown future versions are rejected, never partially parsed.
         assert_eq!(PlayerMessage::VERSION, 1);
         assert_eq!(
             PlayerMessage::decode_versioned(2, "feedless:refresh-feed"),
@@ -645,13 +613,11 @@ mod tests {
     #[test]
     fn region_rect_intersects_view_with_clip_in_physical_pixels() {
         let view = Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(640.0, 360.0));
-        // clip cuts the top 20 logical units off the view at 125% scaling.
         let clip = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1200.0, 600.0));
         assert_eq!(
             region_rect(logical_bounds(view, 1.0), logical_bounds(clip, 1.0), 1.25),
             (0, 25, 800, 450)
         );
-        // fully scrolled past the clip: empty region.
         let past = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 60.0));
         let (_, y1, _, y2) = region_rect(logical_bounds(view, 1.0), logical_bounds(past, 1.0), 1.0);
         assert_eq!(y2, y1);
@@ -662,7 +628,6 @@ mod tests {
     fn visible_pieces_subtract_a_popup_rect() {
         let view = Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(640.0, 360.0));
         let clip = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1200.0, 600.0));
-        // visible is (100,100)-(740,440); no exclusion keeps it whole.
         assert_eq!(
             visible_pieces(view, clip, None),
             vec![Rect::from_min_max(
@@ -670,7 +635,6 @@ mod tests {
                 egui::pos2(740.0, 440.0)
             )]
         );
-        // a centered popup leaves four strips around it.
         let hole = Rect::from_min_max(egui::pos2(300.0, 200.0), egui::pos2(500.0, 300.0));
         assert_eq!(
             visible_pieces(view, clip, Some(hole)),
@@ -681,12 +645,9 @@ mod tests {
                 Rect::from_min_max(egui::pos2(500.0, 200.0), egui::pos2(740.0, 300.0)),
             ]
         );
-        // a popup covering the whole visible area leaves nothing;
-        // a disjoint popup changes nothing.
         assert!(visible_pieces(view, clip, Some(Rect::EVERYTHING)).is_empty());
         let disjoint = Rect::from_min_max(egui::pos2(900.0, 500.0), egui::pos2(1000.0, 560.0));
         assert_eq!(visible_pieces(view, clip, Some(disjoint)).len(), 1);
-        // a popup hanging over the top edge drops the top strip.
         let overhang = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(640.0, 180.0));
         assert_eq!(
             visible_pieces(view, clip, Some(overhang)),

@@ -1,5 +1,3 @@
-//! account state, credentials, preferences, and their workers.
-
 use super::feed::data_api_client;
 use super::text;
 use super::{spawn_worker, ActiveJob, Event, FeedlessApp, LogoutOutcome, Screen, Status};
@@ -61,7 +59,6 @@ impl FeedlessApp {
         }
     }
 
-    /// a profile reply only lands for the session that asked for it.
     pub(super) fn handle_profile(&mut self, refresh_token: &str, result: Result<Profile, String>) {
         let Ok(profile) = result else {
             return;
@@ -167,7 +164,6 @@ impl FeedlessApp {
         self.videos = state.videos;
         self.watch_history = state.watch_history;
         self.watch_progress = state.watch_progress;
-        // drop progress whose video fell out of the capped history.
         self.watch_progress
             .retain(|video_id, _| self.watch_history.iter().any(|v| &v.video_id == video_id));
         if self.subscriptions_imported

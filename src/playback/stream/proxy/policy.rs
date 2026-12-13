@@ -7,7 +7,6 @@ use std::{
 use reqwest::header::HeaderMap;
 use tiny_http::{HTTPVersion, Header, Response, StatusCode};
 
-// cookie names and the `proxy` request header names share the token grammar
 use crate::cookies::netscape::header_token;
 
 use super::super::tracks::Stream;
@@ -266,10 +265,6 @@ pub(super) fn send_upstream(
         .block_on(upstream_request(state, stream, request).send())
 }
 
-/// Retry a 403 once immediately, then once more after a cooldown. Long
-/// streams draw throttling 403s from Googlevideo under concurrent range
-/// requests; the immediate retry covers transient ones without startup
-/// latency, and the delayed retry recovers the throttled case.
 pub(super) fn send_upstream_forbidden_retry(
     state: &State,
     stream: &Stream,

@@ -43,9 +43,6 @@ mod ui;
 
 pub const HEADER_HEIGHT: f32 = 64.0;
 
-/// Cooperative cancellation shared with a worker thread. Dropping the token
-/// cancels; `shared` hands the same flag to the thread, whose late results
-/// stay rejectable by reading it after this side is gone.
 #[derive(Debug, Default)]
 struct CancelToken {
     flag: Arc<AtomicBool>,
@@ -80,13 +77,9 @@ impl Drop for CancelToken {
     }
 }
 
-/// One-shot worker reply plus the cancel flag shared with its thread;
-/// dropping the job cancels the worker. The reply is read once and releases
-/// its receiver, so a job kept past its reply still holds the token.
 #[derive(Debug)]
 struct Job<T> {
     cancel: CancelToken,
-    /// the worker's reply channel; `None` once the reply was read.
     result: Option<Receiver<T>>,
 }
 
@@ -98,9 +91,6 @@ impl<T> Job<T> {
         }
     }
 
-    /// `Some(reply)` once the worker answered, releasing the reply channel and
-    /// keeping the cancel token. `None` while the worker runs. A worker that
-    /// stopped without replying yields `disconnected()`.
     fn take_reply(&mut self, disconnected: impl FnOnce() -> T) -> Option<T> {
         let reply = match self.result.as_ref()?.try_recv() {
             Ok(reply) => reply,
@@ -111,9 +101,6 @@ impl<T> Job<T> {
         Some(reply)
     }
 
-    /// `Some((reply, cancelled))` once the worker answered, taking the job out
-    /// of `slot`: a worker whose work ends with its reply (the Windows cookie
-    /// slots). `None` leaves a still-running job in place.
     #[cfg(windows)]
     fn finish(slot: &mut Option<Self>, disconnected: impl FnOnce() -> T) -> Option<(T, bool)> {
         let mut job = slot.take()?;
@@ -192,10 +179,6 @@ type CookieRefresher = Arc<
     dyn Fn(&AtomicBool) -> Result<Option<Vec<u8>>, crate::cookies::bridge::Failure> + Send + Sync,
 >;
 
-/// The app's background services, injected as one value. An empty slot
-/// starts the real `spawn_*`/`snapshot_result` worker at the call site,
-/// so production and test code paths stay identical; tests fake only the
-/// slot they exercise. Only the cookie slots are platform-gated.
 #[derive(Default)]
 struct Services {
     subscription_worker: Option<SubscriptionWorker>,
@@ -207,24 +190,18 @@ struct Services {
 }
 
 impl Services {
-    /// no fakes: every slot starts its real worker.
     fn production() -> Self {
         Self::default()
     }
 }
 
-/// The native player page: the video it shows, its stream resolution job, the
-/// resolved media and the child window. Dropping the state cancels the worker.
 #[derive(Default)]
 struct PlaybackState {
-    /// filled by `start_stream`; a page without it is not playing.
     video: Option<Video>,
-    /// kept for the page's lifetime: the token guards the served media too.
     job: Option<Job<Result<stream::Media, String>>>,
     media: Option<stream::Media>,
     subscriber_count: Option<u64>,
     fullscreen: bool,
-    /// where the page laid the media out this frame.
     bounds: Option<egui::Rect>,
     #[cfg(windows)]
     player: Option<player::Player>,
@@ -236,10 +213,8 @@ struct PlaybackState {
 impl PlaybackState {
     fn stop(&mut self) {
         self.progress_anchor = None;
-        // dropping the job cancels its token and worker.
         self.job = None;
         if let Some(media) = self.media.take() {
-            // upstream reads can take time to cancel; never join them on the UI thread.
             thread::spawn(move || drop(media));
         }
     }
@@ -271,8 +246,6 @@ type CookieCheck = Job<Result<Vec<u8>, crate::cookies::bridge::Failure>>;
 #[cfg(windows)]
 type CookieRefresh = Job<Result<Option<Vec<u8>>, crate::cookies::bridge::Failure>>;
 
-/// Windows connector setup, the connection probe, and what the UI shows for
-/// them.
 #[cfg(windows)]
 #[derive(Default)]
 struct CookieState {
@@ -284,7 +257,6 @@ struct CookieState {
     refresh: Option<CookieRefresh>,
 }
 
-/// Discord presence bookkeeping and the AFK clock its snapshot reads.
 #[derive(Default)]
 struct PresenceState {
     handle: Option<crate::platform::presence::Handle>,
@@ -299,16 +271,12 @@ struct PresenceState {
 
 #[derive(Default)]
 pub struct FeedlessApp {
-    /// kept for workers whose child-UI entry points receive no context
-    /// (login/logout); it is only used to request repaints.
     ctx: egui::Context,
     client: Option<OAuthClient>,
     session: Option<Session>,
     profile: Profile,
     images: images::ImageCache,
     header_logo: Option<egui::TextureHandle>,
-    /// full-page Watch history replaces the feed grid while set (and no
-    /// video is playing); the header brand returns to the feed.
     watch_history_open: bool,
     playback: Option<PlaybackState>,
     subscriptions: Vec<Subscription>,
@@ -337,7 +305,6 @@ pub struct FeedlessApp {
     state_path: Option<PathBuf>,
     preferences: Preferences,
     cleanup_pending: bool,
-    /// cancels the running feed when replaced or dropped.
     feed_cancel: Option<CancelToken>,
     metadata_gate: Arc<Mutex<()>>,
 }
@@ -349,8 +316,6 @@ enum Screen {
     Feed,
 }
 
-/// Native monitor size in physical pixels: egui reports the monitor in
-/// points, so scale by the current pixels-per-point.
 fn monitor_pixels(ctx: &egui::Context) -> Option<(u32, u32)> {
     let scale = ctx.pixels_per_point();
     ctx.input(|input| input.viewport().monitor_size)
@@ -366,20 +331,14 @@ fn monitor_pixels(ctx: &egui::Context) -> Option<(u32, u32)> {
         })
 }
 
-/// Destination of a user-facing message; each field renders in its own
-/// alert.
 #[derive(Clone, Copy)]
 enum Status {
-    /// app error (`error`)
     Error,
-    /// informational status (`notice`)
     Notice,
-    /// error about preferences (`preference_error`)
     PreferenceError,
 }
 
 impl FeedlessApp {
-    /// user-facing status that is also recorded in the session log.
     fn set_status(&mut self, status: Status, message: impl Into<String>) {
         let message = message.into();
         let slot = match status {
@@ -516,15 +475,11 @@ impl eframe::App for FeedlessApp {
             && !self.popup_visible()
             && ctx.input(|input| input.modifiers.alt && input.key_pressed(egui::Key::Enter))
         {
-            // the page handles this too when the webview has focus; whichever
-            // side receives the key syncs the other to the same state.
             let fullscreen = !self.playback.as_ref().is_some_and(|state| state.fullscreen);
             self.set_fullscreen(fullscreen);
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
         let fullscreen = self.playback.as_ref().is_some_and(|state| state.fullscreen);
-        // a modal over a fullscreen player still renders (page and popup);
-        // the native child stays visible but paused and region-clipped around the popup for that pass.
         if fullscreen && !self.modal_visible() {
             if let Some(state) = &mut self.playback {
                 state.bounds = Some(ctx.screen_rect());
@@ -553,8 +508,6 @@ impl eframe::App for FeedlessApp {
     }
 }
 
-/// F5 and feed shortcuts need the feed page and no modal (settings,
-/// including its closing fade, or the Windows cookie popup).
 fn feed_shortcuts_enabled(screen: Screen, modal_visible: bool) -> bool {
     screen == Screen::Feed && !modal_visible
 }
@@ -573,9 +526,6 @@ fn input_has_activity(events: &[egui::Event]) -> bool {
     })
 }
 
-/// Spawns one background worker and wakes the UI when it finishes. Work
-/// that publishes earlier results (feed RSS before enrichment) requests its
-/// own repaint; cancellation stays with the caller's `CancelToken`/`Job`.
 fn spawn_worker(ctx: &egui::Context, work: impl FnOnce() + Send + 'static) {
     let ctx = ctx.clone();
     thread::spawn(move || {
