@@ -30,6 +30,7 @@ mod account;
 mod cookies;
 mod feed;
 mod format;
+mod persistence;
 mod playback;
 mod popup;
 mod presence;
@@ -162,10 +163,17 @@ enum CookieStatus {
 }
 
 #[cfg(windows)]
-type CookieCheck = Job<Result<Vec<u8>, crate::cookies::bridge::Failure>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CookieConnection {
+    Connected,
+    SavedSession,
+}
 
 #[cfg(windows)]
-type CookieRefresh = Job<Result<Option<Vec<u8>>, crate::cookies::bridge::Failure>>;
+type CookieCheck = Job<Result<CookieConnection, crate::cookies::bridge::Failure>>;
+
+#[cfg(windows)]
+type CookieRefresh = Job<()>;
 
 #[cfg(windows)]
 #[derive(Default)]
@@ -215,6 +223,7 @@ pub struct FeedlessApp {
     session_path: Option<PathBuf>,
     preferences: Preferences,
     cleanup_pending: bool,
+    persistence: persistence::Persistence,
     metadata_gate: Arc<Mutex<()>>,
 }
 
@@ -324,24 +333,42 @@ impl FeedlessApp {
         self.work.busy()
     }
 
+    fn poll_persistence(&mut self) {
+        while let Some(error) = self.persistence.error() {
+            self.set_status(
+                Status::Error,
+                format!("Could not save app data: {}", text::storage(&error)),
+            );
+        }
+    }
+
     fn poll_events(&mut self, ctx: &egui::Context) {
         let events = self.work.drain();
         let had_events = !events.is_empty();
         for event in events {
             match event {
-                Event::LoggedIn(result) => self.handle_logged_in(result, ctx),
+                Event::LoggedIn(result) if self.work.active == Some(ActiveJob::Login) => {
+                    self.handle_logged_in(result, ctx);
+                }
+                Event::Subscriptions(result)
+                    if self.work.active == Some(ActiveJob::Subscriptions) =>
+                {
+                    self.handle_subscriptions(result, ctx);
+                }
+                Event::LoggedOut(outcome) if self.work.active == Some(ActiveJob::Logout) => {
+                    self.handle_logged_out(outcome);
+                }
+                Event::LoggedIn(_) | Event::Subscriptions(_) | Event::LoggedOut(_) => {}
                 Event::Profile {
                     refresh_token,
                     result,
                 } => self.handle_profile(&refresh_token, result),
-                Event::Subscriptions(result) => self.handle_subscriptions(result, ctx),
                 Event::Feed { owner, result } => self.handle_feed(&owner, result, ctx),
                 Event::Enriched {
                     owner,
                     selected,
                     videos,
                 } => self.handle_enriched(&owner, &selected, videos),
-                Event::LoggedOut(outcome) => self.handle_logged_out(outcome),
             }
         }
         if had_events {
@@ -371,10 +398,12 @@ impl eframe::App for FeedlessApp {
             }
             drop(state.media.take());
         }
+        self.persistence.quiesce();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.track_input(ctx);
+        self.poll_persistence();
         self.poll_events(ctx);
         #[cfg(windows)]
         self.poll_cookie_setup();

@@ -35,7 +35,7 @@ impl FeedlessApp {
             return;
         }
         if self.cookies.status == CookieStatus::Unknown {
-            self.start_cookie_check(ctx);
+            self.start_cookie_check(ctx, false);
         }
         let screen = ctx.screen_rect();
         let width = (screen.width() - 48.0).clamp(1.0, 560.0);

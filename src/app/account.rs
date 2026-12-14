@@ -164,16 +164,12 @@ impl FeedlessApp {
     }
 
     pub(super) fn persist_cache(&mut self) {
-        let saved = self
-            .state_path
-            .as_ref()
-            .map(|path| save_json(path, &self.local_state()));
-        if let Some(Err(error)) = saved {
-            self.set_status(
-                Status::Error,
-                format!("Could not save app data: {}", text::storage(&error)),
-            );
-        }
+        let Some(path) = self.state_path.clone() else {
+            return;
+        };
+        self.persistence.save(path, self.local_state());
+        #[cfg(test)]
+        self.persistence.quiesce();
     }
 
     pub(super) fn restore_preferences(&mut self, ctx: &egui::Context) {
@@ -218,7 +214,6 @@ impl FeedlessApp {
 
     pub(super) fn reset_account(&mut self) {
         self.workspace.reset_account();
-        self.work.clear_profile();
         self.images = images::ImageCache::default();
         self.work.clear_feed_refresh();
     }
@@ -301,6 +296,7 @@ impl FeedlessApp {
     pub(super) fn start_logout(&mut self, ctx: &egui::Context, refresh: Option<String>) {
         self.cancel_feed();
         self.close_player();
+        self.persistence.quiesce();
         self.profile_open = false;
         self.reset_account();
         self.reset_preferences(ctx);

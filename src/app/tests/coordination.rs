@@ -95,6 +95,7 @@ fn opening_settings_preserves_login_import_and_logout_receivers() {
             work: Work {
                 active: Some(job),
                 events: Some(rx),
+                sender: Some(tx.clone()),
                 feed_refresh: true,
                 ..Default::default()
             },
@@ -136,6 +137,7 @@ fn closing_settings_during_login_retains_refresh_through_login_failure() {
         work: Work {
             active: Some(ActiveJob::Login),
             events: Some(rx),
+            sender: Some(tx.clone()),
             ..Default::default()
         },
         settings_open: true,
@@ -194,6 +196,7 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
                 work: Work {
                     active: Some(ActiveJob::Subscriptions),
                     events: Some(rx),
+                    sender: Some(tx.clone()),
                     feed: Some(old_owner),
                     ..Default::default()
                 },
@@ -236,23 +239,27 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
                 assert_eq!(app.error.is_some(), !success);
             } else {
                 assert_eq!(app.work.active, Some(ActiveJob::Feed));
-                assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
                 let owner = app.work.feed.as_ref().unwrap().shared();
                 app.load_feed(&ctx);
                 assert!(app.owns_feed(&owner));
-                let rx = app.work.events.as_ref().unwrap();
-                let Event::Feed {
-                    owner: received,
-                    result,
-                } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
-                else {
-                    panic!("expected one feed launch")
-                };
-                assert!(Arc::ptr_eq(&owner, &received));
-                let (feed, selected) = result.unwrap();
-                assert_eq!(selected, ["invalid/latest"]);
-                assert_eq!((feed.successful_channels, feed.failed_channels), (0, 1));
-                assert!(rx.recv_timeout(Duration::from_secs(5)).is_err());
+                {
+                    let rx = app.work.events.as_ref().unwrap();
+                    let Event::Feed {
+                        owner: received,
+                        result,
+                    } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                    else {
+                        panic!("expected one feed launch")
+                    };
+                    assert!(Arc::ptr_eq(&owner, &received));
+                    let (feed, selected) = result.unwrap();
+                    assert_eq!(selected, ["invalid/latest"]);
+                    assert_eq!((feed.successful_channels, feed.failed_channels), (0, 1));
+                    assert!(rx.try_recv().is_err());
+                }
+                tx.send(Event::Subscriptions(Err("late".into()))).unwrap();
+                app.poll_events(&ctx);
+                assert_eq!(app.work.active, Some(ActiveJob::Feed));
             }
             if path.exists() {
                 fs::remove_file(path).unwrap();
@@ -327,6 +334,8 @@ fn settings_preserves_player_state_and_logout_clears_it() {
         photo_url: Some("https://example.com/avatar.png".into()),
     };
     app.work.events = Some(rx);
+    app.work.sender = Some(tx.clone());
+    app.work.active = Some(ActiveJob::Logout);
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
     app.poll_events(&egui::Context::default());
     assert!(app.playing().is_none());

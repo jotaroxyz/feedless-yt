@@ -62,6 +62,7 @@ fn failed_import_without_feed_demand_releases_job_and_keeps_cached_feed() {
         work: Work {
             active: Some(ActiveJob::Subscriptions),
             events: Some(rx),
+            sender: Some(tx.clone()),
             ..Default::default()
         },
         ..Default::default()
@@ -88,6 +89,7 @@ fn successful_import_refreshes_once_without_pending_demand() {
         work: Work {
             active: Some(ActiveJob::Subscriptions),
             events: Some(rx),
+            sender: Some(tx.clone()),
             ..Default::default()
         },
         ..Default::default()
@@ -102,14 +104,18 @@ fn successful_import_refreshes_once_without_pending_demand() {
     app.poll_events(&egui::Context::default());
     assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert!(!app.work.feed_refresh);
-    assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
-    let rx = app.work.events.as_ref().unwrap();
-    let Event::Feed { owner, result } = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
-        panic!("expected feed")
-    };
-    assert!(app.owns_feed(&owner));
-    assert_eq!(result.unwrap().1, ["invalid/channel"]);
-    assert!(rx.recv_timeout(Duration::from_secs(5)).is_err());
+    {
+        let rx = app.work.events.as_ref().unwrap();
+        let Event::Feed { owner, result } = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected feed")
+        };
+        assert!(app.owns_feed(&owner));
+        assert_eq!(result.unwrap().1, ["invalid/channel"]);
+        assert!(rx.try_recv().is_err());
+    }
+    tx.send(Event::Subscriptions(Err("late".into()))).unwrap();
+    app.poll_events(&egui::Context::default());
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
 }
 
 #[test]
@@ -147,6 +153,7 @@ fn rss_refresh_preserves_cached_metadata_without_enrichment() {
         },
         work: Work {
             events: Some(rx),
+            sender: Some(tx.clone()),
             feed: Some(owner),
             active: Some(ActiveJob::Feed),
             ..Default::default()
@@ -196,6 +203,7 @@ fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
         },
         work: Work {
             events: Some(rx),
+            sender: Some(tx.clone()),
             active: Some(ActiveJob::Feed),
             feed: Some(owner),
             ..Default::default()
@@ -407,7 +415,9 @@ fn dropping_app_cancels_metadata_and_disconnects_receiver() {
     let cancellation = owner.shared();
     let app = FeedlessApp {
         work: Work {
+            active: Some(ActiveJob::Subscriptions),
             events: Some(rx),
+            sender: Some(tx.clone()),
             feed: Some(owner),
             ..Default::default()
         },
@@ -454,6 +464,7 @@ fn stale_same_selection_feed_and_enrichment_events_are_ignored_after_a_to_b_to_a
         },
         work: Work {
             events: Some(rx),
+            sender: Some(tx.clone()),
             feed: Some(old_owner),
             active: Some(ActiveJob::Feed),
             ..Default::default()
@@ -532,7 +543,9 @@ fn subscription_pruning_cancels_feed_and_clears_removed_channel_videos() {
             ..Default::default()
         },
         work: Work {
+            active: Some(ActiveJob::Subscriptions),
             events: Some(rx),
+            sender: Some(tx.clone()),
             feed: Some(owner),
             ..Default::default()
         },
@@ -553,11 +566,9 @@ fn subscription_pruning_cancels_feed_and_clears_removed_channel_videos() {
 }
 
 #[test]
-fn replacing_feed_receiver_discards_late_results_after_logout_or_refresh() {
-    let (late_tx, late_rx) = mpsc::channel();
-    let (current_tx, current_rx) = mpsc::channel();
+fn late_feed_results_cannot_override_the_current_owner() {
+    let (tx, rx) = mpsc::channel();
     let old_owner = CancelToken::new();
-    let old_cancellation = old_owner.shared();
     let current_owner = CancelToken::new();
     let current_cancellation = current_owner.shared();
     let mut app = FeedlessApp {
@@ -566,25 +577,33 @@ fn replacing_feed_receiver_discards_late_results_after_logout_or_refresh() {
             ..Default::default()
         },
         work: Work {
-            events: Some(late_rx),
-            feed: Some(old_owner),
+            events: Some(rx),
+            sender: Some(tx.clone()),
+            feed: Some(current_owner),
             ..Default::default()
         },
         ..Default::default()
     };
-    app.cancel_feed();
-    app.work.events = Some(current_rx);
-    app.work.feed = Some(current_owner);
-    assert!(late_tx
-        .send(Event::Enriched {
-            owner: old_cancellation,
-            selected: vec![],
-            videos: vec![]
-        })
-        .is_err());
-    assert!(!current_cancellation.load(Ordering::Relaxed));
-    drop(current_tx);
+    tx.send(Event::Feed {
+        owner: old_owner.shared(),
+        result: Ok((
+            rss::FeedResult {
+                videos: vec![synthetic_video("stale")],
+                successful_channels: 1,
+                failed_channels: 0,
+            },
+            vec![],
+        )),
+    })
+    .unwrap();
+    tx.send(Event::Enriched {
+        owner: old_owner.shared(),
+        selected: vec![],
+        videos: vec![],
+    })
+    .unwrap();
     app.poll_events(&egui::Context::default());
+    assert!(!current_cancellation.load(Ordering::Relaxed));
     assert_eq!(app.workspace.videos[0].title, "current");
 }
 

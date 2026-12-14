@@ -89,7 +89,7 @@ impl<T> Job<T> {
 pub(crate) struct Work {
     pub(super) active: Option<ActiveJob>,
     pub(super) events: Option<Receiver<Event>>,
-    pub(super) profile: Option<Receiver<Event>>,
+    pub(super) sender: Option<Sender<Event>>,
     pub(super) feed: Option<CancelToken>,
     pub(super) feed_refresh: bool,
 }
@@ -99,22 +99,28 @@ impl Work {
         self.active.is_some()
     }
 
-    pub(super) fn begin(&mut self, job: ActiveJob) -> Sender<Event> {
+    pub(super) fn sender(&mut self) -> Sender<Event> {
+        if let Some(sender) = &self.sender {
+            return sender.clone();
+        }
         let (tx, rx) = mpsc::channel();
         self.events = Some(rx);
+        self.sender = Some(tx.clone());
+        tx
+    }
+
+    pub(super) fn begin(&mut self, job: ActiveJob) -> Sender<Event> {
+        let tx = self.sender();
         self.active = Some(job);
         tx
     }
 
     pub(super) fn begin_profile(&mut self) -> Sender<Event> {
-        let (tx, rx) = mpsc::channel();
-        self.profile = Some(rx);
-        tx
+        self.sender()
     }
 
     pub(super) fn begin_feed(&mut self, cancel: CancelToken) -> Sender<Event> {
-        let (tx, rx) = mpsc::channel();
-        self.events = Some(rx);
+        let tx = self.sender();
         self.feed = Some(cancel);
         self.active = Some(ActiveJob::Feed);
         tx
@@ -122,10 +128,6 @@ impl Work {
 
     pub(super) fn end(&mut self) {
         self.active = None;
-    }
-
-    pub(super) fn clear_profile(&mut self) {
-        self.profile = None;
     }
 
     pub(super) fn clear_feed_refresh(&mut self) {
@@ -152,7 +154,7 @@ impl Work {
 
     pub(super) fn drain(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
-        for rx in [&self.events, &self.profile].into_iter().flatten() {
+        if let Some(rx) = &self.events {
             while let Ok(event) = rx.try_recv() {
                 events.push(event);
             }

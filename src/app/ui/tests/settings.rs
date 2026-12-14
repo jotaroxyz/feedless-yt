@@ -1033,6 +1033,11 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     let mut app = settings_app(&ctx, 2);
     app.session_path = Some(session.clone());
     app.services.cookie_checker = Some(Arc::new(cookie_check_failed));
+    let _ = settings_frame(&ctx, &mut app, size, vec![]);
+    settle(|| {
+        app.poll_cookie_check();
+        app.cookies.status != super::CookieStatus::Checking
+    });
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Connection via saved session"));
     assert!(output.shapes.iter().any(|shape| matches!(
@@ -1042,8 +1047,12 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     assert!(!has_text(&output, "Not connected"));
     app.cookies.status = super::CookieStatus::Unknown;
     app.reload_cookie_status(&ctx);
+    assert_eq!(app.cookies.status, super::CookieStatus::Checking);
+    settle(|| {
+        app.poll_cookie_check();
+        app.cookies.check.is_none()
+    });
     assert_eq!(app.cookies.status, super::CookieStatus::SavedSession);
-    assert!(app.cookies.check.is_none());
     assert!(app.cookies.check_error.is_none());
     assert!(crate::cookies::cache::forget(&session).is_ok());
     assert!(!crate::cookies::cache::has_valid(&session, None));

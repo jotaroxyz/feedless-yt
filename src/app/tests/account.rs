@@ -65,6 +65,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                     work: Work {
                         active: Some(ActiveJob::Logout),
                         events: Some(rx),
+                        sender: Some(tx.clone()),
                         ..Default::default()
                     },
                     notice: Some("Signing out…".into()),
@@ -92,6 +93,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                     || Ok(()),
                     || Ok(()),
                 );
+                app.work.active = Some(ActiveJob::Logout);
                 tx.send(Event::LoggedOut(retry)).unwrap();
                 app.poll_events(&egui::Context::default());
                 assert!(!app.cleanup_pending);
@@ -117,7 +119,6 @@ fn account_reset_clears_account_fields_and_preserves_configuration() {
         egui::TextureOptions::LINEAR,
     );
     let image_id = image.id();
-    let (profile_tx, profile_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
     let mut app = settings_app(3);
     app.workspace.session = Some(Session::new("old session".into()));
@@ -125,7 +126,6 @@ fn account_reset_clears_account_fields_and_preserves_configuration() {
         name: "old account".into(),
         photo_url: Some("old photo".into()),
     };
-    app.work.profile = Some(profile_rx);
     app.workspace.subscriptions_imported = true;
     app.workspace.videos.push(synthetic_video("old video"));
     app.images.insert_texture("account", image);
@@ -140,19 +140,19 @@ fn account_reset_clears_account_fields_and_preserves_configuration() {
     app.state_path = Some(path.clone());
     app.header_logo = Some(logo);
     app.work.events = Some(rx);
+    app.work.sender = Some(tx.clone());
     app.work.active = Some(ActiveJob::Login);
     app.notice = Some("transition notice".into());
     let gate = app.metadata_gate.clone();
     let screen = app.page;
     app.reset_account();
     assert!(app.workspace.session.is_none());
-    assert!(app.work.profile.is_none());
-    assert!(profile_tx
-        .send(Event::Profile {
-            refresh_token: "old session".into(),
-            result: Ok(Profile::default())
-        })
-        .is_err());
+    tx.send(Event::Profile {
+        refresh_token: "old session".into(),
+        result: Ok(Profile::default()),
+    })
+    .unwrap();
+    app.poll_events(&egui::Context::default());
     assert_eq!(app.workspace.profile.name, "YouTube");
     assert!(app.workspace.profile.photo_url.is_none());
     assert!(app.workspace.subscriptions.is_empty());
@@ -222,7 +222,7 @@ fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
 }
 
 #[test]
-fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
+fn profile_result_survives_feed_work_without_clearing_busy() {
     let (tx, rx) = mpsc::channel();
     let mut app = FeedlessApp {
         workspace: Workspace {
@@ -230,7 +230,8 @@ fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
             ..Default::default()
         },
         work: Work {
-            profile: Some(rx),
+            events: Some(rx),
+            sender: Some(tx.clone()),
             active: Some(ActiveJob::Feed),
             ..Default::default()
         },
@@ -273,7 +274,8 @@ fn profile_refresh_failure_preserves_cached_account_and_feed_work() {
             ..Default::default()
         },
         work: Work {
-            profile: Some(rx),
+            events: Some(rx),
+            sender: Some(tx.clone()),
             active: Some(ActiveJob::Feed),
             ..Default::default()
         },
@@ -301,7 +303,7 @@ fn profile_refresh_failure_preserves_cached_account_and_feed_work() {
         ..Default::default()
     };
     unauthenticated.load_profile(&egui::Context::default());
-    assert!(unauthenticated.work.profile.is_none());
+    assert!(unauthenticated.work.events.is_none());
     assert!(unauthenticated.busy());
 }
 
@@ -438,6 +440,8 @@ fn theme_preferences_do_not_change_cache_and_logout_clears_them() {
     );
     let (tx, rx) = mpsc::channel();
     app.work.events = Some(rx);
+    app.work.sender = Some(tx.clone());
+    app.work.active = Some(ActiveJob::Logout);
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
     app.poll_events(&ctx);
     assert_eq!(app.page, Page::Login);
@@ -594,6 +598,8 @@ fn logout_returns_to_login_and_retains_client() {
         },
         work: Work {
             events: Some(rx),
+            sender: Some(tx.clone()),
+            active: Some(ActiveJob::Logout),
             ..Default::default()
         },
         page: Page::Feed,

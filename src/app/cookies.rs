@@ -1,6 +1,6 @@
 use super::{
-    spawn_worker, text, CancelToken, CookieCheck, CookieRefresh, CookieSetup, CookieStatus,
-    FeedlessApp, Job, Status,
+    spawn_worker, text, CancelToken, CookieCheck, CookieConnection, CookieRefresh, CookieSetup,
+    CookieStatus, FeedlessApp, Job, Status,
 };
 use crate::{data::preferences, platform::logging};
 use eframe::egui;
@@ -62,37 +62,23 @@ impl FeedlessApp {
 
     #[cfg(windows)]
     pub(super) fn reload_cookie_status(&mut self, ctx: &egui::Context) {
-        if self.cookies.check.is_some() {
-            return;
-        }
-        let valid = self
-            .session_path
-            .as_deref()
-            .is_some_and(|path| crate::cookies::cache::has_valid(path, None));
-        if valid {
-            self.cookies.status = CookieStatus::SavedSession;
-            self.cookies.check_error = None;
-            return;
-        }
-        self.start_cookie_check(ctx);
+        self.start_cookie_check(ctx, true);
     }
 
     #[cfg(windows)]
-    pub(super) fn start_cookie_check(&mut self, ctx: &egui::Context) {
+    pub(super) fn start_cookie_check(&mut self, ctx: &egui::Context, cache_first: bool) {
         if self.cookies.check.is_some() {
             return;
         }
         let checker = self.services.cookie_checker.clone();
+        let session_path = self.session_path.clone();
         let cancel = CancelToken::new();
         let flag = cancel.shared();
         let (tx, result) = mpsc::channel();
         self.cookies.status = CookieStatus::Checking;
         self.cookies.check_error = None;
         spawn_worker(ctx, move || {
-            let result = match &checker {
-                Some(checker) => checker(&flag),
-                None => crate::cookies::bridge::snapshot_result(&flag),
-            };
+            let result = cookie_connection(&checker, &session_path, cache_first, &flag);
             let _ = tx.send(result);
         });
         self.cookies.check = Some(CookieCheck::new(cancel, result));
@@ -104,6 +90,7 @@ impl FeedlessApp {
             return;
         }
         let refresher = self.services.cookie_refresher.clone();
+        let session_path = self.session_path.clone();
         let cancel = CancelToken::new();
         let flag = cancel.shared();
         let (tx, result) = mpsc::channel();
@@ -112,24 +99,17 @@ impl FeedlessApp {
                 Some(refresher) => refresher(&flag),
                 None => default_cookie_snapshot(&flag),
             };
-            let _ = tx.send(result);
+            if let Ok(Some(bytes)) = &result {
+                remember_session(&session_path, bytes, &flag);
+            }
+            let _ = tx.send(());
         });
         self.cookies.refresh = Some(CookieRefresh::new(cancel, result));
     }
 
     #[cfg(windows)]
     pub(super) fn poll_cookie_refresh(&mut self) {
-        let Some((result, cancelled)) = Job::finish(&mut self.cookies.refresh, || Ok(None)) else {
-            return;
-        };
-        if cancelled {
-            return;
-        }
-        if let (Ok(Some(bytes)), Some(path)) = (result, self.session_path.as_deref()) {
-            if crate::cookies::cache::store(path, &bytes, None).is_ok() {
-                logging::debug("refreshed the remembered browser session at startup");
-            }
-        }
+        let _ = Job::finish(&mut self.cookies.refresh, || ());
     }
 
     #[cfg(windows)]
@@ -144,29 +124,58 @@ impl FeedlessApp {
             return;
         }
         match result {
-            Ok(bytes) => {
+            Ok(CookieConnection::Connected) => {
                 self.cookies.status = CookieStatus::Connected;
                 self.cookies.check_error = None;
-                if let Some(path) = self.session_path.as_deref() {
-                    if crate::cookies::cache::store(path, &bytes, None).is_ok() {
-                        logging::debug("remembered the browser session from setup");
-                    }
-                }
+            }
+            Ok(CookieConnection::SavedSession) => {
+                self.cookies.status = CookieStatus::SavedSession;
+                self.cookies.check_error = None;
             }
             Err(failure) => {
-                let valid = self
-                    .session_path
-                    .as_deref()
-                    .is_some_and(|path| crate::cookies::cache::has_valid(path, None));
-                if valid {
-                    self.cookies.status = CookieStatus::SavedSession;
-                    self.cookies.check_error = None;
-                } else {
-                    self.cookies.status = CookieStatus::NotConnected;
-                    self.cookies.check_error = Some(text::cookie_failure(failure));
-                }
+                self.cookies.status = CookieStatus::NotConnected;
+                self.cookies.check_error = Some(text::cookie_failure(failure));
             }
         }
+    }
+}
+
+#[cfg(windows)]
+fn cookie_connection(
+    checker: &Option<super::CookieChecker>,
+    session_path: &Option<std::path::PathBuf>,
+    cache_first: bool,
+    cancel: &AtomicBool,
+) -> Result<super::CookieConnection, crate::cookies::bridge::Failure> {
+    let cached = || {
+        session_path
+            .as_deref()
+            .is_some_and(|path| crate::cookies::cache::has_valid(path, Some(cancel)))
+    };
+    if cache_first && cached() {
+        return Ok(super::CookieConnection::SavedSession);
+    }
+    let result = match checker {
+        Some(checker) => checker(cancel),
+        None => crate::cookies::bridge::snapshot_result(cancel),
+    };
+    match result {
+        Ok(bytes) => {
+            remember_session(session_path, &bytes, cancel);
+            Ok(super::CookieConnection::Connected)
+        }
+        Err(_) if cached() => Ok(super::CookieConnection::SavedSession),
+        Err(failure) => Err(failure),
+    }
+}
+
+#[cfg(windows)]
+fn remember_session(session_path: &Option<std::path::PathBuf>, bytes: &[u8], cancel: &AtomicBool) {
+    let Some(path) = session_path.as_deref() else {
+        return;
+    };
+    if crate::cookies::cache::store(path, bytes, Some(cancel)).is_ok() {
+        logging::debug("remembered the browser session");
     }
 }
 

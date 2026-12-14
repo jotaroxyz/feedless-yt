@@ -162,6 +162,8 @@ fn header_logo_survives_image_retention_and_logout_reset() {
         app.retain_images();
         let (tx, rx) = mpsc::channel();
         app.work.events = Some(rx);
+        app.work.sender = Some(tx.clone());
+        app.work.active = Some(ActiveJob::Logout);
         tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
         app.poll_events(&ctx);
         assert_eq!(app.page, Page::Login);

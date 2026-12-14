@@ -25,8 +25,9 @@ fail extraction.
   first and probe live only on a miss. a failed live probe still resolves to
   `SavedSession` when the cache is valid, and the first-run popup accepts either
   `Connected` or `SavedSession`.
-- the ui thread owns the cache read, so it passes no cancel flag: there is no worker
-  to cancel.
+- cache validation, DPAPI reads/writes, ACL work, and the live probe run on the
+  connection/refresh worker; the UI receives only `Connected`/`SavedSession`/failure
+  and never blocks on the cache. cancellation is the worker's cancel flag.
 - re-connect reopens the popup in a forced state with Close (setup was already
   completed once); first-run keeps Continue gated on a successful probe.
 - registering the connector host does not mean the extension is loaded, so setup

@@ -8,7 +8,7 @@
 
 ## Local Contracts
 
-- add feature state to the group that owns it: content and account data to `Workspace` (with its `restore`/`local_state`/`reset_account`/`prune_selection` transitions), background jobs and refresh demand to `Work`, rendering/visual state to the UI module, and platform capability to `platform`. do not grow `FeedlessApp` with loose feature fields.
+- add feature state to the group that owns it: content and account data to `Workspace` (with its `restore`/`local_state`/`reset_account`/`prune_selection` transitions), background jobs and refresh demand to `Work`, cache writes to `Persistence`, rendering/visual state to the UI module, and platform capability to `platform`. do not grow `FeedlessApp` with loose feature fields.
 - navigation is one `Page` (`Login`, `Feed`, `History`, `Player`). native playback sets `Player`, the show-all control sets `History`, and header, presence, F5, and margin decisions read `Page` instead of recombining playback and history booleans.
 
 - share `VideoCardMetrics` between virtualized and rendered geometry; use stable video/channel identities. clamp scrolling after resize or feed shrink before display, including empty/loading content; preserve scrolling through that content in short viewports.

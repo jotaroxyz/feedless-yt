@@ -315,6 +315,7 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
             work: Work {
                 feed: Some(owner),
                 events: Some(rx),
+                sender: Some(tx.clone()),
                 active: Some(ActiveJob::Feed),
                 ..Default::default()
             },
