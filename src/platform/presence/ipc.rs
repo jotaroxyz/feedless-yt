@@ -79,14 +79,6 @@ pub(super) fn connect_pipe(index: u32) -> std::io::Result<PipeStream> {
     PipeStream::connect(path)
 }
 
-#[cfg(not(any(windows, unix)))]
-pub(super) fn connect_pipe(_index: u32) -> std::io::Result<PipeStream> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "unsupported platform",
-    ))
-}
-
 #[cfg(any(windows, unix))]
 pub(super) fn clone_stream(stream: &PipeStream) -> std::io::Result<PipeStream> {
     stream.try_clone()
