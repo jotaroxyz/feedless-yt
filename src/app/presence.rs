@@ -93,7 +93,7 @@ impl FeedlessApp {
             crate::platform::presence::build_activity(&crate::platform::presence::Snapshot {
                 dark: self.preferences.theme.palette().dark,
                 now_ms,
-                video: video.clone(),
+                video,
                 settings_visible: self.settings_visible(),
                 sleeping: crate::platform::presence::is_sleeping(
                     self.presence.last_input_at,

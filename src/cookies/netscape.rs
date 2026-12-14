@@ -80,6 +80,23 @@ impl Policy {
     }
 }
 
+fn flag(field: &str) -> Result<bool, Error> {
+    match field {
+        "TRUE" => Ok(true),
+        "FALSE" => Ok(false),
+        _ => Err(Error::Format),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn flag_text(value: bool) -> &'static str {
+    if value {
+        "TRUE"
+    } else {
+        "FALSE"
+    }
+}
+
 pub(crate) fn parse(bytes: &[u8], policy: Policy) -> Result<Vec<Row<'_>>, Error> {
     if bytes.is_empty() || bytes.len() > policy.bytes {
         return Err(Error::Format);
@@ -109,11 +126,7 @@ pub(crate) fn parse(bytes: &[u8], policy: Policy) -> Result<Vec<Row<'_>>, Error>
         if fields.len() != 7 {
             return Err(Error::Format);
         }
-        let subdomains = match fields[1] {
-            "TRUE" => true,
-            "FALSE" => false,
-            _ => return Err(Error::Format),
-        };
+        let subdomains = flag(fields[1])?;
         if policy.browser && subdomains != fields[0].starts_with('.') {
             return Err(Error::Format);
         }
@@ -121,11 +134,7 @@ pub(crate) fn parse(bytes: &[u8], policy: Policy) -> Result<Vec<Row<'_>>, Error>
             domain: fields[0].strip_prefix('.').unwrap_or(fields[0]),
             subdomains,
             path: fields[2],
-            secure: match fields[3] {
-                "TRUE" => true,
-                "FALSE" => false,
-                _ => return Err(Error::Format),
-            },
+            secure: flag(fields[3])?,
             http_only,
             expires: fields[4].parse().map_err(|_| Error::Format)?,
             name: fields[5],
@@ -163,9 +172,9 @@ pub(crate) fn serialize(rows: &[Row<'_>], policy: Policy) -> Result<Vec<u8>, Err
             if row.http_only { "#HttpOnly_" } else { "" },
             if row.subdomains { "." } else { "" },
             row.domain,
-            if row.subdomains { "TRUE" } else { "FALSE" },
+            flag_text(row.subdomains),
             row.path,
-            if row.secure { "TRUE" } else { "FALSE" },
+            flag_text(row.secure),
             row.expires,
             row.name,
             row.value,

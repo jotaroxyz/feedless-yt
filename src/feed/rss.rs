@@ -139,7 +139,7 @@ struct Entry {
     thumbnail: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Field {
     Id,
     Title,
@@ -151,19 +151,14 @@ enum Field {
 pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
     let mut reader = Reader::from_str(input);
     reader.config_mut().check_end_names = true;
-    let (mut root_seen, mut root_closed, mut depth) = (false, false, 0_usize);
+    let (mut root_seen, mut depth) = (false, 0_usize);
     let (mut current, mut active) = (None, None);
     let (mut videos, mut entries) = (Vec::new(), 0);
     loop {
         match reader.read_event()? {
             Event::Start(start) => {
                 let name = local_name(start.name().as_ref()).to_vec();
-                if depth == 0 {
-                    if root_seen || name != b"feed" {
-                        return Err(anyhow!("response is not one Atom feed"));
-                    }
-                    root_seen = true;
-                }
+                open_root(&name, depth, &mut root_seen)?;
                 depth += 1;
                 if name == b"entry" {
                     entries += 1;
@@ -183,13 +178,7 @@ pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
             }
             Event::Empty(start) => {
                 let name = local_name(start.name().as_ref()).to_vec();
-                if depth == 0 {
-                    if root_seen || name != b"feed" {
-                        return Err(anyhow!("response is not one Atom feed"));
-                    }
-                    root_seen = true;
-                    root_closed = true;
-                }
+                open_root(&name, depth, &mut root_seen)?;
                 if name == b"thumbnail" {
                     if let Some(entry) = current.as_mut() {
                         if let Some(url) = entry_thumbnail(&start, &reader)? {
@@ -223,17 +212,10 @@ pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
                     .as_ref()
                     .is_some_and(|(_, field_depth, _)| *field_depth == depth)
                 {
-                    let (field, _, value) = active.take().unwrap();
-                    if let Some(entry) = current.as_mut() {
-                        if field.matches(&name) {
-                            match field {
-                                Field::Id => entry.id = value,
-                                Field::Title => entry.title = value,
-                                Field::Author => entry.author = value,
-                                Field::Published => entry.published = value,
-                                Field::Updated => entry.updated = value,
-                            }
-                        }
+                    if let (Some((field, _, value)), Some(entry)) =
+                        (active.take(), current.as_mut())
+                    {
+                        entry.set(field, value);
                     }
                 }
                 if name == b"entry" {
@@ -247,18 +229,37 @@ pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
                     active = None;
                 }
                 depth -= 1;
-                if depth == 0 {
-                    root_closed = true;
-                }
             }
             Event::Eof => break,
             _ => {}
         }
     }
-    if !root_seen || !root_closed || depth != 0 {
+    if !root_seen || depth != 0 {
         return Err(anyhow!("response is not a complete Atom feed"));
     }
     Ok(videos)
+}
+
+fn open_root(name: &[u8], depth: usize, root_seen: &mut bool) -> Result<()> {
+    if depth == 0 {
+        if *root_seen || name != b"feed" {
+            return Err(anyhow!("response is not one Atom feed"));
+        }
+        *root_seen = true;
+    }
+    Ok(())
+}
+
+impl Entry {
+    fn set(&mut self, field: Field, value: String) {
+        match field {
+            Field::Id => self.id = value,
+            Field::Title => self.title = value,
+            Field::Author => self.author = value,
+            Field::Published => self.published = value,
+            Field::Updated => self.updated = value,
+        }
+    }
 }
 
 impl Field {
@@ -271,10 +272,6 @@ impl Field {
             b"updated" => Some(Self::Updated),
             _ => None,
         }
-    }
-
-    fn matches(self, name: &[u8]) -> bool {
-        Self::from_name(name) == Some(self)
     }
 }
 
@@ -316,21 +313,22 @@ fn into_video(entry: Entry, channel_id: &str) -> Option<Video> {
     Some(Video {
         video_id,
         channel_id: channel_id.into(),
-        title: if entry.title.trim().is_empty() {
-            "Untitled video".into()
-        } else {
-            entry.title.trim().to_owned()
-        },
-        channel_title: if entry.author.trim().is_empty() {
-            channel_id.into()
-        } else {
-            entry.author.trim().to_owned()
-        },
+        title: trimmed_or(&entry.title, "Untitled video"),
+        channel_title: trimmed_or(&entry.author, channel_id),
         published_at: published,
         thumbnail_url,
         duration: None,
         view_count: None,
     })
+}
+
+fn trimmed_or(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.to_owned()
+    } else {
+        value.to_owned()
+    }
 }
 
 #[cfg(test)]

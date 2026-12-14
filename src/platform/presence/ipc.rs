@@ -87,23 +87,9 @@ pub(super) fn connect_pipe(_index: u32) -> std::io::Result<PipeStream> {
     ))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub(super) fn clone_stream(stream: &PipeStream) -> std::io::Result<PipeStream> {
     stream.try_clone()
-}
-
-#[cfg(unix)]
-pub(super) fn clone_stream(stream: &PipeStream) -> std::io::Result<PipeStream> {
-    stream.try_clone()
-}
-
-#[cfg(not(any(windows, unix)))]
-pub(super) fn clone_stream(stream: &PipeStream) -> std::io::Result<PipeStream> {
-    let _ = stream;
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "unsupported platform",
-    ))
 }
 
 pub(super) struct Connection {
@@ -138,7 +124,7 @@ fn classify_frame(opcode: u32, payload: &[u8], ready: &AtomicBool) -> FrameActio
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(unix))]
 fn set_pipe_poll(_reader: &PipeStream) -> std::io::Result<()> {
     Ok(())
 }
@@ -146,11 +132,6 @@ fn set_pipe_poll(_reader: &PipeStream) -> std::io::Result<()> {
 #[cfg(unix)]
 fn set_pipe_poll(stream: &PipeStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_millis(50)))
-}
-
-#[cfg(not(any(windows, unix)))]
-fn set_pipe_poll(_stream: &PipeStream) -> std::io::Result<()> {
-    Ok(())
 }
 
 #[cfg(windows)]

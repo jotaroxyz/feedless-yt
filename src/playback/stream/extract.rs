@@ -80,48 +80,41 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
     if let Some(path) = sibling.filter(|path| path.is_file()) {
         return Ok(path);
     }
-    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        if directory.is_absolute() {
-            let path = directory.join(executable);
-            if path.is_file() {
-                return Ok(path);
-            }
-        }
-    }
-    Err(PlaybackError::Extraction(ExtractionError::HelperMissing))
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(executable))
+        .find(|path| path.is_file())
+        .ok_or(PlaybackError::Extraction(ExtractionError::HelperMissing))
 }
 
 pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFailure {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if text.contains("could not copy chrome cookie database")
-        || text.contains("could not copy edge cookie database")
-        || text.contains("database is locked")
-        || (text.contains("failed to decrypt") || text.contains("unable to decrypt"))
-            && (text.contains("cookie") || text.contains("dpapi") || text.contains("keyring"))
-        || text.contains("failed to access cookie")
-        || text.contains("could not find") && (text.contains("cookie") || text.contains("profile"))
-        || text.contains("permission denied")
-            && (text.contains("cookie") || text.contains("profile"))
-        || text.contains("access is denied")
-            && (text.contains("cookie") || text.contains("profile"))
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if has(&[
+        "could not copy chrome cookie database",
+        "could not copy edge cookie database",
+        "database is locked",
+        "failed to access cookie",
+    ]) || (has(&["failed to decrypt", "unable to decrypt"])
+        && has(&["cookie", "dpapi", "keyring"]))
+        || (has(&["could not find", "permission denied", "access is denied"])
+            && has(&["cookie", "profile"]))
     {
         ExtractionFailure::CookieDatabase
-    } else if text.contains("sign in")
-        || text.contains("sign-in")
-        || text.contains("not a bot")
-        || text.contains("private video")
-        || text.contains("members-only")
-        || text.contains("age-restricted")
-    {
+    } else if has(&[
+        "sign in",
+        "sign-in",
+        "not a bot",
+        "private video",
+        "members-only",
+        "age-restricted",
+    ]) {
         ExtractionFailure::SignInRequired
-    } else if text.contains("javascript runtime") || text.contains("js runtime") {
+    } else if has(&["javascript runtime", "js runtime"]) {
         ExtractionFailure::JavaScriptRuntime
     } else if text.contains("challenge") {
         ExtractionFailure::Challenge
-    } else if text.contains("not available")
-        || text.contains("unavailable")
-        || text.contains("removed")
-    {
+    } else if has(&["not available", "unavailable", "removed"]) {
         ExtractionFailure::Unavailable
     } else {
         ExtractionFailure::Other { cookies }

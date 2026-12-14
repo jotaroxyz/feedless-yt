@@ -153,13 +153,10 @@ impl Work {
     }
 
     pub(super) fn drain(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
-        if let Some(rx) = &self.events {
-            while let Ok(event) = rx.try_recv() {
-                events.push(event);
-            }
-        }
-        events
+        self.events
+            .as_ref()
+            .map(|events| events.try_iter().collect())
+            .unwrap_or_default()
     }
 
     pub(super) fn demand_feed_refresh(&mut self) {

@@ -352,25 +352,22 @@ impl FeedlessApp {
                             ui.columns(2, |columns| {
                                 for (index, column) in columns.iter_mut().enumerate() {
                                     let selected = index == 0;
+                                    let (title, hint) = if selected {
+                                        ("Selected channels", " · click to remove")
+                                    } else {
+                                        ("Available channels", " · click to add")
+                                    };
                                     column.horizontal(|ui| {
                                         ui.set_min_height(SETTINGS_HEADING_HEIGHT);
                                         let mut heading = egui::text::LayoutJob::default();
-                                        section_group_title(if selected {
-                                            "Selected channels"
-                                        } else {
-                                            "Available channels"
-                                        })
+                                        section_group_title(title)
                                         .append_to(
                                             &mut heading,
                                             ui.style(),
                                             egui::FontSelection::Default,
                                             egui::Align::BOTTOM,
                                         );
-                                        RichText::new(if selected {
-                                            " · click to remove"
-                                        } else {
-                                            " · click to add"
-                                        })
+                                        RichText::new(hint)
                                         .weak()
                                         .append_to(
                                             &mut heading,

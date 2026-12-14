@@ -11,40 +11,33 @@ pub(crate) enum HttpPreset {
 }
 
 pub(crate) fn http_client(preset: HttpPreset) -> reqwest::Result<Client> {
-    match preset {
-        HttpPreset::OAuthToken => Client::builder().timeout(Duration::from_secs(20)).build(),
-        HttpPreset::OAuthRevoke => Client::builder().timeout(Duration::from_secs(15)).build(),
-        HttpPreset::DataApi => Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(5))
-            .build(),
-        HttpPreset::Feed => Client::builder()
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(5))
-            .redirect(Policy::custom(|attempt| {
-                if attempt.url().scheme() != "https" {
-                    attempt.error("feed redirects must use HTTPS")
-                } else if attempt.previous().len() >= 5 {
-                    attempt.error("too many feed redirects")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build(),
-        HttpPreset::Images => Client::builder()
-            .timeout(Duration::from_secs(10))
-            .connect_timeout(Duration::from_secs(5))
-            .redirect(Policy::custom(|attempt| {
-                if attempt.url().scheme() != "https" {
-                    attempt.error("image redirects must use HTTPS")
-                } else if attempt.previous().len() >= 5 {
-                    attempt.error("too many image redirects")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build(),
+    let (timeout, connect, redirect) = match preset {
+        HttpPreset::OAuthToken => (20, None, None),
+        HttpPreset::OAuthRevoke => (15, None, None),
+        HttpPreset::DataApi => (20, Some(5), None),
+        HttpPreset::Feed => (15, Some(5), Some(https_redirects("feed"))),
+        HttpPreset::Images => (10, Some(5), Some(https_redirects("image"))),
+    };
+    let mut builder = Client::builder().timeout(Duration::from_secs(timeout));
+    if let Some(seconds) = connect {
+        builder = builder.connect_timeout(Duration::from_secs(seconds));
     }
+    if let Some(policy) = redirect {
+        builder = builder.redirect(policy);
+    }
+    builder.build()
+}
+
+fn https_redirects(noun: &'static str) -> Policy {
+    Policy::custom(move |attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error(format!("{noun} redirects must use HTTPS"))
+        } else if attempt.previous().len() >= 5 {
+            attempt.error(format!("too many {noun} redirects"))
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 #[cfg(test)]

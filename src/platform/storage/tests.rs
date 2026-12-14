@@ -256,11 +256,6 @@ fn invalid_runtime_client_is_authoritative_over_embedded() {
 #[test]
 fn embedded_client_filters_placeholders() {
     let _ = embedded_client();
-    let client = OAuthClient {
-        client_id: "YOUR_CLIENT_ID".into(),
-        client_secret: "YOUR_CLIENT_SECRET".into(),
-    };
-    assert!(client.client_id.contains("YOUR_CLIENT"));
 }
 
 #[test]

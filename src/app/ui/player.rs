@@ -1,9 +1,9 @@
 use super::super::format::abbreviated_count;
 use super::super::FeedlessApp;
-use super::card::{video_card, CARD_GAP};
+use super::card::{feed_card, CARD_GAP};
 use super::widgets::{avatar, card_text_job, content_rect, secondary_button, section_title};
 use crate::app::format::creator_photo_url;
-use crate::data::model::{watched_fraction_for, Video};
+use crate::data::model::Video;
 use crate::design::tokens::{AVATAR, FONT_HEADING, FONT_SMALL, RADIUS_MD};
 use eframe::egui::{self, RichText, Vec2};
 
@@ -211,20 +211,12 @@ impl FeedlessApp {
                                             ui.label(section_title(heading));
                                             ui.spacing_mut().item_spacing.y = CARD_GAP;
                                             for other in videos.iter() {
-                                                let photo = creator_photo_url(
-                                                    other,
-                                                    &self.workspace.subscriptions,
-                                                );
-                                                if video_card(
+                                                if feed_card(
                                                     ui,
                                                     other,
-                                                    photo,
+                                                    &self.workspace,
                                                     &mut self.images,
                                                     right_width,
-                                                    watched_fraction_for(
-                                                        &self.workspace.watch_progress,
-                                                        other,
-                                                    ),
                                                 ) {
                                                     clicked = Some((*other).clone());
                                                 }

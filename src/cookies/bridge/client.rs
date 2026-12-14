@@ -33,16 +33,18 @@ pub(crate) fn snapshot_result(cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
     result
 }
 
+fn transport(error: io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::InvalidData {
+        Failure::InvalidResponse
+    } else {
+        Failure::Disconnected
+    }
+}
+
 pub(super) fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Vec<u8>> {
     let deadline = Instant::now() + COOKIE_TIMEOUT + Duration::from_secs(5);
     tick(cancel, deadline).map_err(|_| Failure::Cancelled)?;
-    let bytes = read_file(path, DESCRIPTOR_LIMIT).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            Failure::InvalidResponse
-        } else {
-            Failure::Disconnected
-        }
-    })?;
+    let bytes = read_file(path, DESCRIPTOR_LIMIT).map_err(transport)?;
     let descriptor: Descriptor =
         serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidResponse)?;
     if descriptor.version != 1
@@ -76,13 +78,7 @@ pub(super) fn snapshot_from(path: &Path, cancel: &AtomicBool) -> BridgeResult<Ve
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    match response.map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            Failure::InvalidResponse
-        } else {
-            Failure::Disconnected
-        }
-    })? {
+    match response.map_err(transport)? {
         Reply::Cookies { cookies } => netscape(&cookies, now()),
         Reply::Error { code } => {
             logging::debug(format!(

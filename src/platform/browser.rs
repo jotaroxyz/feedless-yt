@@ -104,11 +104,7 @@ pub(crate) fn app_path_from_query_output(output: &str) -> Option<PathBuf> {
     output.lines().find_map(|line| {
         let value = line.trim().strip_prefix("(Default)")?.trim();
         let value = value.strip_prefix("REG_SZ")?.trim().trim_matches('"');
-        if value.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(value))
-        }
+        (!value.is_empty()).then(|| PathBuf::from(value))
     })
 }
 

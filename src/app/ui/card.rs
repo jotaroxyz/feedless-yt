@@ -1,6 +1,9 @@
-use super::super::format::{format_duration, video_details, video_thumbnail_url};
+use super::super::format::{
+    creator_photo_url, format_duration, video_details, video_thumbnail_url,
+};
+use super::super::workspace::Workspace;
 use super::widgets::{avatar, card_text_job, hover_amount};
-use crate::data::model::Video;
+use crate::data::model::{watched_fraction_for, Video};
 use crate::design::images;
 use crate::design::tokens::{FONT_SMALL, RADIUS_MD, SPACE_LG, SPACE_MD, SPACE_SM};
 use chrono::Utc;
@@ -237,4 +240,21 @@ pub(in crate::app::ui) fn video_card(
         }
     }
     response.clicked()
+}
+
+pub(in crate::app::ui) fn feed_card(
+    ui: &mut egui::Ui,
+    video: &Video,
+    workspace: &Workspace,
+    images: &mut images::ImageCache,
+    width: f32,
+) -> bool {
+    video_card(
+        ui,
+        video,
+        creator_photo_url(video, &workspace.subscriptions),
+        images,
+        width,
+        watched_fraction_for(&workspace.watch_progress, video),
+    )
 }

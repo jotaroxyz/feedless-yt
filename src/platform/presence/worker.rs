@@ -61,9 +61,7 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
             Ok(value) => {
                 desired = value;
                 dirty = true;
-                if drain_latest(&rx, &mut desired) {
-                    dirty = true;
-                }
+                drain_latest(&rx, &mut desired);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -125,20 +123,16 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
         }
         let payload = set_activity_json(pid, desired.as_ref(), nonce);
         nonce += 1;
-        match conn.writer.lock() {
-            Ok(mut stream) => match write_frame(&mut *stream, OP_FRAME, payload.as_bytes()) {
-                Ok(()) => {
-                    sent = Some(desired.clone());
-                    dirty = false;
-                    last_send = Some(Instant::now());
-                }
-                Err(_) => {
-                    conn.dead.store(true, Ordering::Relaxed);
-                }
-            },
-            Err(_) => {
-                conn.dead.store(true, Ordering::Relaxed);
-            }
+        if conn
+            .writer
+            .lock()
+            .is_ok_and(|mut stream| write_frame(&mut *stream, OP_FRAME, payload.as_bytes()).is_ok())
+        {
+            sent = Some(desired.clone());
+            dirty = false;
+            last_send = Some(Instant::now());
+        } else {
+            conn.dead.store(true, Ordering::Relaxed);
         }
     }
     crate::platform::logging::debug("Discord presence: stopped");
@@ -168,20 +162,16 @@ fn try_connect(
             dead.clone(),
             cancel.clone(),
         );
-        let abort = |writer: &Arc<Mutex<PipeStream>>, dead: &AtomicBool, cancel: &AtomicBool| 'abort: {
+        let abort = |writer: &Arc<Mutex<PipeStream>>, dead: &AtomicBool, cancel: &AtomicBool| {
             cancel.store(true, Ordering::Relaxed);
             if let Ok(stream) = writer.lock() {
                 #[cfg(unix)]
-                {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                }
+                let _ = stream.shutdown(std::net::Shutdown::Both);
                 #[cfg(not(unix))]
-                {
-                    let _ = &*stream;
-                }
-                break 'abort;
+                let _ = &*stream;
+            } else {
+                dead.store(true, Ordering::Relaxed);
             }
-            dead.store(true, Ordering::Relaxed);
         };
         {
             let Ok(mut stream) = writer.lock() else {

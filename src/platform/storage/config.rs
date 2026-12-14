@@ -63,14 +63,8 @@ const DISCORD_CONFIG: ConfigFile = ConfigFile {
     kind: ConfigKind::DiscordAppId,
 };
 
-#[cfg(debug_assertions)]
 fn development_config(file: &ConfigFile) -> Option<PathBuf> {
-    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(file.name))
-}
-
-#[cfg(not(debug_assertions))]
-fn development_config(_: &ConfigFile) -> Option<PathBuf> {
-    None
+    cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(file.name))
 }
 
 fn discover_beside_executable<T>(

@@ -388,8 +388,9 @@ impl FeedlessApp {
     }
 
     fn refresh_shortcut(&mut self, ctx: &egui::Context) {
-        let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
-        if refresh && feed_shortcuts_enabled(self.page, self.popup_visible()) {
+        if ctx.input(|input| input.key_pressed(egui::Key::F5))
+            && feed_shortcuts_enabled(self.page, self.popup_visible())
+        {
             self.load_feed(ctx);
         }
     }

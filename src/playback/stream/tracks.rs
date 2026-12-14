@@ -44,14 +44,18 @@ pub(super) fn default_quality_index(tracks: &[VideoTrack], monitor: Option<(u32,
 }
 
 pub(super) fn allowed_url(url: &Url) -> bool {
+    https_origin(url)
+        && url
+            .host_str()
+            .is_some_and(|host| host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
+}
+
+fn https_origin(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
         && url.fragment().is_none()
-        && url
-            .host_str()
-            .is_some_and(|host| host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
 }
 
 fn direct(format: &Format) -> bool {
@@ -240,16 +244,12 @@ fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream, PlaybackErro
         }
         if matches!(lower.as_str(), "referer" | "origin") {
             let valid = Url::parse(value).ok().is_some_and(|url| {
-                url.scheme() == "https"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.port_or_known_default() == Some(443)
+                https_origin(&url)
                     && matches!(
                         url.host_str(),
                         Some("www.youtube.com" | "youtube.com" | "music.youtube.com")
                     )
                     && url.query().is_none()
-                    && url.fragment().is_none()
             });
             if !valid {
                 continue;

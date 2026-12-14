@@ -39,15 +39,12 @@ impl FeedlessApp {
     }
 
     pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
-        if let Some(state) = &mut self.playback {
-            state.fullscreen = fullscreen;
-        }
+        let Some(state) = &mut self.playback else {
+            return;
+        };
+        state.fullscreen = fullscreen;
         #[cfg(windows)]
-        if let Some(player) = self
-            .playback
-            .as_ref()
-            .and_then(|state| state.player.as_ref())
-        {
+        if let Some(player) = &state.player {
             let _ = player.set_fullscreen(fullscreen);
         }
     }
@@ -74,14 +71,14 @@ impl FeedlessApp {
         state.last_progress_save = None;
         let now_ms = chrono::Utc::now().timestamp_millis();
         state.started_ms = now_ms;
+        let start_seconds = resume_position_seconds(&self.workspace.watch_progress, video);
         state.progress_anchor = Some(crate::platform::presence::Anchor {
             report_ms: now_ms,
-            position_secs: resume_position_seconds(&self.workspace.watch_progress, video),
+            position_secs: start_seconds,
             duration_secs: video.duration.unwrap_or(0),
             paused: true,
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        let start_seconds = resume_position_seconds(&self.workspace.watch_progress, video);
         logging::info(format!("opening video {}", video.video_id));
         state.video = Some(video.clone());
         self.error = None;

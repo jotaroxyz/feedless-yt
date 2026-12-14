@@ -71,11 +71,9 @@ pub(crate) fn record_watch_progress(
     }
     let changed = progress.get(&video.video_id).is_none_or(|saved| {
         saved.position_seconds != position_seconds || saved.duration_seconds != duration
-    }) || history.first().map(|first| &first.video_id) != Some(&video.video_id)
-        || history
-            .iter()
-            .find(|seen| seen.video_id == video.video_id)
-            .is_none_or(|seen| seen.duration != video.duration);
+    }) || history
+        .first()
+        .is_none_or(|seen| seen.video_id != video.video_id || seen.duration != video.duration);
     progress.insert(
         video.video_id.clone(),
         WatchProgress {
@@ -159,22 +157,18 @@ pub(crate) struct VideoMetadata {
 pub(crate) struct InvalidVideoId;
 
 pub(crate) fn validate_video_id(id: &str) -> Result<(), InvalidVideoId> {
-    if id.len() == 11
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        Ok(())
-    } else {
-        Err(InvalidVideoId)
-    }
+    (id.len() == 11 && valid_id_body(id))
+        .then_some(())
+        .ok_or(InvalidVideoId)
 }
 
 pub(crate) fn valid_channel_id(channel_id: &str) -> bool {
-    !channel_id.is_empty()
-        && channel_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    !channel_id.is_empty() && valid_id_body(channel_id)
+}
+
+fn valid_id_body(id: &str) -> bool {
+    id.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 pub(crate) fn parse_iso_duration(value: &str) -> Option<u64> {

@@ -72,22 +72,18 @@ pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let request = match read_callback(&mut stream) {
-                    Ok(request) => request,
-                    Err(_) => continue,
+                let Ok(request) = read_callback(&mut stream) else {
+                    continue;
                 };
-                let parsed = match parse_callback(&request) {
-                    Ok(callback) => callback,
-                    Err(_) => {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-                        continue;
-                    }
+                let Ok(callback) = parse_callback(&request) else {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                    continue;
                 };
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nYou can return to Feedless.",
                 );
-                break parsed;
+                break callback;
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50));
@@ -170,12 +166,10 @@ fn parse_callback(request: &str) -> Result<Callback, CallbackRejected> {
     }
     let mut params = HashMap::new();
     for (key, value) in url.query_pairs() {
-        if !matches!(key.as_ref(), "state" | "code" | "error") {
-            continue;
-        }
-        if params
-            .insert(key.into_owned(), value.into_owned())
-            .is_some()
+        if matches!(key.as_ref(), "state" | "code" | "error")
+            && params
+                .insert(key.into_owned(), value.into_owned())
+                .is_some()
         {
             return Err(CallbackRejected);
         }

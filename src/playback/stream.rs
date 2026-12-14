@@ -75,7 +75,11 @@ pub(crate) fn resolve(
 ) -> Result<Media, PlaybackError> {
     crate::data::model::validate_video_id(id)?;
     check_cancel(&cancel)?;
-    let source = resolve_source(source, &cancel)?;
+    let source = if let CookieSource::DefaultBrowser = source {
+        default_browser(&cancel)?
+    } else {
+        source.clone()
+    };
     logging::debug(format!(
         "resolving video {id} with {}",
         cookie_source_label(&source)
@@ -97,16 +101,6 @@ pub(crate) fn resolve(
         options.media,
         cancel,
     )
-}
-
-fn resolve_source(
-    source: &CookieSource,
-    cancel: &AtomicBool,
-) -> Result<CookieSource, PlaybackError> {
-    match source {
-        CookieSource::DefaultBrowser => default_browser(cancel),
-        other => Ok(other.clone()),
-    }
 }
 
 struct CookiePlan {
@@ -169,10 +163,6 @@ impl CookiePlan {
         Ok(())
     }
 
-    fn directory_path(&self) -> Option<&Path> {
-        self.directory.as_ref().map(|dir| dir.0.as_path())
-    }
-
     #[cfg(windows)]
     fn replace_with_live_session(&mut self, cancel: &AtomicBool) -> Result<(), PlaybackError> {
         let live = live_connector_cookies(cancel, &mut self.fresh_connector_cookies)?;
@@ -232,7 +222,7 @@ fn extract_once(
         id,
         &plan.source,
         plan.jar_path.as_deref(),
-        plan.directory_path(),
+        plan.directory.as_ref().map(|dir| dir.0.as_path()),
         cancel,
     )
 }

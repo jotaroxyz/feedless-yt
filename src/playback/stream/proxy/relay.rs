@@ -20,31 +20,20 @@ pub(super) fn proxy(
     if state.stopped() {
         return Err(io::ErrorKind::ConnectionAborted.into());
     }
-    let response = match send_upstream(state, stream, request) {
-        Ok(response) => response,
-        Err(_) => {
-            local_reply(
-                socket,
-                502,
-                "text/plain",
-                b"Playback upstream unavailable; retry playback",
-                request.head,
-            );
-            return Ok(());
-        }
-    };
-    let response = match send_upstream_forbidden_retry(state, stream, request, response) {
-        Ok(response) => response,
-        Err(_) => {
-            local_reply(
-                socket,
-                502,
-                "text/plain",
-                b"Playback upstream unavailable; retry playback",
-                request.head,
-            );
-            return Ok(());
-        }
+    let response = send_upstream(state, stream, request)
+        .map_err(|_| ())
+        .and_then(|response| {
+            send_upstream_forbidden_retry(state, stream, request, response).map_err(|_| ())
+        });
+    let Ok(response) = response else {
+        local_reply(
+            socket,
+            502,
+            "text/plain",
+            b"Playback upstream unavailable; retry playback",
+            request.head,
+        );
+        return Ok(());
     };
     if !allowed_url(response.url()) || !matches!(response.status().as_u16(), 200 | 206 | 416) {
         local_reply(

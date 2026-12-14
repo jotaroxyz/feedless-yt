@@ -55,10 +55,10 @@ fn validate_plaintext(plaintext: &[u8], now: u64) -> Option<&[u8]> {
 }
 
 fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
-    let input_limit = if protect {
-        PLAINTEXT_LIMIT
+    let (input_limit, output_limit) = if protect {
+        (PLAINTEXT_LIMIT, CIPHERTEXT_LIMIT)
     } else {
-        CIPHERTEXT_LIMIT
+        (CIPHERTEXT_LIMIT, PLAINTEXT_LIMIT)
     };
     if input.is_empty() || input.len() > input_limit {
         bail!("Invalid remembered browser session");
@@ -97,12 +97,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
         }
         bail!("Windows could not protect the remembered browser session");
     }
-    let limit = if protect {
-        CIPHERTEXT_LIMIT
-    } else {
-        PLAINTEXT_LIMIT
-    };
-    if output.cbData == 0 || output.cbData as usize > limit {
+    if output.cbData == 0 || output.cbData as usize > output_limit {
         unsafe {
             std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
             LocalFree(output.pbData.cast());

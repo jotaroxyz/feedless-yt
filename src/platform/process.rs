@@ -24,10 +24,7 @@ impl OwnedChild {
             use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0
             {
-                let error = io::Error::last_os_error();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error.into());
+                return reap_failure(&mut child);
             }
             Ok(Self {
                 child,
@@ -57,10 +54,7 @@ impl OwnedChild {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::System::JobObjects::TerminateJobObject;
             if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0 {
-                let error = io::Error::last_os_error();
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                return Err(error.into());
+                return reap_failure(&mut self.child);
             }
         }
         #[cfg(unix)]
@@ -129,6 +123,13 @@ pub(crate) struct Output {
     pub(crate) success: bool,
 }
 
+fn reap_failure<T>(child: &mut Child) -> Result<T> {
+    let error = io::Error::last_os_error();
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(error.into())
+}
+
 pub(crate) fn drain<R: Read>(
     mut pipe: R,
     limit: usize,
@@ -181,24 +182,18 @@ pub(crate) fn capture(
     let out = thread::Builder::new()
         .name("process-stdout".into())
         .spawn(move || drain(stdout, stdout_limit, flag));
-    let out = match out {
-        Ok(handle) => handle,
-        Err(_) => {
-            let _ = process.terminate();
-            return Err(CommandError::OutputReader);
-        }
+    let Ok(out) = out else {
+        let _ = process.terminate();
+        return Err(CommandError::OutputReader);
     };
     let flag = overflow.clone();
     let err = thread::Builder::new()
         .name("process-stderr".into())
         .spawn(move || drain(stderr, stderr_limit, flag));
-    let err = match err {
-        Ok(handle) => handle,
-        Err(_) => {
-            let _ = process.terminate();
-            let _ = out.join();
-            return Err(CommandError::ErrorReader);
-        }
+    let Ok(err) = err else {
+        let _ = process.terminate();
+        let _ = out.join();
+        return Err(CommandError::ErrorReader);
     };
     let deadline = Instant::now() + timeout;
     let result = loop {
@@ -247,15 +242,25 @@ pub(crate) fn system_command(name: &str) -> Result<Command, CommandError> {
 }
 
 #[cfg(windows)]
+fn checked_output(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    stdout_limit: usize,
+) -> Result<Output, CommandError> {
+    let output = capture(command, cancel, Duration::from_secs(5), stdout_limit, 8192)?;
+    if output.success {
+        Ok(output)
+    } else {
+        Err(CommandError::Exited)
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn run_system_command(
     command: &mut Command,
     cancel: &AtomicBool,
 ) -> Result<(), CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
-    if !output.success {
-        return Err(CommandError::Exited);
-    }
-    Ok(())
+    checked_output(command, cancel, 8192).map(|_| ())
 }
 
 #[cfg(windows)]
@@ -264,10 +269,7 @@ pub(crate) fn run_system_command_captured(
     cancel: &AtomicBool,
     stdout_limit: usize,
 ) -> Result<String, CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), stdout_limit, 8192)?;
-    if !output.success {
-        return Err(CommandError::Exited);
-    }
+    let output = checked_output(command, cancel, stdout_limit)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

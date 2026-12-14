@@ -9,6 +9,10 @@ pub(crate) enum PollStep {
     Retry(Duration),
 }
 
+fn retryable(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
 pub(crate) fn read_exact<R: Read>(
     reader: &mut R,
     mut buf: &mut [u8],
@@ -16,25 +20,15 @@ pub(crate) fn read_exact<R: Read>(
     mut wait: impl FnMut(&mut R) -> io::Result<PollStep>,
 ) -> io::Result<()> {
     while !buf.is_empty() {
-        match wait(reader)? {
-            PollStep::Ready => {}
-            PollStep::Retry(delay) => {
-                thread::sleep(delay);
-                continue;
-            }
+        if let PollStep::Retry(delay) = wait(reader)? {
+            thread::sleep(delay);
+            continue;
         }
         match reader.read(buf) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(count) => buf = &mut buf[count..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                thread::sleep(retry_delay)
-            }
+            Err(error) if retryable(error.kind()) => thread::sleep(retry_delay),
             Err(error) => return Err(error),
         }
     }
@@ -55,14 +49,7 @@ pub(crate) fn write_exact<W: Write>(
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => part = &part[count..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    thread::sleep(retry_delay)
-                }
+                Err(error) if retryable(error.kind()) => thread::sleep(retry_delay),
                 Err(error) => return Err(error),
             }
         }

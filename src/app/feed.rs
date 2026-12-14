@@ -140,10 +140,6 @@ impl FeedlessApp {
         );
     }
 
-    pub(super) fn save_selection(&mut self) {
-        self.persist_cache();
-    }
-
     pub(super) fn move_settings_channel(&mut self, channel_id: String, selected: bool) {
         if selected {
             self.workspace.selected_channels.remove(&channel_id);
@@ -154,7 +150,7 @@ impl FeedlessApp {
         self.work.demand_feed_refresh_if(ActiveJob::Subscriptions);
         self.workspace.videos.clear();
         self.retain_images();
-        self.save_selection();
+        self.persist_cache();
     }
 
     pub(super) fn close_settings(&mut self, ctx: &egui::Context) {
@@ -162,7 +158,7 @@ impl FeedlessApp {
             return;
         }
         self.settings_open = false;
-        self.save_selection();
+        self.persist_cache();
         self.work.demand_feed_refresh_if(ActiveJob::Login);
         self.load_feed(ctx);
     }

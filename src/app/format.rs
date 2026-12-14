@@ -93,10 +93,7 @@ pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
         url.set_path(&path);
         Some(url.into())
     };
-    Some(match resolve() {
-        Some(url) => Cow::Owned(url),
-        None => Cow::Borrowed(source),
-    })
+    Some(resolve().map_or_else(|| Cow::Borrowed(source), Cow::Owned))
 }
 
 fn relative_age(published_at: DateTime<Utc>, now: DateTime<Utc>) -> String {

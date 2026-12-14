@@ -27,9 +27,7 @@ fn parse_env_file(path: &str) -> BTreeMap<String, String> {
         let mut value = value.trim();
         if value.len() >= 2 {
             let bytes = value.as_bytes();
-            if (bytes[0] == b'"' && bytes[value.len() - 1] == b'"')
-                || (bytes[0] == b'\'' && bytes[value.len() - 1] == b'\'')
-            {
+            if bytes[0] == bytes[value.len() - 1] && matches!(bytes[0], b'"' | b'\'') {
                 value = &value[1..value.len() - 1];
             }
         }
@@ -52,9 +50,7 @@ fn resolve_secrets() -> BTreeMap<String, String> {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         if let Some(value) = from_env.or_else(|| file_values.get(key).cloned()) {
-            if !value.is_empty() {
-                resolved.insert(key.to_owned(), value);
-            }
+            resolved.insert(key.to_owned(), value);
         }
     }
     resolved

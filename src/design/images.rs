@@ -54,16 +54,13 @@ impl ImageCache {
     }
 
     pub fn get(&mut self, ctx: &egui::Context, url: &str) -> Option<TextureHandle> {
-        let entry_ready = self.entries.get(url).and_then(|e| match e {
-            Entry::Ready(t) => Some(t.clone()),
-            _ => None,
-        });
-        if entry_ready.is_some() {
+        if let Some(entry) = self.entries.get(url) {
+            let texture = match entry {
+                Entry::Ready(texture) => texture.clone(),
+                _ => return None,
+            };
             self.touch_url(url);
-            return entry_ready;
-        }
-        if self.entries.contains_key(url) {
-            return None;
+            return Some(texture);
         }
 
         let worker = self.worker.get_or_insert_with(|| Worker::new(ctx.clone()));
@@ -83,10 +80,7 @@ impl ImageCache {
         let Some(worker) = self.worker.as_ref() else {
             return;
         };
-        let mut completed_jobs = Vec::new();
-        while let Ok(completed) = worker.results.try_recv() {
-            completed_jobs.push(completed);
-        }
+        let completed_jobs: Vec<Completed> = worker.results.try_iter().collect();
         for completed in completed_jobs {
             let url = completed.job.url;
             let Some(entry) = self.entries.get_mut(&url) else {

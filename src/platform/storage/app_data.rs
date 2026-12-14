@@ -33,10 +33,7 @@ pub(crate) fn load_state(path: &Option<PathBuf>) -> Result<LocalState> {
     let Some(path) = path else {
         return Ok(LocalState::default());
     };
-    if !path.exists() {
-        return Ok(LocalState::default());
-    }
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    read_json_or_default(path)
 }
 
 pub(crate) fn preferences_path(state_path: &Option<PathBuf>) -> Option<PathBuf> {
@@ -50,9 +47,13 @@ pub(crate) fn load_preferences(state_path: &Option<PathBuf>) -> Result<Preferenc
     let Some(path) = preferences_path(state_path) else {
         return Ok(Preferences::default());
     };
+    read_json_or_default(&path)
+}
+
+fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error.into()),
     }
 }

@@ -1,10 +1,9 @@
 use super::super::{FeedlessApp, Page};
-use super::card::{video_card, CARD_GAP, VIDEO_CARD_METRICS};
+use super::card::{feed_card, CARD_GAP, VIDEO_CARD_METRICS};
 use super::widgets::{
     centered, content_rect, empty_state, section_font, show_all_history_button, with_scroll_hover,
 };
-use crate::app::format::creator_photo_url;
-use crate::data::model::{watched_fraction_for, Video};
+use crate::data::model::Video;
 use crate::design::tokens::{CARD_MIN_WIDTH, FONT_HEADING, SPACE_XL};
 use eframe::egui::{self, Vec2};
 
@@ -147,13 +146,12 @@ impl FeedlessApp {
             section_font(FONT_HEADING),
             ui.visuals().strong_text_color(),
         );
-        let headings_height: f32 = [
-            has_history.then_some(history_heading.size().y),
-            Some(feed_heading.size().y),
-        ]
-        .into_iter()
-        .flatten()
-        .sum();
+        let headings_height = feed_heading.size().y
+            + if has_history {
+                history_heading.size().y
+            } else {
+                0.0
+            };
         let history_block = if has_history {
             card_height + CARD_GAP
         } else {
@@ -217,20 +215,12 @@ impl FeedlessApp {
                                             history_videos.len()
                                         };
                                         for video in &history_videos[..visible] {
-                                            let creator_photo = creator_photo_url(
-                                                video,
-                                                &self.workspace.subscriptions,
-                                            );
-                                            if video_card(
+                                            if feed_card(
                                                 ui,
                                                 video,
-                                                creator_photo,
+                                                &self.workspace,
                                                 &mut self.images,
                                                 width,
-                                                watched_fraction_for(
-                                                    &self.workspace.watch_progress,
-                                                    video,
-                                                ),
                                             ) {
                                                 clicked = Some(video.clone());
                                             }
@@ -303,18 +293,12 @@ impl FeedlessApp {
                                         feed_indices[range.start * columns..end].iter().enumerate()
                                     {
                                         let video = &self.workspace.videos[video_index];
-                                        let creator_photo =
-                                            creator_photo_url(video, &self.workspace.subscriptions);
-                                        if video_card(
+                                        if feed_card(
                                             ui,
                                             video,
-                                            creator_photo,
+                                            &self.workspace,
                                             &mut self.images,
                                             width,
-                                            watched_fraction_for(
-                                                &self.workspace.watch_progress,
-                                                video,
-                                            ),
                                         ) {
                                             clicked = Some(video.clone());
                                         }
@@ -397,20 +381,12 @@ impl FeedlessApp {
                                     .spacing(Vec2::splat(CARD_GAP))
                                     .show(ui, |ui| {
                                         for (index, video) in history.iter().enumerate() {
-                                            let creator_photo = creator_photo_url(
-                                                video,
-                                                &self.workspace.subscriptions,
-                                            );
-                                            if video_card(
+                                            if feed_card(
                                                 ui,
                                                 video,
-                                                creator_photo,
+                                                &self.workspace,
                                                 &mut self.images,
                                                 width,
-                                                watched_fraction_for(
-                                                    &self.workspace.watch_progress,
-                                                    video,
-                                                ),
                                             ) {
                                                 clicked = Some(video.clone());
                                             }
