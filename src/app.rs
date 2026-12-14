@@ -186,10 +186,17 @@ struct CookieState {
     refresh: Option<CookieRefresh>,
 }
 
+enum PresenceAppId {
+    Found(String),
+    Missing,
+    Error,
+}
+
 #[derive(Default)]
 struct PresenceState {
     handle: Option<crate::platform::presence::Handle>,
     app_id: Option<String>,
+    app_id_job: Option<Job<PresenceAppId>>,
     id_missing_logged: bool,
     discovery_at: Option<Instant>,
     last: Option<crate::platform::presence::Activity>,

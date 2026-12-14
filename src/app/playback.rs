@@ -286,9 +286,7 @@ impl FeedlessApp {
         }
         #[cfg(not(windows))]
         {
-            if self.playback.is_some() {
-                self.start_stream(video, ctx);
-            } else if let Err(error) = webbrowser::open(&format!(
+            if let Err(error) = webbrowser::open(&format!(
                 "https://www.youtube.com/watch?v={}",
                 video.video_id
             )) {

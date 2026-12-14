@@ -28,8 +28,8 @@ must not block the ui thread.
   small image with `Idle`.
 - elapsed time starts when presence is enabled, not when the app or login started.
 - activity text is truncated to 128 bytes on char boundaries.
-- app-id discovery runs once per enable; retrying file io on the ui thread every 30 s
-  is not worth it, and the discovery stamp records the attempt.
+- app-id discovery runs once per enable on a small worker; the discovery stamp records
+  the attempt, and file io never runs in the frame loop.
 - dropping the handle sends a best-effort null; a failed handshake terminates its
   blocked reader thread before retrying, otherwise every attempt leaks a thread.
 - discord's ready dispatch arrives as `cmd:"DISPATCH", evt:"READY"`; a bare
