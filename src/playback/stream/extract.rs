@@ -7,7 +7,9 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{check_cancel, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT};
+use super::{
+    check_cancel, ExtractionError, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT,
+};
 use crate::data::preferences::CookieSource;
 use crate::platform::{browser::Browser, process::capture};
 
@@ -53,13 +55,13 @@ pub(super) fn extract_video_info(
         ERROR_LIMIT,
     )?;
     if !output.success {
-        return Err(PlaybackError::Extraction(extraction_failure(
-            &output.stderr,
-            *source != CookieSource::None,
+        return Err(PlaybackError::Extraction(ExtractionError::Failed(
+            extraction_failure(&output.stderr, *source != CookieSource::None),
         )));
     }
     check_cancel(cancel)?;
-    serde_json::from_slice(&output.stdout).map_err(|_| PlaybackError::ExtractionMetadata)
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| PlaybackError::Extraction(ExtractionError::Metadata))
 }
 
 pub(super) fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
@@ -86,7 +88,7 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
             }
         }
     }
-    Err(PlaybackError::ExtractionHelperMissing)
+    Err(PlaybackError::Extraction(ExtractionError::HelperMissing))
 }
 
 pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFailure {

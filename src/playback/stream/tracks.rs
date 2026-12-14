@@ -1,4 +1,4 @@
-use super::PlaybackError;
+use super::{PlaybackError, TrackError};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
@@ -182,7 +182,7 @@ pub(super) fn select_tracks(
             Some("is_live" | "is_upcoming" | "post_live")
         )
     {
-        return Err(PlaybackError::LiveStream);
+        return Err(PlaybackError::Tracks(TrackError::Live));
     }
     let audio = info
         .formats
@@ -210,7 +210,7 @@ pub(super) fn select_tracks(
     if !combined.is_empty() {
         return Ok((build_tracks(combined, info)?, None));
     }
-    Err(PlaybackError::NoSupportedTracks)
+    Err(PlaybackError::Tracks(TrackError::NoSupported))
 }
 
 #[cfg(test)]
@@ -225,7 +225,7 @@ fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream, PlaybackErro
         .as_deref()
         .and_then(|url| Url::parse(url).ok())
         .filter(allowed_url)
-        .ok_or(PlaybackError::UnsupportedUrl)?;
+        .ok_or(PlaybackError::Tracks(TrackError::UnsupportedUrl))?;
     let mut headers = HeaderMap::new();
     for (name, value) in info.http_headers.iter().chain(format.http_headers.iter()) {
         let lower = name.to_ascii_lowercase();

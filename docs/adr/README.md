@@ -23,6 +23,7 @@ code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
 | [0014](0014-feed-sources-and-enrichment.md) | UULF feed source, publish order, enrichment |
 | [0015](0015-windows-subprocess-tree-containment.md) | subprocess job objects and their assignment window |
 | [0016](0016-app-state-and-feature-layering.md) | `Page`/`Workspace`/`Work` ownership and platform capabilities |
+| [0017](0017-nested-playback-errors.md) | nested playback error domains and the text mapping |
 
 adding a comment must mean adding a record here; durable rules belong in the
 nearest `AGENTS.md` instead.

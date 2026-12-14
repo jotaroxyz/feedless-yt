@@ -3,7 +3,9 @@ use crate::feed::FeedError;
 use crate::platform::private::ProtectError;
 use crate::platform::process::CommandError;
 use crate::platform::storage::{ConfigKind, StorageError};
-use crate::playback::stream::{ExtractionFailure, PlaybackError};
+use crate::playback::stream::{
+    CookieSourceError, ExtractionError, ExtractionFailure, PlaybackError, ProxyError, TrackError,
+};
 
 pub(crate) const COOKIE_SETUP_COMPLETE: &str = "Connector registered. Load the unpacked extension from the opened folder in your browser's extensions page, sign in to YouTube there if needed, then check the connection.";
 
@@ -83,6 +85,10 @@ pub(crate) fn cookie(error: &CookieError) -> String {
         CookieError::Bridge(failure) => cookie_failure(*failure),
         CookieError::Protect(error) => protect(error),
         #[cfg(windows)]
+        CookieError::Command(CommandError::Exited) => {
+            "Windows could not register the browser connector for the current user".into()
+        }
+        #[cfg(windows)]
         CookieError::Command(error) => command(error),
         CookieError::AppDataDirectory => "Cannot locate the browser connector app data directory".into(),
         CookieError::CreateDirectory => "Cannot create the browser connector directory".into(),
@@ -143,9 +149,7 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::UnreadableOutput => "Cannot read bounded playback helper output".into(),
         CommandError::UnreadableErrors => "Cannot read bounded playback helper errors".into(),
         CommandError::SystemTools => "Cannot locate Windows system tools".into(),
-        CommandError::Exited => {
-            "Windows could not register the browser connector for the current user".into()
-        }
+        CommandError::Exited => "Windows system command failed".into(),
     }
 }
 
@@ -153,70 +157,88 @@ pub(crate) fn playback(error: &PlaybackError) -> String {
     match error {
         PlaybackError::VideoId => INVALID_VIDEO_ID.into(),
         PlaybackError::Cancelled => "Playback cancelled".into(),
+        PlaybackError::Cookies(error) => cookie_source(error),
+        PlaybackError::Extraction(error) => extraction_error(error),
+        PlaybackError::Command(error) => command(error),
+        PlaybackError::Proxy(error) => proxy(error),
+        PlaybackError::Tracks(error) => tracks(error),
+    }
+}
+
+fn cookie_source(error: &CookieSourceError) -> String {
+    match error {
         #[cfg(not(windows))]
-        PlaybackError::ConnectedBrowserUnsupported => {
+        CookieSourceError::ConnectedBrowserUnsupported => {
             "Connected browser cookies are available on Windows; select a browser or file in Cookies settings".into()
         }
-        PlaybackError::DefaultBrowserUnidentified => {
+        CookieSourceError::DefaultBrowserUnidentified => {
             "Cannot identify the default HTTPS browser; select a browser or file in Cookies settings".into()
         }
         #[cfg(not(windows))]
-        PlaybackError::DefaultBrowserUnsupportedPlatform => {
+        CookieSourceError::DefaultBrowserUnsupportedPlatform => {
             "Select a browser or file in Cookies settings on this platform".into()
         }
-        PlaybackError::DefaultBrowserUnsupported => {
+        CookieSourceError::DefaultBrowserUnsupported => {
             "The default HTTPS browser is unsupported; select a browser or file in Cookies settings".into()
         }
-        PlaybackError::Protect(error) => protect(error),
-        PlaybackError::AppDataDirectory => "Cannot create the app data directory".into(),
-        PlaybackError::PrivateDirectoryCreate => "Cannot create a private playback directory".into(),
-        PlaybackError::CookieFileOpen => {
+        CookieSourceError::Protect(error) => protect(error),
+        CookieSourceError::AppDataDirectory => "Cannot create the app data directory".into(),
+        CookieSourceError::PrivateDirectoryCreate => {
+            "Cannot create a private playback directory".into()
+        }
+        CookieSourceError::FileOpen => {
             "Cannot open the selected cookie file; check the Cookies setting".into()
         }
-        PlaybackError::CookieFileInspect => "Cannot inspect the cookie file".into(),
-        PlaybackError::CookieFileNotRegular => {
+        CookieSourceError::FileInspect => "Cannot inspect the cookie file".into(),
+        CookieSourceError::FileNotRegular => {
             "Cookies must be a regular Netscape file no larger than 4 MiB".into()
         }
-        PlaybackError::CookieFileRead => "Cannot read the cookie file".into(),
-        PlaybackError::CookieFileTooLarge => "Cookie file exceeded the 4 MiB limit".into(),
-        PlaybackError::CookieFileInvalid => {
+        CookieSourceError::FileRead => "Cannot read the cookie file".into(),
+        CookieSourceError::FileTooLarge => "Cookie file exceeded the 4 MiB limit".into(),
+        CookieSourceError::FileInvalid => {
             "Invalid Netscape cookie file; export a fresh file in Cookies settings".into()
         }
-        PlaybackError::CookieValueInvalid => {
+        CookieSourceError::ValueInvalid => {
             "Invalid playback cookie value; export a fresh Netscape file in Cookies settings".into()
         }
-        PlaybackError::CookieDomainInvalid => "Invalid cookie domain in Netscape file".into(),
-        PlaybackError::CookieFileCreate => "Cannot create the private playback cookie file".into(),
-        PlaybackError::CookieFileWrite => "Cannot write the private playback cookie file".into(),
-        PlaybackError::Cookies(failure) => cookie_failure(*failure),
-        PlaybackError::Extraction(failure) => extraction(*failure),
-        PlaybackError::ExtractionHelperMissing => {
+        CookieSourceError::DomainInvalid => "Invalid cookie domain in Netscape file".into(),
+        CookieSourceError::FileCreate => "Cannot create the private playback cookie file".into(),
+        CookieSourceError::FileWrite => "Cannot write the private playback cookie file".into(),
+        CookieSourceError::Connector(failure) => cookie_failure(*failure),
+    }
+}
+
+fn extraction_error(error: &ExtractionError) -> String {
+    match error {
+        ExtractionError::Failed(failure) => extraction(*failure),
+        ExtractionError::HelperMissing => {
             "Install yt-dlp beside the application or on PATH, then retry playback".into()
         }
-        PlaybackError::ExtractionMetadata => {
+        ExtractionError::Metadata => {
             "yt-dlp returned invalid video metadata; update yt-dlp and retry".into()
         }
-        PlaybackError::Command(error) => command(error),
-        PlaybackError::LiveStream => {
-            "Live and upcoming streams are not supported by direct playback".into()
-        }
-        PlaybackError::NoSupportedTracks => {
+    }
+}
+
+fn proxy(error: &ProxyError) -> String {
+    match error {
+        ProxyError::Networking => "Cannot initialize secure playback networking".into(),
+        ProxyError::Runtime => "Cannot initialize playback networking runtime".into(),
+        ProxyError::Bind => "Cannot bind the local playback server".into(),
+        ProxyError::Configure => "Cannot configure the local playback server".into(),
+        ProxyError::Address => "Cannot read the local playback address".into(),
+        ProxyError::Worker => "Cannot start a playback server worker".into(),
+        ProxyError::Cancellation => "Cannot start playback cancellation monitoring".into(),
+    }
+}
+
+fn tracks(error: &TrackError) -> String {
+    match error {
+        TrackError::Live => "Live and upcoming streams are not supported by direct playback".into(),
+        TrackError::NoSupported => {
             "No supported direct VP9/AVC video with AAC/Opus audio is available; update yt-dlp or try another video".into()
         }
-        PlaybackError::UnsupportedUrl => "Unsupported playback URL".into(),
-        PlaybackError::Networking => {
-            "Cannot initialize secure playback networking".into()
-        }
-        PlaybackError::ServerRuntime => {
-            "Cannot initialize playback networking runtime".into()
-        }
-        PlaybackError::ServerBind => "Cannot bind the local playback server".into(),
-        PlaybackError::ServerConfigure => "Cannot configure the local playback server".into(),
-        PlaybackError::ServerAddress => "Cannot read the local playback address".into(),
-        PlaybackError::ServerWorker => "Cannot start a playback server worker".into(),
-        PlaybackError::ServerCancellation => {
-            "Cannot start playback cancellation monitoring".into()
-        }
+        TrackError::UnsupportedUrl => "Unsupported playback URL".into(),
     }
 }
 

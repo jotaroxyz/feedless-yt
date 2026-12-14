@@ -1,7 +1,12 @@
 mod cookies;
+mod error;
 mod extract;
 mod proxy;
 mod tracks;
+
+pub(crate) use error::{
+    CookieSourceError, ExtractionError, ExtractionFailure, PlaybackError, ProxyError, TrackError,
+};
 
 use std::{
     fs::OpenOptions,
@@ -17,7 +22,7 @@ use std::{
 use reqwest::{cookie::Jar, redirect::Policy, Client};
 
 use crate::data::preferences::CookieSource;
-use crate::platform::{logging, process::CommandError};
+use crate::platform::logging;
 
 #[cfg(windows)]
 use cookies::{connector_cookies, live_connector_cookies};
@@ -35,80 +40,6 @@ const HEADER_LIMIT: usize = 16 * 1024;
 const WORKERS: usize = 4;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExtractionFailure {
-    CookieDatabase,
-    SignInRequired,
-    JavaScriptRuntime,
-    Challenge,
-    Unavailable,
-    Other { cookies: bool },
-}
-
-#[derive(Debug)]
-pub(crate) enum PlaybackError {
-    VideoId,
-    Cancelled,
-    #[cfg(not(windows))]
-    ConnectedBrowserUnsupported,
-    DefaultBrowserUnidentified,
-    #[cfg(not(windows))]
-    DefaultBrowserUnsupportedPlatform,
-    DefaultBrowserUnsupported,
-    Protect(crate::platform::private::ProtectError),
-    AppDataDirectory,
-    PrivateDirectoryCreate,
-    CookieFileOpen,
-    CookieFileInspect,
-    CookieFileNotRegular,
-    CookieFileRead,
-    CookieFileTooLarge,
-    CookieFileInvalid,
-    CookieValueInvalid,
-    CookieDomainInvalid,
-    CookieFileCreate,
-    CookieFileWrite,
-    Cookies(crate::cookies::bridge::Failure),
-    Extraction(ExtractionFailure),
-    ExtractionHelperMissing,
-    ExtractionMetadata,
-    Command(CommandError),
-    LiveStream,
-    NoSupportedTracks,
-    UnsupportedUrl,
-    Networking,
-    ServerRuntime,
-    ServerBind,
-    ServerConfigure,
-    ServerAddress,
-    ServerWorker,
-    ServerCancellation,
-}
-
-impl From<CommandError> for PlaybackError {
-    fn from(error: CommandError) -> Self {
-        Self::Command(error)
-    }
-}
-
-impl From<crate::cookies::bridge::Failure> for PlaybackError {
-    fn from(failure: crate::cookies::bridge::Failure) -> Self {
-        Self::Cookies(failure)
-    }
-}
-
-impl From<crate::platform::private::ProtectError> for PlaybackError {
-    fn from(error: crate::platform::private::ProtectError) -> Self {
-        Self::Protect(error)
-    }
-}
-
-impl From<crate::data::model::InvalidVideoId> for PlaybackError {
-    fn from(_: crate::data::model::InvalidVideoId) -> Self {
-        Self::VideoId
-    }
-}
 
 pub(crate) struct Media {
     pub page_url: String,
@@ -191,7 +122,9 @@ impl CookiePlan {
     fn create(source: CookieSource, cancel: &AtomicBool) -> Result<Self, PlaybackError> {
         #[cfg(not(windows))]
         if source == CookieSource::ConnectedBrowser {
-            return Err(PlaybackError::ConnectedBrowserUnsupported);
+            return Err(PlaybackError::Cookies(
+                CookieSourceError::ConnectedBrowserUnsupported,
+            ));
         }
         let directory = if source == CookieSource::None {
             None
@@ -232,7 +165,8 @@ impl CookiePlan {
             }
             _ => b"# Netscape HTTP Cookie File\n".to_vec(),
         };
-        write_cookie_file(path, &bytes, CookieFileWrite::Create)
+        write_cookie_file(path, &bytes, CookieFileWrite::Create)?;
+        Ok(())
     }
 
     fn directory_path(&self) -> Option<&Path> {
@@ -271,22 +205,22 @@ fn write_cookie_file(
     path: &Path,
     bytes: &[u8],
     mode: CookieFileWrite,
-) -> Result<(), PlaybackError> {
+) -> Result<(), CookieSourceError> {
     let mut file = match mode {
         CookieFileWrite::Create => OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(|_| PlaybackError::CookieFileCreate)?,
+            .map_err(|_| CookieSourceError::FileCreate)?,
         #[cfg(windows)]
         CookieFileWrite::Replace => OpenOptions::new()
             .write(true)
             .truncate(true)
             .open(path)
-            .map_err(|_| PlaybackError::CookieFileWrite)?,
+            .map_err(|_| CookieSourceError::FileWrite)?,
     };
     file.write_all(bytes)
-        .map_err(|_| PlaybackError::CookieFileWrite)
+        .map_err(|_| CookieSourceError::FileWrite)
 }
 
 fn extract_once(
@@ -408,7 +342,7 @@ fn playback_http_client(jar: Arc<Jar>) -> Result<Client, PlaybackError> {
             }
         }))
         .build()
-        .map_err(|_| PlaybackError::Networking)
+        .map_err(|_| PlaybackError::Proxy(ProxyError::Networking))
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), PlaybackError> {
@@ -618,9 +552,11 @@ mod tests {
 
     #[test]
     fn errors_are_sanitized_and_browser_mapping_is_explicit() {
-        let error = text::playback(&PlaybackError::Extraction(extraction_failure(
-            b"ERROR cookie signed=https://v.googlevideo.com/?secret=synthetic",
-            true,
+        let error = text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
+            extraction_failure(
+                b"ERROR cookie signed=https://v.googlevideo.com/?secret=synthetic",
+                true,
+            ),
         )));
         assert!(!error.contains("synthetic") && !error.contains("https://"));
         for (prog_id, source) in [
@@ -642,9 +578,11 @@ mod tests {
 
     #[test]
     fn authentication_advice_is_not_misreported_as_a_cookie_database_error() {
-        let auth = text::playback(&PlaybackError::Extraction(extraction_failure(
-            b"ERROR: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for authentication.",
-            true,
+        let auth = text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
+            extraction_failure(
+                b"ERROR: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for authentication.",
+                true,
+            ),
         )));
         assert!(auth.contains("eligible signed-in account"));
         for message in [
@@ -654,15 +592,16 @@ mod tests {
             "Permission denied: browser/Cookies",
             "Could not find Firefox cookies database in selected profile",
         ] {
-            let error = text::playback(&PlaybackError::Extraction(extraction_failure(
-                message.as_bytes(),
-                true,
+            let error = text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
+                extraction_failure(message.as_bytes(), true),
             )));
             assert!(error.starts_with("Cannot read the selected browser cookies"));
             assert!(error.contains("choose Connected browser"));
         }
         let other = |stderr: &[u8]| {
-            text::playback(&PlaybackError::Extraction(extraction_failure(stderr, true)))
+            text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
+                extraction_failure(stderr, true),
+            )))
         };
         assert!(other(b"ERROR: cookie advice only").starts_with("Cannot resolve playback"));
         assert!(other(b"No supported JavaScript runtime could be found")

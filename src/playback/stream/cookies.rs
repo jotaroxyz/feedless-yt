@@ -16,7 +16,7 @@ use crate::{
     platform::private::{protect_directory, random_token},
 };
 
-use super::{check_cancel, PlaybackError};
+use super::{check_cancel, CookieSourceError, PlaybackError};
 #[cfg(windows)]
 use crate::platform::logging;
 
@@ -63,10 +63,10 @@ pub(super) fn connector_cookies(
             ));
             match cached() {
                 Some(bytes) => Ok((bytes, true)),
-                None => Err(PlaybackError::Cookies(failure)),
+                None => Err(failure.into()),
             }
         }
-        Err(failure) => Err(PlaybackError::Cookies(failure)),
+        Err(failure) => Err(failure.into()),
     }
 }
 
@@ -74,15 +74,15 @@ pub(super) fn connector_cookies(
 pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
     use crate::platform::browser::DetectionError;
     crate::platform::browser::default_source(cancel).map_err(|error| match error {
-        DetectionError::Unidentified => PlaybackError::DefaultBrowserUnidentified,
-        DetectionError::Unsupported => PlaybackError::DefaultBrowserUnsupported,
+        DetectionError::Unidentified => CookieSourceError::DefaultBrowserUnidentified.into(),
+        DetectionError::Unsupported => CookieSourceError::DefaultBrowserUnsupported.into(),
         DetectionError::Command(error) => error.into(),
     })
 }
 
 #[cfg(not(windows))]
 pub(super) fn default_browser(_: &AtomicBool) -> Result<CookieSource, PlaybackError> {
-    Err(PlaybackError::DefaultBrowserUnsupportedPlatform)
+    Err(CookieSourceError::DefaultBrowserUnsupportedPlatform.into())
 }
 
 pub(super) struct PrivateDirectory(pub(super) PathBuf);
@@ -91,7 +91,7 @@ impl PrivateDirectory {
     pub(super) fn new(cancel: &AtomicBool) -> Result<Self, PlaybackError> {
         check_cancel(cancel)?;
         let base = crate::platform::storage::ensure_app_data_dir()
-            .ok_or(PlaybackError::AppDataDirectory)?;
+            .ok_or(CookieSourceError::AppDataDirectory)?;
         let path = base.join(format!("playback-{}", random_token()));
         #[cfg(unix)]
         {
@@ -99,10 +99,10 @@ impl PrivateDirectory {
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&path)
-                .map_err(|_| PlaybackError::PrivateDirectoryCreate)?;
+                .map_err(|_| CookieSourceError::PrivateDirectoryCreate)?;
         }
         #[cfg(not(unix))]
-        fs::create_dir(&path).map_err(|_| PlaybackError::PrivateDirectoryCreate)?;
+        fs::create_dir(&path).map_err(|_| CookieSourceError::PrivateDirectoryCreate)?;
         let directory = Self(path);
         protect_directory(&directory.0, Some(cancel))?;
         Ok(directory)
@@ -121,29 +121,29 @@ impl Drop for PrivateDirectory {
     }
 }
 
-pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>, PlaybackError> {
-    let file = File::open(path).map_err(|_| PlaybackError::CookieFileOpen)?;
+pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>, CookieSourceError> {
+    let file = File::open(path).map_err(|_| CookieSourceError::FileOpen)?;
     let metadata = file
         .metadata()
-        .map_err(|_| PlaybackError::CookieFileInspect)?;
+        .map_err(|_| CookieSourceError::FileInspect)?;
     if !metadata.is_file() || metadata.len() > netscape::COOKIE_LIMIT as u64 {
-        return Err(PlaybackError::CookieFileNotRegular);
+        return Err(CookieSourceError::FileNotRegular);
     }
     let mut bytes = Vec::new();
     file.take(netscape::COOKIE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| PlaybackError::CookieFileRead)?;
+        .map_err(|_| CookieSourceError::FileRead)?;
     if bytes.len() > netscape::COOKIE_LIMIT {
-        return Err(PlaybackError::CookieFileTooLarge);
+        return Err(CookieSourceError::FileTooLarge);
     }
     Ok(bytes)
 }
 
-pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>, PlaybackError> {
-    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| PlaybackError::CookieFileInvalid)
+pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>, CookieSourceError> {
+    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| CookieSourceError::FileInvalid)
 }
 
-pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), PlaybackError> {
+pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), CookieSourceError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -169,14 +169,14 @@ pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), PlaybackError>
                 |byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e),
             )
         }) {
-            return Err(PlaybackError::CookieValueInvalid);
+            return Err(CookieSourceError::ValueInvalid);
         }
         let url = Url::parse(&format!(
             "{}://{}/",
             if cookie.secure { "https" } else { "http" },
             cookie.domain
         ))
-        .map_err(|_| PlaybackError::CookieDomainInvalid)?;
+        .map_err(|_| CookieSourceError::DomainInvalid)?;
         let mut value = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
         if cookie.subdomains {
             value.push_str(&format!("; Domain={}", cookie.domain));

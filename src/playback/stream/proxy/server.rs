@@ -14,7 +14,7 @@ use reqwest::Client;
 use crate::platform::private::random_token;
 
 use super::super::tracks::{default_quality_index, Stream, VideoTrack};
-use super::super::{check_cancel, MediaOptions, PlaybackError, HEADER_LIMIT, WORKERS};
+use super::super::{check_cancel, MediaOptions, PlaybackError, ProxyError, HEADER_LIMIT, WORKERS};
 use super::policy::{local_reply, parse_request, Request};
 use super::relay::proxy;
 
@@ -69,14 +69,15 @@ impl Server {
             .worker_threads(1)
             .enable_all()
             .build()
-            .map_err(|_| PlaybackError::ServerRuntime)?;
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| PlaybackError::ServerBind)?;
+            .map_err(|_| PlaybackError::Proxy(ProxyError::Runtime))?;
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|_| PlaybackError::Proxy(ProxyError::Bind))?;
         listener
             .set_nonblocking(true)
-            .map_err(|_| PlaybackError::ServerConfigure)?;
+            .map_err(|_| PlaybackError::Proxy(ProxyError::Configure))?;
         let host = listener
             .local_addr()
-            .map_err(|_| PlaybackError::ServerAddress)?
+            .map_err(|_| PlaybackError::Proxy(ProxyError::Address))?
             .to_string();
         let default_quality = default_quality_index(&videos, media.monitor);
         let state = Arc::new(State {
@@ -105,7 +106,7 @@ impl Server {
                 thread::Builder::new()
                     .name(format!("playback-http-{index}"))
                     .spawn(move || worker(state, index))
-                    .map_err(|_| PlaybackError::ServerWorker)?,
+                    .map_err(|_| PlaybackError::Proxy(ProxyError::Worker))?,
             );
         }
         let state = server.state.clone();
@@ -118,7 +119,7 @@ impl Server {
                     }
                     state.close_sockets();
                 })
-                .map_err(|_| PlaybackError::ServerCancellation)?,
+                .map_err(|_| PlaybackError::Proxy(ProxyError::Cancellation))?,
         );
         Ok(server)
     }
