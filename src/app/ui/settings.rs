@@ -13,6 +13,22 @@ use crate::design::tokens::{
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
+const CHANNEL_ROW_HEIGHT: f32 = 48.0;
+const CHANNEL_AVATAR: f32 = 32.0;
+const CHANNEL_INITIALS: f32 = 13.0;
+const SWATCH_SIZE: f32 = 44.0;
+const SWATCH_RADIUS: f32 = 16.0;
+const SWATCH_RING: f32 = 19.0;
+const SWATCH_FOCUS: f32 = 21.0;
+const SWITCH_WIDTH: f32 = 44.0;
+const SWITCH_HEIGHT: f32 = 24.0;
+const SWITCH_RADIUS: f32 = 12.0;
+const SWITCH_KNOB: f32 = 9.0;
+const SETTINGS_LIST_MAX_HEIGHT: f32 = 240.0;
+const SETTINGS_LIST_MIN_HEIGHT: f32 = 48.0;
+const SETTINGS_HEADING_HEIGHT: f32 = 32.0;
+const SETTINGS_TITLE_WIDTH: f32 = 64.0;
+
 pub(in crate::app::ui) fn settings_window_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::window(style).inner_margin(style.spacing.window_margin * 3.0)
 }
@@ -23,7 +39,7 @@ pub(in crate::app::ui) fn settings_channel_row(
     images: &mut images::ImageCache,
     selected: bool,
 ) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 48.0));
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), CHANNEL_ROW_HEIGHT));
     let response = ui
         .interact(
             rect,
@@ -55,13 +71,19 @@ pub(in crate::app::ui) fn settings_channel_row(
         );
         let avatar_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 24.0, rect.center().y),
-            Vec2::splat(32.0),
+            Vec2::splat(CHANNEL_AVATAR),
         );
         let texture = channel
             .thumbnail_url
             .as_deref()
             .and_then(|url| images.get(ui.ctx(), url));
-        avatar(ui, avatar_rect, texture.as_ref(), &channel.title, 13.0);
+        avatar(
+            ui,
+            avatar_rect,
+            texture.as_ref(),
+            &channel.title,
+            CHANNEL_INITIALS,
+        );
         let mut text = card_text_job(
             &channel.title,
             (rect.width() - 56.0).max(0.0),
@@ -88,7 +110,7 @@ pub(in crate::app::ui) fn theme_swatch(
     selected: bool,
 ) -> egui::Response {
     let palette = theme.palette();
-    let (_, rect) = ui.allocate_space(Vec2::splat(44.0));
+    let (_, rect) = ui.allocate_space(Vec2::splat(SWATCH_SIZE));
     let response = ui
         .interact(rect, egui::Id::new(("theme", theme)), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -109,9 +131,12 @@ pub(in crate::app::ui) fn theme_swatch(
     }
     let amount = hover_amount(ui, response.id, response.hovered());
     let center = rect.center();
-    ui.painter().circle_filled(center, 16.0, palette.background);
+    ui.painter()
+        .circle_filled(center, SWATCH_RADIUS, palette.background);
     let half = (0..=24)
-        .map(|step| center + Vec2::angled(step as f32 * std::f32::consts::PI / 24.0) * 16.0)
+        .map(|step| {
+            center + Vec2::angled(step as f32 * std::f32::consts::PI / 24.0) * SWATCH_RADIUS
+        })
         .collect();
     ui.painter().add(egui::Shape::convex_polygon(
         half,
@@ -120,13 +145,13 @@ pub(in crate::app::ui) fn theme_swatch(
     ));
     ui.painter().circle_stroke(
         center,
-        16.0,
+        SWATCH_RADIUS,
         Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
     if selected || amount > 0.0 || response.is_pointer_button_down_on() {
         ui.painter().circle_stroke(
             center,
-            19.0,
+            SWATCH_RING,
             Stroke::new(
                 if selected { 2.0_f32 } else { 1.0_f32 },
                 ui.visuals().hyperlink_color.gamma_multiply(
@@ -147,7 +172,7 @@ pub(in crate::app::ui) fn theme_swatch(
     if response.has_focus() {
         ui.painter().circle_stroke(
             center,
-            21.0,
+            SWATCH_FOCUS,
             Stroke::new(1.0_f32, ui.visuals().text_color()),
         );
         response.show_tooltip_text(description);
@@ -158,7 +183,7 @@ pub(in crate::app::ui) fn theme_swatch(
 }
 
 pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(44.0, 24.0));
+    let (_, rect) = ui.allocate_space(Vec2::new(SWITCH_WIDTH, SWITCH_HEIGHT));
     let id = egui::Id::new("discord_presence_switch");
     let response = ui
         .interact(rect, id, egui::Sense::click())
@@ -188,18 +213,25 @@ pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> e
     } else {
         fill.gamma_multiply(0.5)
     };
-    ui.painter().rect(rect, 12.0, fill, visuals.bg_stroke);
+    ui.painter()
+        .rect(rect, SWITCH_RADIUS, fill, visuals.bg_stroke);
     let progress = ui
         .ctx()
         .animate_bool_with_time(id.with("knob"), enabled, MOTION_HOVER);
     let eased = egui::emath::easing::quadratic_in_out(progress);
-    let knob_x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), eased);
-    ui.painter()
-        .circle_filled(egui::pos2(knob_x, rect.center().y), 9.0, Color32::WHITE);
+    let knob_x = egui::lerp(
+        (rect.left() + SWITCH_RADIUS)..=(rect.right() - SWITCH_RADIUS),
+        eased,
+    );
+    ui.painter().circle_filled(
+        egui::pos2(knob_x, rect.center().y),
+        SWITCH_KNOB,
+        Color32::WHITE,
+    );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            14.0,
+            SWITCH_RADIUS + 2.0,
             Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
         );
     }
@@ -288,7 +320,10 @@ impl FeedlessApp {
                 ui.put(
                     egui::Rect::from_center_size(
                         egui::pos2(close.rect.right() - width / 2.0, close.rect.center().y),
-                        Vec2::new((width - 64.0).max(0.0), 32.0),
+                        Vec2::new(
+                            (width - SETTINGS_TITLE_WIDTH).max(0.0),
+                            SETTINGS_HEADING_HEIGHT,
+                        ),
                     ),
                     egui::Label::new(section_title("Settings")),
                 );
@@ -319,7 +354,7 @@ impl FeedlessApp {
                                 for (index, column) in columns.iter_mut().enumerate() {
                                     let selected = index == 0;
                                     column.horizontal(|ui| {
-                                        ui.set_min_height(32.0);
+                                        ui.set_min_height(SETTINGS_HEADING_HEIGHT);
                                         let mut heading = egui::text::LayoutJob::default();
                                         section_group_title(if selected {
                                             "Selected channels"
@@ -357,8 +392,8 @@ impl FeedlessApp {
                                                 .scroll_bar_visibility(
                                                     egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
                                                 )
-                                                .max_height(240.0)
-                                                .min_scrolled_height(48.0)
+                                                .max_height(SETTINGS_LIST_MAX_HEIGHT)
+                                                .min_scrolled_height(SETTINGS_LIST_MIN_HEIGHT)
                                                 .auto_shrink([false, false])
                                                 .show(ui, |ui| {
                                                     ui.set_style(style.clone());

@@ -10,6 +10,15 @@ pub(in crate::app::ui) const WANT_MORE_LIMIT: usize = 2;
 pub(in crate::app::ui) const FOR_YOU_LIMIT: usize = 10;
 pub(in crate::app::ui) const TITLE_CARD_GAP: f32 = 9.0;
 
+const TITLE_GAP: f32 = 7.0;
+const CHANNEL_GAP: f32 = 9.0;
+const CHANNEL_ROW_GAP: f32 = 5.0;
+const DETAIL_RESERVE: f32 = 58.0;
+const ERROR_RESERVE: f32 = 36.0;
+const TITLE_ROWS: usize = 2;
+const LEFT_SHARE: f32 = 0.7;
+const MEDIA_ASPECT: (f32, f32) = (16.0, 9.0);
+
 pub(in crate::app::ui) fn player_recommendations<'a>(
     videos: &'a [Video],
     current: &Video,
@@ -77,7 +86,7 @@ impl FeedlessApp {
                                 .max_rect(inner),
                             |ui| {
                                 let width = ui.available_width().max(0.0);
-                                let left_width = (width - CARD_GAP).max(0.0) * 0.7;
+                                let left_width = (width - CARD_GAP).max(0.0) * LEFT_SHARE;
                                 let right_width = (width - CARD_GAP - left_width).max(0.0);
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = CARD_GAP;
@@ -87,22 +96,31 @@ impl FeedlessApp {
                                         let title = ui.painter().layout_job(card_text_job(
                                             &video.title,
                                             left_width,
-                                            2,
+                                            TITLE_ROWS,
                                             FONT_HEADING,
                                             ui.visuals().text_color(),
                                         ));
-                                        let reserve =
-                                            58.0 + if self.error.is_some() { 36.0 } else { 0.0 };
-                                        let height = (left_width * 9.0 / 16.0).min(
-                                            (content.height() - title.size().y - reserve).max(0.0),
-                                        );
+                                        let reserve = DETAIL_RESERVE
+                                            + if self.error.is_some() {
+                                                ERROR_RESERVE
+                                            } else {
+                                                0.0
+                                            };
+                                        let height = (left_width * MEDIA_ASPECT.1 / MEDIA_ASPECT.0)
+                                            .min(
+                                                (content.height() - title.size().y - reserve)
+                                                    .max(0.0),
+                                            );
                                         let (slot, _) = ui.allocate_exact_size(
                                             Vec2::new(left_width, height),
                                             egui::Sense::hover(),
                                         );
                                         let bounds = egui::Rect::from_center_size(
                                             slot.center(),
-                                            Vec2::new(height * 16.0 / 9.0, height),
+                                            Vec2::new(
+                                                height * MEDIA_ASPECT.0 / MEDIA_ASPECT.1,
+                                                height,
+                                            ),
                                         );
                                         if let Some(state) = &mut self.playback {
                                             state.bounds = Some(bounds);
@@ -127,9 +145,9 @@ impl FeedlessApp {
                                                 },
                                             );
                                         }
-                                        ui.add_space(7.0);
+                                        ui.add_space(TITLE_GAP);
                                         ui.label(title);
-                                        ui.add_space(9.0);
+                                        ui.add_space(CHANNEL_GAP);
                                         ui.horizontal(|ui| {
                                             let (avatar_rect, _) = ui.allocate_exact_size(
                                                 Vec2::splat(AVATAR),
@@ -148,7 +166,7 @@ impl FeedlessApp {
                                                 16.0,
                                             );
                                             ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 5.0;
+                                                ui.spacing_mut().item_spacing.y = CHANNEL_ROW_GAP;
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(&video.channel_title)
