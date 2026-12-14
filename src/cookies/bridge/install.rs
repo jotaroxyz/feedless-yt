@@ -65,7 +65,7 @@ pub(super) fn install(cancel: &AtomicBool) -> Result<Installation, CookieError> 
         r"HKCU\Software\Microsoft\Edge",
         r"HKCU\Software\Google\Chrome",
     ] {
-        let mut command = crate::playback::stream::system_command("reg.exe")?;
+        let mut command = crate::platform::process::system_command("reg.exe")?;
         command
             .args([
                 "add",
@@ -77,7 +77,7 @@ pub(super) fn install(cancel: &AtomicBool) -> Result<Installation, CookieError> 
             ])
             .arg(&host_manifest)
             .arg("/f");
-        crate::playback::stream::run_system_command(&mut command, cancel)?;
+        crate::platform::process::run_system_command(&mut command, cancel)?;
     }
     Ok(Installation {
         manifest: extension.join("manifest.json"),
@@ -110,7 +110,7 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<(), CookieError> {
         Command::new(PathBuf::from(root).join("explorer.exe"))
             .arg(format!("/select,{}", installation.manifest.display())),
     )?;
-    let mut extensions = crate::playback::stream::system_command("rundll32.exe")?;
+    let mut extensions = crate::platform::process::system_command("rundll32.exe")?;
     let _ = launch(extensions.args([
         "url.dll,FileProtocolHandler",
         "microsoft-edge:edge://extensions",

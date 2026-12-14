@@ -307,13 +307,19 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
         let cancellation = owner.shared();
         let (tx, rx) = mpsc::channel();
         let mut app = FeedlessApp {
-            screen: Screen::Feed,
-            selected_channels: HashSet::from(["channel-a".into()]),
-            videos: vec![synthetic_video("previous feed")],
+            workspace: Workspace {
+                selected_channels: HashSet::from(["channel-a".into()]),
+                videos: vec![synthetic_video("previous feed")],
+                ..Default::default()
+            },
+            work: Work {
+                feed: Some(owner),
+                events: Some(rx),
+                active: Some(ActiveJob::Feed),
+                ..Default::default()
+            },
+            page: Page::Feed,
             state_path,
-            feed_cancel: Some(owner),
-            event_rx: Some(rx),
-            active_job: Some(ActiveJob::Feed),
             error: Some("previous feed error".into()),
             ..Default::default()
         };
@@ -354,7 +360,7 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
             app.central_panel(ctx);
         });
         assert!(!app.busy());
-        assert_eq!(app.videos[0].title, "updated feed");
+        assert_eq!(app.workspace.videos[0].title, "updated feed");
         assert_eq!(
             load_state(&app.state_path).unwrap().videos[0].title,
             "updated feed"

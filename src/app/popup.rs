@@ -159,7 +159,8 @@ mod tests {
         #[cfg(windows)]
         {
             app.preferences.cookie_setup_completed = true;
-            app.session = Some(crate::feed::auth::Session::new("synthetic-session".into()));
+            app.workspace.session =
+                Some(crate::feed::auth::Session::new("synthetic-session".into()));
         }
         assert!(!app.modal_visible());
         assert!(!app.popup_visible());

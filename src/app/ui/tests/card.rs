@@ -478,9 +478,12 @@ fn cached_thumbnails_are_retained_and_painted_in_full_without_stretching() {
         video.thumbnail_url = Some(source.into());
         video.duration = Some(123);
         let mut app = FeedlessApp {
-            videos: vec![video.clone()],
-            profile: Profile {
-                photo_url: Some(source.into()),
+            workspace: Workspace {
+                videos: vec![video.clone()],
+                profile: Profile {
+                    photo_url: Some(source.into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             ..Default::default()

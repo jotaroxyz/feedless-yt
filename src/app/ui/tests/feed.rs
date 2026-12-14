@@ -12,12 +12,12 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     let feed = header_text(&output, "For you");
     assert_near(feed.pos.y, HEADER_HEIGHT + FEED_PADDING);
     assert!(watched_bars(&output).is_empty());
-    let mut video = app.videos[0].clone();
+    let mut video = app.workspace.videos[0].clone();
     video.video_id = "Abc_-012345".into();
     video.duration = Some(100);
-    app.videos[0] = video.clone();
-    app.watch_history = vec![video.clone()];
-    app.watch_progress.insert(
+    app.workspace.videos[0] = video.clone();
+    app.workspace.watch_history = vec![video.clone()];
+    app.workspace.watch_progress.insert(
         video.video_id.clone(),
         WatchProgress {
             video_id: video.video_id.clone(),
@@ -65,7 +65,8 @@ fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
     let feed = header_text(&output, "For you");
     assert!(card.top() > history.pos.y + history.galley.size().y);
     assert!(card.bottom() <= feed.pos.y + 0.1);
-    app.watch_progress
+    app.workspace
+        .watch_progress
         .get_mut(&video.video_id)
         .unwrap()
         .position_seconds = 100;
@@ -84,7 +85,7 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
     apply_theme(&ctx);
     let mut app = scrolling_app(3);
     let size = Vec2::new(760.0, 624.0);
-    app.watch_history = (0..5)
+    app.workspace.watch_history = (0..5)
         .map(|index| {
             let mut video = synthetic_video(&format!("watched {index}"));
             video.video_id = format!("hist{index:07}");
@@ -129,7 +130,7 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
             ],
         );
     }
-    assert!(app.watch_history_open);
+    assert_eq!(app.page, Page::History);
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(has_text(&output, "Watch history"));
     assert!(!has_text(&output, "For you"));
@@ -169,7 +170,7 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
     ] {
         let _ = ctx.run(header_input(760.0, events), |ctx| app.header(ctx));
     }
-    assert!(!app.watch_history_open);
+    assert_eq!(app.page, Page::Feed);
 }
 
 #[test]
@@ -184,12 +185,12 @@ fn feed_sections_reserve_an_empty_card_row_above_for_you() {
             let ctx = egui::Context::default();
             apply_theme(&ctx);
             let mut app = scrolling_app(count);
-            app.watch_history = vec![synthetic_video("history")];
+            app.workspace.watch_history = vec![synthetic_video("history")];
             if !selected {
-                app.selected_channels.clear();
+                app.workspace.selected_channels.clear();
             }
             if loading {
-                app.active_job = Some(ActiveJob::Feed);
+                app.work.active = Some(ActiveJob::Feed);
             }
             feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
             let output = settings_frame(&ctx, &mut app, size, vec![]);
@@ -537,7 +538,7 @@ fn virtual_feed_clamps_after_resize_and_shrink_without_a_blank_frame() {
         (Vec2::new(1200.0, 760.0), 7),
         (narrow, 1),
     ] {
-        app.videos.truncate(count);
+        app.workspace.videos.truncate(count);
         feed_frame(&ctx, &mut app, size, None, vec![]);
         let frame = feed_frame(&ctx, &mut app, size, None, vec![]);
         let layout = frame.layout;
@@ -582,7 +583,7 @@ fn clearing_a_scrolled_feed_reveals_the_empty_state_and_keeps_it_scrollable() {
     let mut app = scrolling_app(1000);
     let size = Vec2::new(760.0, 624.0);
     feed_frame(&ctx, &mut app, size, Some(f32::MAX), vec![]);
-    app.videos.clear();
+    app.workspace.videos.clear();
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(!has_text(&output, "Watch history"));
     assert!(has_text(&output, "No videos found yet."));
@@ -634,6 +635,7 @@ fn virtual_feed_preserves_video_ids_and_scrolled_click_target() {
         .collect();
     assert_eq!(hits, [target.as_str()]);
     let title = app
+        .workspace
         .videos
         .iter()
         .find(|video| video.video_id == target)
@@ -680,9 +682,9 @@ fn virtual_feed_preserves_video_ids_and_scrolled_click_target() {
         .unwrap()
         .contains("Invalid YouTube video ID"));
     assert!(app.playing().is_none());
-    assert_eq!(app.videos.len(), 1000);
+    assert_eq!(app.workspace.videos.len(), 1000);
 
-    app.videos.rotate_left(3);
+    app.workspace.videos.rotate_left(3);
     let reordered = feed_frame(&ctx, &mut app, size, Some(3000.0), vec![]);
     let resized = feed_frame(
         &ctx,

@@ -62,9 +62,12 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
             .collect();
         videos[0].title = "Playing title".into();
         let mut app = FeedlessApp {
-            screen: Screen::Feed,
+            workspace: Workspace {
+                videos: videos.clone(),
+                ..Default::default()
+            },
+            page: Page::Player,
             playback: Some(playing_state(videos[0].clone())),
-            videos,
             ..Default::default()
         };
         let mut input = egui::RawInput {
@@ -163,7 +166,7 @@ fn player_is_sixteen_by_nine_and_stays_below_the_header() {
         let ctx = egui::Context::default();
         apply_theme(&ctx);
         let mut app = FeedlessApp {
-            screen: Screen::Feed,
+            page: Page::Player,
             playback: Some(playing_state(synthetic_video("example"))),
             ..Default::default()
         };
@@ -193,7 +196,7 @@ fn player_detail_gaps_are_tight_and_channel_text_fits_the_avatar() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
@@ -257,9 +260,12 @@ fn player_page_scrolls_as_one_area_over_the_recommendations() {
         })
         .collect();
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        workspace: Workspace {
+            videos: videos.clone(),
+            ..Default::default()
+        },
+        page: Page::Player,
         playback: Some(playing_state(videos[0].clone())),
-        videos,
         ..Default::default()
     };
     let size = Vec2::new(1100.0, 760.0);

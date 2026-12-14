@@ -5,7 +5,7 @@ mod feed;
 mod playback;
 mod support;
 
-use crate::app::{feed_shortcuts_enabled, input_has_activity, FeedlessApp, Screen};
+use crate::app::{feed_shortcuts_enabled, input_has_activity, FeedlessApp, Page};
 use crate::data::preferences::Preferences;
 use eframe::egui;
 
@@ -43,7 +43,7 @@ fn input_activity_recognizes_pointer_keyboard_wheel_touch_and_text() {
 #[test]
 fn f5_waits_until_settings_finish_closing() {
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Feed,
         settings_open: true,
         preferences: Preferences {
             cookie_setup_completed: true,
@@ -51,14 +51,14 @@ fn f5_waits_until_settings_finish_closing() {
         },
         ..Default::default()
     };
-    assert!(!feed_shortcuts_enabled(app.screen, app.modal_visible()));
+    assert!(!feed_shortcuts_enabled(app.page, app.modal_visible()));
     app.settings_open = false;
     app.settings_visibility = 0.01;
-    assert!(!feed_shortcuts_enabled(app.screen, app.modal_visible()));
+    assert!(!feed_shortcuts_enabled(app.page, app.modal_visible()));
     app.settings_visibility = 0.0;
-    assert!(feed_shortcuts_enabled(app.screen, app.modal_visible()));
-    app.screen = Screen::Login;
-    assert!(!feed_shortcuts_enabled(app.screen, app.modal_visible()));
+    assert!(feed_shortcuts_enabled(app.page, app.modal_visible()));
+    app.page = Page::Login;
+    assert!(!feed_shortcuts_enabled(app.page, app.modal_visible()));
     app.settings_open = true;
-    assert!(!feed_shortcuts_enabled(app.screen, app.modal_visible()));
+    assert!(!feed_shortcuts_enabled(app.page, app.modal_visible()));
 }

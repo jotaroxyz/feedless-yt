@@ -1,8 +1,9 @@
 use crate::cookies::bridge::{CookieError, Failure};
 use crate::feed::FeedError;
 use crate::platform::private::ProtectError;
+use crate::platform::process::CommandError;
 use crate::platform::storage::{ConfigKind, StorageError};
-use crate::playback::stream::{CommandError, ExtractionFailure, PlaybackError};
+use crate::playback::stream::{ExtractionFailure, PlaybackError};
 
 pub(crate) const COOKIE_SETUP_COMPLETE: &str = "Connector registered. Load the unpacked extension from the opened folder in your browser's extensions page, sign in to YouTube there if needed, then check the connection.";
 

@@ -17,20 +17,15 @@ use std::{
 use reqwest::{cookie::Jar, redirect::Policy, Client};
 
 use crate::data::preferences::CookieSource;
-use crate::platform::logging;
+use crate::platform::{logging, process::CommandError};
 
-#[cfg(windows)]
-pub(crate) use cookies::default_browser_source;
 #[cfg(windows)]
 use cookies::{connector_cookies, live_connector_cookies};
 use cookies::{
     cookie_source_label, default_browser, load_cookies, parse_cookies, read_cookie_file,
     PrivateDirectory,
 };
-pub(crate) use extract::CommandError;
 use extract::{extract_video_info, VideoInfo};
-#[cfg(windows)]
-pub(crate) use extract::{run_system_command, run_system_command_captured, system_command};
 use proxy::Server;
 use tracks::{allowed_url, select_tracks, Stream, VideoTrack};
 
@@ -425,12 +420,13 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), PlaybackError> {
 
 #[cfg(test)]
 mod tests {
-    use super::cookies::*;
     use super::extract::*;
     use super::tracks::*;
     use super::*;
     use crate::app::text;
     use crate::data::preferences::CookieSource;
+    use crate::platform::browser::Browser;
+    use crate::platform::process::{capture, drain};
     use reqwest::cookie::CookieStore;
     use reqwest::header::HeaderMap;
     use serde_json::json;
@@ -627,14 +623,18 @@ mod tests {
             true,
         )));
         assert!(!error.contains("synthetic") && !error.contains("https://"));
-        assert_eq!(browser_progid("ChromeHTML").unwrap(), CookieSource::Chrome);
-        assert_eq!(browser_progid("MSEdgeHTM").unwrap(), CookieSource::Edge);
-        assert_eq!(
-            browser_progid("FirefoxURL-1234").unwrap(),
-            CookieSource::Firefox
-        );
-        assert_eq!(browser_progid("BraveHTML").unwrap(), CookieSource::Brave);
-        assert!(browser_progid("OtherHTML").is_err());
+        for (prog_id, source) in [
+            ("ChromeHTML", CookieSource::Chrome),
+            ("MSEdgeHTM", CookieSource::Edge),
+            ("FirefoxURL-1234", CookieSource::Firefox),
+            ("BraveHTML", CookieSource::Brave),
+        ] {
+            assert_eq!(
+                Browser::from_prog_id(prog_id).map(Browser::source),
+                Some(source)
+            );
+        }
+        assert_eq!(Browser::from_prog_id("OtherHTML"), None);
         fn assert_send<T: Send>() {}
         assert_send::<Media>();
         assert_eq!(CookieSource::default(), CookieSource::DefaultBrowser);
@@ -678,7 +678,7 @@ mod tests {
             ("BraveHTML", CookieSource::Brave, "brave"),
             ("FirefoxURL-1234", CookieSource::Firefox, "firefox"),
         ] {
-            let resolved_default = browser_progid(progid).unwrap();
+            let resolved_default = Browser::from_prog_id(progid).unwrap().source();
             assert_eq!(resolved_default, source);
             for selected in [&source, &resolved_default] {
                 let mut command = Command::new("synthetic-yt-dlp");

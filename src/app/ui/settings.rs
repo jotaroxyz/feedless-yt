@@ -362,9 +362,9 @@ impl FeedlessApp {
                                                 .auto_shrink([false, false])
                                                 .show(ui, |ui| {
                                                     ui.set_style(style.clone());
-                                                    for channel in self.subscriptions.iter().filter(
+                                                    for channel in self.workspace.subscriptions.iter().filter(
                                                         |channel| {
-                                                            self.selected_channels
+                                                            self.workspace.selected_channels
                                                                 .contains(&channel.channel_id)
                                                                 == selected
                                                         },

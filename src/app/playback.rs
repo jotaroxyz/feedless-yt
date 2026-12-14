@@ -1,4 +1,4 @@
-use super::{monitor_pixels, spawn_worker, text, CancelToken, FeedlessApp, Job, Status};
+use super::{monitor_pixels, spawn_worker, text, CancelToken, FeedlessApp, Job, Page, Status};
 #[cfg(windows)]
 use super::{PlaybackState, HEADER_HEIGHT};
 #[cfg(windows)]
@@ -61,12 +61,12 @@ impl FeedlessApp {
         state.started_ms = now_ms;
         state.progress_anchor = Some(crate::platform::presence::Anchor {
             report_ms: now_ms,
-            position_secs: resume_position_seconds(&self.watch_progress, video),
+            position_secs: resume_position_seconds(&self.workspace.watch_progress, video),
             duration_secs: video.duration.unwrap_or(0),
             paused: true,
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        let start_seconds = resume_position_seconds(&self.watch_progress, video);
+        let start_seconds = resume_position_seconds(&self.workspace.watch_progress, video);
         logging::info(format!("opening video {}", video.video_id));
         state.video = Some(video.clone());
         self.error = None;
@@ -142,8 +142,8 @@ impl FeedlessApp {
             return;
         };
         if record_watch_progress(
-            &mut self.watch_history,
-            &mut self.watch_progress,
+            &mut self.workspace.watch_history,
+            &mut self.workspace.watch_progress,
             video,
             position,
             duration,
@@ -267,6 +267,7 @@ impl FeedlessApp {
             self.flush_playback_progress();
         }
         self.playback = None;
+        self.page = Page::Feed;
         self.presence.last_input_at = Some(Instant::now());
     }
 
@@ -280,6 +281,7 @@ impl FeedlessApp {
             if self.playback.is_none() {
                 self.playback = Some(PlaybackState::default());
             }
+            self.page = Page::Player;
             self.start_stream(video, ctx);
         }
         #[cfg(not(windows))]

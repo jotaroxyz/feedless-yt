@@ -81,13 +81,13 @@ fn header_logo_follows_active_theme_and_reuses_texture() {
     configure_ui(&ctx);
     for (screen, scale) in [1.0, 1.25, 1.5, 1.75, 2.0]
         .into_iter()
-        .flat_map(|scale| [Screen::Login, Screen::Feed].map(|screen| (screen, scale)))
+        .flat_map(|scale| [Page::Login, Page::Feed].map(|screen| (screen, scale)))
     {
         ctx.set_zoom_factor(scale);
         let _ = ctx.run(header_input(760.0, vec![]), |_| {});
         assert_near(ctx.pixels_per_point(), scale);
         let mut app = FeedlessApp {
-            screen,
+            page: screen,
             ..Default::default()
         };
         let mut previous = None;
@@ -153,7 +153,7 @@ fn header_logo_survives_image_retention_and_logout_reset() {
         configure_ui(&ctx);
         crate::design::theme::apply_theme(&ctx, theme);
         let mut app = FeedlessApp {
-            screen: Screen::Feed,
+            page: Page::Feed,
             ..Default::default()
         };
         assert!(app.header_logo.is_none());
@@ -161,10 +161,10 @@ fn header_logo_survives_image_retention_and_logout_reset() {
         let id = app.header_logo.as_ref().unwrap().id();
         app.retain_images();
         let (tx, rx) = mpsc::channel();
-        app.event_rx = Some(rx);
+        app.work.events = Some(rx);
         tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
         app.poll_events(&ctx);
-        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.page, Page::Login);
         for _ in 0..2 {
             let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
             assert_eq!(app.header_logo.as_ref().unwrap().id(), id);
@@ -184,7 +184,7 @@ fn header_brand_returns_to_feed_while_playing() {
     let ctx = egui::Context::default();
     configure_ui(&ctx);
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
@@ -224,15 +224,18 @@ fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let mut app = FeedlessApp {
-        profile: Profile {
-            name: "a very long username ".repeat(30),
-            photo_url: None,
+        workspace: Workspace {
+            profile: Profile {
+                name: "a very long username ".repeat(30),
+                photo_url: None,
+            },
+            ..Default::default()
         },
         ..Default::default()
     };
     for scale in [1.0, 1.5, 2.0] {
         ctx.set_zoom_factor(scale);
-        for screen in [Screen::Login, Screen::Feed] {
+        for screen in [Page::Login, Page::Feed] {
             for (settings_open, with_photo) in [false, true]
                 .into_iter()
                 .flat_map(|settings| [false, true].map(|photo| (settings, photo)))
@@ -240,9 +243,9 @@ fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
                 for viewport_width in [300.0, 760.0, 1100.0] {
                     let _ = ctx.run(header_input(viewport_width, vec![]), |_| {});
                     let width = viewport_width / scale;
-                    app.screen = screen;
+                    app.page = screen;
                     app.settings_open = settings_open;
-                    app.profile.photo_url = if with_photo {
+                    app.workspace.profile.photo_url = if with_photo {
                         let url = "https://example.com/avatar.png";
                         app.images.insert_texture(
                             url,
@@ -312,7 +315,7 @@ fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
                             }
                             _ => None,
                         });
-                        if screen == Screen::Login {
+                        if screen == Page::Login {
                             assert!(avatar.is_none());
                             continue;
                         }
@@ -334,7 +337,7 @@ fn shared_header_has_only_brand_version_and_avatar_with_equal_side_insets() {
                         egui::Shape::Text(text)
                             if text.galley.job.text != "Feedless"
                                 && text.galley.job.text != concat!("v", env!("CARGO_PKG_VERSION"))
-                                && text.galley.job.text != initials(&app.profile.name)
+                                && text.galley.job.text != initials(&app.workspace.profile.name)
                     )));
                         assert!(!output.shapes.iter().any(|shape| matches!(
                             &shape.shape,
@@ -363,14 +366,14 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
             let width = viewport_width / scale;
             ctx.style_mut(|style| style.animation_time = 0.0);
             let mut app = FeedlessApp {
-                screen: Screen::Feed,
+                page: Page::Player,
                 playback: Some(playing_state(synthetic_video("example"))),
                 ..Default::default()
             };
             completed_setup(&mut app);
             if with_photo {
                 let url = "https://example.com/avatar.png";
-                app.profile.photo_url = Some(url.into());
+                app.workspace.profile.photo_url = Some(url.into());
                 app.images.insert_texture(
                     url,
                     ctx.load_texture(
@@ -616,7 +619,7 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
                 hovered.platform_output.cursor_icon,
                 egui::CursorIcon::PointingHand
             );
-            app.active_job = Some(ActiveJob::Subscriptions);
+            app.work.active = Some(ActiveJob::Subscriptions);
             for pressed in [true, false] {
                 let disabled = ctx.run(
                     header_input(
@@ -656,7 +659,7 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
             }
             assert!(app.profile_open);
             assert!(app.playing().is_some());
-            assert!(app.event_rx.is_none());
+            assert!(app.work.events.is_none());
         }
     }
 }
@@ -667,7 +670,7 @@ fn profile_menu_supports_keyboard_focus_and_settings_activation() {
     apply_theme(&ctx);
     ctx.style_mut(|style| style.animation_time = 0.0);
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };

@@ -1,5 +1,5 @@
 use super::support::synthetic_path;
-use crate::app::{ActiveJob, CancelToken, CookieSetup, CookieState, FeedlessApp};
+use crate::app::{ActiveJob, CancelToken, CookieSetup, CookieState, FeedlessApp, Work};
 use crate::data::preferences::Preferences;
 use crate::platform::storage::{load_preferences, preferences_path};
 use std::{
@@ -46,12 +46,15 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     let cancel = CancelToken::new();
     let flag = cancel.shared();
     let mut app = FeedlessApp {
+        work: Work {
+            active: Some(ActiveJob::Feed),
+            ..Default::default()
+        },
         state_path: Some(directory.join("state.json")),
         preferences: Preferences {
             cookies: crate::data::preferences::CookieSource::Edge,
             ..Default::default()
         },
-        active_job: Some(ActiveJob::Feed),
         cookies: CookieState {
             setup: Some(CookieSetup::new(cancel, result)),
             ..Default::default()
@@ -71,7 +74,7 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     ))
     .unwrap();
     app.poll_cookie_setup();
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert!(app.cookies.setup.is_none());
     assert!(app
         .notice
@@ -97,7 +100,7 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     tx.send(Err("synthetic setup failure".into())).unwrap();
     app.poll_cookie_setup();
     assert_eq!(app.error.as_deref(), Some("synthetic setup failure"));
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert_eq!(
         app.preferences.cookies,
         crate::data::preferences::CookieSource::Edge
@@ -115,7 +118,7 @@ fn cookie_setup_result_is_independent_of_feed_work_and_cancelled_on_drop() {
     tx.send(Ok("synthetic late success".into())).unwrap();
     app.poll_cookie_setup();
     assert!(app.cookies.setup.is_none());
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert_eq!(
         app.preferences.cookies,
         crate::data::preferences::CookieSource::Edge

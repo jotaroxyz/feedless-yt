@@ -1,4 +1,4 @@
-use super::super::FeedlessApp;
+use super::super::{FeedlessApp, Page};
 use super::card::{video_card, CARD_GAP, VIDEO_CARD_METRICS};
 use super::widgets::{
     centered, content_rect, empty_state, section_font, show_all_history_button, with_scroll_hover,
@@ -66,13 +66,19 @@ impl FeedFrame {
 
 impl FeedlessApp {
     pub(in crate::app::ui) fn feed_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(video) = self.playing().cloned() {
-            self.player_page(ui, ctx, &video);
-            return;
-        }
-        if self.watch_history_open {
-            self.watch_history_page(ui, ctx);
-            return;
+        match self.page {
+            Page::Player => {
+                if let Some(video) = self.playing().cloned() {
+                    self.player_page(ui, ctx, &video);
+                    return;
+                }
+                self.page = Page::Feed;
+            }
+            Page::History => {
+                self.watch_history_page(ui, ctx);
+                return;
+            }
+            _ => {}
         }
         let rect = ui.available_rect_before_wrap();
         ui.scope_builder(
@@ -84,10 +90,12 @@ impl FeedlessApp {
     }
 
     pub(in crate::app::ui) fn history_videos(&self) -> Vec<Video> {
-        self.watch_history
+        self.workspace
+            .watch_history
             .iter()
             .map(|watched| {
-                self.videos
+                self.workspace
+                    .videos
                     .iter()
                     .find(|video| video.video_id == watched.video_id)
                     .unwrap_or(watched)
@@ -108,18 +116,20 @@ impl FeedlessApp {
         } = frame;
         let history_videos = self.history_videos();
         let feed_indices: Vec<usize> = self
+            .workspace
             .videos
             .iter()
             .enumerate()
             .filter(|(_, video)| {
                 !self
+                    .workspace
                     .watch_history
                     .iter()
                     .any(|watched| watched.video_id == video.video_id)
             })
             .map(|(index, _)| index)
             .collect();
-        let rows = if self.selected_channels.is_empty() {
+        let rows = if self.workspace.selected_channels.is_empty() {
             0
         } else {
             feed_indices.len().div_ceil(columns)
@@ -207,15 +217,20 @@ impl FeedlessApp {
                                             history_videos.len()
                                         };
                                         for video in &history_videos[..visible] {
-                                            let creator_photo =
-                                                creator_photo_url(video, &self.subscriptions);
+                                            let creator_photo = creator_photo_url(
+                                                video,
+                                                &self.workspace.subscriptions,
+                                            );
                                             if video_card(
                                                 ui,
                                                 video,
                                                 creator_photo,
                                                 &mut self.images,
                                                 width,
-                                                watched_fraction_for(&self.watch_progress, video),
+                                                watched_fraction_for(
+                                                    &self.workspace.watch_progress,
+                                                    video,
+                                                ),
                                             ) {
                                                 clicked = Some(video.clone());
                                             }
@@ -241,7 +256,7 @@ impl FeedlessApp {
                             }
                             ui.label(feed_heading.clone());
                             ui.spacing_mut().item_spacing.y = CARD_GAP;
-                            if self.selected_channels.is_empty() {
+                            if self.workspace.selected_channels.is_empty() {
                                 empty_state(
                                     ui,
                                     "Choose channels to shape your feed.",
@@ -249,7 +264,7 @@ impl FeedlessApp {
                                 );
                                 return;
                             }
-                            if self.busy() && self.videos.is_empty() {
+                            if self.busy() && self.workspace.videos.is_empty() {
                                 centered(ui, |ui| {
                                     ui.add_space(120.0);
                                     ui.spinner();
@@ -290,16 +305,19 @@ impl FeedlessApp {
                                     for (index, &video_index) in
                                         feed_indices[range.start * columns..end].iter().enumerate()
                                     {
-                                        let video = &self.videos[video_index];
+                                        let video = &self.workspace.videos[video_index];
                                         let creator_photo =
-                                            creator_photo_url(video, &self.subscriptions);
+                                            creator_photo_url(video, &self.workspace.subscriptions);
                                         if video_card(
                                             ui,
                                             video,
                                             creator_photo,
                                             &mut self.images,
                                             width,
-                                            watched_fraction_for(&self.watch_progress, video),
+                                            watched_fraction_for(
+                                                &self.workspace.watch_progress,
+                                                video,
+                                            ),
                                         ) {
                                             clicked = Some(video.clone());
                                         }
@@ -325,7 +343,7 @@ impl FeedlessApp {
             ctx.request_repaint();
         }
         if show_full_history {
-            self.watch_history_open = true;
+            self.page = Page::History;
             ctx.request_repaint();
         }
     }
@@ -382,15 +400,20 @@ impl FeedlessApp {
                                     .spacing(Vec2::splat(CARD_GAP))
                                     .show(ui, |ui| {
                                         for (index, video) in history.iter().enumerate() {
-                                            let creator_photo =
-                                                creator_photo_url(video, &self.subscriptions);
+                                            let creator_photo = creator_photo_url(
+                                                video,
+                                                &self.workspace.subscriptions,
+                                            );
                                             if video_card(
                                                 ui,
                                                 video,
                                                 creator_photo,
                                                 &mut self.images,
                                                 width,
-                                                watched_fraction_for(&self.watch_progress, video),
+                                                watched_fraction_for(
+                                                    &self.workspace.watch_progress,
+                                                    video,
+                                                ),
                                             ) {
                                                 clicked = Some(video.clone());
                                             }
@@ -406,7 +429,7 @@ impl FeedlessApp {
         );
         frame.finish(ui);
         if let Some(video) = clicked {
-            self.watch_history_open = false;
+            self.page = Page::Feed;
             self.open_video(&video, ctx);
             ctx.request_repaint();
         }

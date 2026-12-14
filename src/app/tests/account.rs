@@ -1,7 +1,9 @@
 use super::support::{settings_app, synthetic_path, synthetic_video};
 use crate::app::account::run_logout;
 use crate::app::text;
-use crate::app::{ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Screen};
+use crate::app::{
+    ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Page, Work, Workspace,
+};
 use crate::data::model::{LocalState, Profile};
 use crate::data::preferences::Preferences;
 use crate::design::theme::Theme;
@@ -60,8 +62,11 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                 }
                 let (tx, rx) = mpsc::channel();
                 let mut app = FeedlessApp {
-                    active_job: Some(ActiveJob::Logout),
-                    event_rx: Some(rx),
+                    work: Work {
+                        active: Some(ActiveJob::Logout),
+                        events: Some(rx),
+                        ..Default::default()
+                    },
                     notice: Some("Signing out…".into()),
                     ..Default::default()
                 };
@@ -115,59 +120,62 @@ fn account_reset_clears_account_fields_and_preserves_configuration() {
     let (profile_tx, profile_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
     let mut app = settings_app(3);
-    app.session = Some(Session::new("old session".into()));
-    app.profile = Profile {
+    app.workspace.session = Some(Session::new("old session".into()));
+    app.workspace.profile = Profile {
         name: "old account".into(),
         photo_url: Some("old photo".into()),
     };
-    app.profile_rx = Some(profile_rx);
-    app.subscriptions_imported = true;
-    app.videos.push(synthetic_video("old video"));
+    app.work.profile = Some(profile_rx);
+    app.workspace.subscriptions_imported = true;
+    app.workspace.videos.push(synthetic_video("old video"));
     app.images.insert_texture("account", image);
-    app.pending_feed_refresh = true;
+    app.work.feed_refresh = true;
     app.preferences.theme = Theme::LightRose;
     app.preference_error = Some("preference error".into());
-    app.client = Some(OAuthClient {
+    app.workspace.client = Some(OAuthClient {
         client_id: "retained client".into(),
         client_secret: "retained secret".into(),
     });
     let path = synthetic_path("reset");
     app.state_path = Some(path.clone());
     app.header_logo = Some(logo);
-    app.event_rx = Some(rx);
-    app.active_job = Some(ActiveJob::Login);
+    app.work.events = Some(rx);
+    app.work.active = Some(ActiveJob::Login);
     app.notice = Some("transition notice".into());
     let gate = app.metadata_gate.clone();
-    let screen = app.screen;
+    let screen = app.page;
     app.reset_account();
-    assert!(app.session.is_none());
-    assert!(app.profile_rx.is_none());
+    assert!(app.workspace.session.is_none());
+    assert!(app.work.profile.is_none());
     assert!(profile_tx
         .send(Event::Profile {
             refresh_token: "old session".into(),
             result: Ok(Profile::default())
         })
         .is_err());
-    assert_eq!(app.profile.name, "YouTube");
-    assert!(app.profile.photo_url.is_none());
-    assert!(app.subscriptions.is_empty());
-    assert!(!app.subscriptions_imported);
-    assert!(app.selected_channels.is_empty());
-    assert!(app.videos.is_empty());
-    assert!(!app.pending_feed_refresh);
+    assert_eq!(app.workspace.profile.name, "YouTube");
+    assert!(app.workspace.profile.photo_url.is_none());
+    assert!(app.workspace.subscriptions.is_empty());
+    assert!(!app.workspace.subscriptions_imported);
+    assert!(app.workspace.selected_channels.is_empty());
+    assert!(app.workspace.videos.is_empty());
+    assert!(!app.work.feed_refresh);
     assert!(ctx.tex_manager().read().meta(image_id).is_none());
     assert_eq!(app.header_logo.as_ref().unwrap().id(), logo_id);
     assert_eq!(app.preferences.theme, Theme::LightRose);
     assert_eq!(app.preference_error.as_deref(), Some("preference error"));
-    assert_eq!(app.client.as_ref().unwrap().client_id, "retained client");
     assert_eq!(
-        app.client.as_ref().unwrap().client_secret,
+        app.workspace.client.as_ref().unwrap().client_id,
+        "retained client"
+    );
+    assert_eq!(
+        app.workspace.client.as_ref().unwrap().client_secret,
         "retained secret"
     );
     assert_eq!(app.state_path.as_ref(), Some(&path));
     assert!(Arc::ptr_eq(&app.metadata_gate, &gate));
-    assert_eq!(app.active_job, Some(ActiveJob::Login));
-    assert_eq!(app.screen, screen);
+    assert_eq!(app.work.active, Some(ActiveJob::Login));
+    assert_eq!(app.page, screen);
     assert_eq!(app.notice.as_deref(), Some("transition notice"));
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
 }
@@ -192,24 +200,24 @@ fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
     let path = synthetic_path("invalid-subscription-id");
     let (tx, rx) = mpsc::channel();
     let mut app = settings_app(3);
-    app.subscriptions_imported = true;
-    app.videos.push(synthetic_video("cached"));
+    app.workspace.subscriptions_imported = true;
+    app.workspace.videos.push(synthetic_video("cached"));
     app.state_path = Some(path.clone());
     app.persist_cache();
     assert!(app.error.is_none());
     let state = serde_json::to_value(app.local_state()).unwrap();
     let saved = fs::read(&path).unwrap();
-    app.active_job = Some(ActiveJob::Subscriptions);
-    app.event_rx = Some(rx);
-    assert!(!app.pending_feed_refresh);
+    app.work.active = Some(ActiveJob::Subscriptions);
+    app.work.events = Some(rx);
+    assert!(!app.work.feed_refresh);
     tx.send(Event::Subscriptions(Err(error.clone()))).unwrap();
     app.poll_events(&egui::Context::default());
     assert_eq!(serde_json::to_value(app.local_state()).unwrap(), state);
     assert_eq!(fs::read(&path).unwrap(), saved);
     assert_eq!(app.error.as_deref(), Some(error.as_str()));
     assert!(!app.busy());
-    assert!(!app.pending_feed_refresh);
-    assert!(app.feed_cancel.is_none());
+    assert!(!app.work.feed_refresh);
+    assert!(app.work.feed.is_none());
     fs::remove_file(path).unwrap();
 }
 
@@ -217,9 +225,15 @@ fn invalid_later_subscription_id_preserves_account_cache_and_selection() {
 fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
     let (tx, rx) = mpsc::channel();
     let mut app = FeedlessApp {
-        session: Some(Session::new("synthetic-session".into())),
-        profile_rx: Some(rx),
-        active_job: Some(ActiveJob::Feed),
+        workspace: Workspace {
+            session: Some(Session::new("synthetic-session".into())),
+            ..Default::default()
+        },
+        work: Work {
+            profile: Some(rx),
+            active: Some(ActiveJob::Feed),
+            ..Default::default()
+        },
         ..Default::default()
     };
     tx.send(Event::Profile {
@@ -231,9 +245,9 @@ fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
     })
     .unwrap();
     app.poll_events(&egui::Context::default());
-    assert_eq!(app.profile.name, "Viewer");
+    assert_eq!(app.workspace.profile.name, "Viewer");
     assert_eq!(
-        app.profile.photo_url.as_deref(),
+        app.workspace.profile.photo_url.as_deref(),
         Some("https://example.com/photo.png")
     );
     assert!(app.busy());
@@ -243,20 +257,26 @@ fn profile_result_survives_replaced_feed_receiver_without_clearing_busy() {
     })
     .unwrap();
     app.poll_events(&egui::Context::default());
-    assert_eq!(app.profile.name, "Viewer");
+    assert_eq!(app.workspace.profile.name, "Viewer");
 }
 
 #[test]
 fn profile_refresh_failure_preserves_cached_account_and_feed_work() {
     let (tx, rx) = mpsc::channel();
     let mut app = FeedlessApp {
-        session: Some(Session::new("session".into())),
-        profile: Profile {
-            name: "Cached account".into(),
-            photo_url: Some("https://example.com/cached.png".into()),
+        workspace: Workspace {
+            session: Some(Session::new("session".into())),
+            profile: Profile {
+                name: "Cached account".into(),
+                photo_url: Some("https://example.com/cached.png".into()),
+            },
+            ..Default::default()
         },
-        profile_rx: Some(rx),
-        active_job: Some(ActiveJob::Feed),
+        work: Work {
+            profile: Some(rx),
+            active: Some(ActiveJob::Feed),
+            ..Default::default()
+        },
         ..Default::default()
     };
     tx.send(Event::Profile {
@@ -265,20 +285,23 @@ fn profile_refresh_failure_preserves_cached_account_and_feed_work() {
     })
     .unwrap();
     app.poll_events(&egui::Context::default());
-    assert_eq!(app.profile.name, "Cached account");
+    assert_eq!(app.workspace.profile.name, "Cached account");
     assert_eq!(
-        app.profile.photo_url.as_deref(),
+        app.workspace.profile.photo_url.as_deref(),
         Some("https://example.com/cached.png")
     );
     assert!(app.busy());
     assert!(app.error.is_none());
 
     let mut unauthenticated = FeedlessApp {
-        active_job: Some(ActiveJob::Feed),
+        work: Work {
+            active: Some(ActiveJob::Feed),
+            ..Default::default()
+        },
         ..Default::default()
     };
     unauthenticated.load_profile(&egui::Context::default());
-    assert!(unauthenticated.profile_rx.is_none());
+    assert!(unauthenticated.work.profile.is_none());
     assert!(unauthenticated.busy());
 }
 
@@ -387,7 +410,7 @@ fn theme_preferences_do_not_change_cache_and_logout_clears_them() {
     let ctx = egui::Context::default();
     let mut app = settings_app(3);
     app.state_path = Some(state.clone());
-    app.videos.push(synthetic_video("cached video"));
+    app.workspace.videos.push(synthetic_video("cached video"));
     app.persist_cache();
     let original = fs::read(&state).unwrap();
     app.set_theme(&ctx, Theme::LightRose);
@@ -406,7 +429,7 @@ fn theme_preferences_do_not_change_cache_and_logout_clears_them() {
     assert!(!state.with_extension("tmp").exists());
     assert!(!preferences.exists());
     assert!(!preferences.with_extension("tmp").exists());
-    app.reset_preferences();
+    app.reset_preferences(&egui::Context::default());
     assert_eq!(app.preferences, Preferences::default());
     assert_eq!(app.preferences.volume_percent(), 100);
     assert_eq!(
@@ -414,10 +437,10 @@ fn theme_preferences_do_not_change_cache_and_logout_clears_them() {
         Preferences::default()
     );
     let (tx, rx) = mpsc::channel();
-    app.event_rx = Some(rx);
+    app.work.events = Some(rx);
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
     app.poll_events(&ctx);
-    assert_eq!(app.screen, Screen::Login);
+    assert_eq!(app.page, Page::Login);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -436,8 +459,11 @@ fn sign_in_restore_falls_back_on_credential_error_but_prefers_saved_client() {
         ))),
         || crate::platform::storage::load_client(&path),
     );
-    assert_eq!(app.client.as_ref().unwrap().client_id, "local-client");
-    assert!(app.session.is_none());
+    assert_eq!(
+        app.workspace.client.as_ref().unwrap().client_id,
+        "local-client"
+    );
+    assert!(app.workspace.session.is_none());
     assert_eq!(
         app.error.as_deref(),
         Some("Could not read saved sign-in: synthetic credential error")
@@ -454,9 +480,15 @@ fn sign_in_restore_falls_back_on_credential_error_but_prefers_saved_client() {
         })),
         || panic!("saved client must skip executable resolution and configuration reads"),
     );
-    assert_eq!(app.client.as_ref().unwrap().client_id, "saved-client");
-    assert_eq!(app.session.as_ref().unwrap().refresh_token, "saved-refresh");
-    assert_eq!(app.screen, Screen::Feed);
+    assert_eq!(
+        app.workspace.client.as_ref().unwrap().client_id,
+        "saved-client"
+    );
+    assert_eq!(
+        app.workspace.session.as_ref().unwrap().refresh_token,
+        "saved-refresh"
+    );
+    assert_eq!(app.page, Page::Feed);
     assert!(app.error.is_none());
     fs::remove_file(path).unwrap();
 }
@@ -475,9 +507,9 @@ fn saved_credentials_bypass_client_discovery_even_without_a_refresh_token() {
             })),
             || panic!("must not resolve current_exe or read either config path"),
         );
-        assert_eq!(app.client.unwrap().client_id, "saved-client");
-        assert_eq!(app.session.is_some(), !refresh.is_empty());
-        assert_eq!(app.screen == Screen::Feed, !refresh.is_empty());
+        assert_eq!(app.workspace.client.unwrap().client_id, "saved-client");
+        assert_eq!(app.workspace.session.is_some(), !refresh.is_empty());
+        assert_eq!(app.page == Page::Feed, !refresh.is_empty());
         assert!(app.error.is_none());
     }
 }
@@ -509,8 +541,8 @@ fn client_discovery_failures_remain_visible_with_prior_startup_errors() {
         } else {
             "Could not read saved feed: synthetic cache error"
         }));
-        assert!(app.client.is_none());
-        assert!(app.session.is_none());
+        assert!(app.workspace.client.is_none());
+        assert!(app.workspace.session.is_none());
     }
 }
 
@@ -523,27 +555,27 @@ fn absent_client_config_keeps_cached_feed_available() {
         ..Default::default()
     });
     app.restore_sign_in(Ok(None), || Ok(None));
-    assert!(app.client.is_none());
-    assert!(app.session.is_none());
+    assert!(app.workspace.client.is_none());
+    assert!(app.workspace.session.is_none());
     assert!(app.error.is_none());
-    assert_eq!(app.screen, Screen::Feed);
-    assert!(app.selected_channels.contains("channel-a"));
-    assert_eq!(app.videos[0].title, "cached without OAuth");
+    assert_eq!(app.page, Page::Feed);
+    assert!(app.workspace.selected_channels.contains("channel-a"));
+    assert_eq!(app.workspace.videos[0].title, "cached without OAuth");
     let ctx = egui::Context::default();
     app.open_settings(&ctx);
     assert!(app.settings_open);
     assert!(!app.busy());
-    assert!(app.event_rx.is_none());
+    assert!(app.work.events.is_none());
     assert!(app.error.is_none());
-    assert_eq!(app.videos[0].title, "cached without OAuth");
+    assert_eq!(app.workspace.videos[0].title, "cached without OAuth");
     app.settings_open = false;
     let owner = CancelToken::new();
     let cancellation = owner.shared();
-    app.feed_cancel = Some(owner);
-    app.active_job = Some(ActiveJob::Feed);
+    app.work.feed = Some(owner);
+    app.work.active = Some(ActiveJob::Feed);
     app.open_settings(&ctx);
     assert!(app.owns_feed(&cancellation));
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert!(app.error.is_none());
     assert!(app.modal_visible());
 }
@@ -556,9 +588,15 @@ fn logout_returns_to_login_and_retains_client() {
         client_secret: "test-secret".into(),
     };
     let mut app = FeedlessApp {
-        client: Some(client.clone()),
-        screen: Screen::Feed,
-        event_rx: Some(rx),
+        workspace: Workspace {
+            client: Some(client.clone()),
+            ..Default::default()
+        },
+        work: Work {
+            events: Some(rx),
+            ..Default::default()
+        },
+        page: Page::Feed,
         ..Default::default()
     };
     tx.send(Event::LoggedOut(LogoutOutcome::default()))
@@ -566,9 +604,9 @@ fn logout_returns_to_login_and_retains_client() {
 
     app.poll_events(&egui::Context::default());
 
-    assert_eq!(app.screen, Screen::Login);
+    assert_eq!(app.page, Page::Login);
     assert_eq!(
-        app.client.map(|value| value.client_id),
+        app.workspace.client.map(|value| value.client_id),
         Some(client.client_id)
     );
     assert!(!app.cleanup_pending);

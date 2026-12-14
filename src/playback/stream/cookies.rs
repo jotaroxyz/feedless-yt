@@ -16,12 +16,9 @@ use crate::{
     platform::private::{protect_directory, random_token},
 };
 
+use super::{check_cancel, PlaybackError};
 #[cfg(windows)]
 use crate::platform::logging;
-
-#[cfg(windows)]
-use super::extract::{capture, system_command};
-use super::{check_cancel, PlaybackError};
 
 pub(super) fn cookie_source_label(source: &CookieSource) -> &'static str {
     match source {
@@ -74,54 +71,18 @@ pub(super) fn connector_cookies(
 }
 
 #[cfg(windows)]
-pub(crate) fn default_browser_source(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
-    default_browser(cancel)
-}
-
-#[cfg(windows)]
 pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
-    let mut command = system_command("reg.exe")?;
-    command.args([
-        "query",
-        r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
-        "/v",
-        "ProgId",
-    ]);
-    let output = capture(&mut command, cancel, Duration::from_secs(5), 8192, 8192)?;
-    if output.success {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            if fields.len() == 3
-                && fields[0].eq_ignore_ascii_case("ProgId")
-                && fields[1] == "REG_SZ"
-            {
-                return browser_progid(fields[2]);
-            }
-        }
-    }
-    Err(PlaybackError::DefaultBrowserUnidentified)
+    use crate::platform::browser::DetectionError;
+    crate::platform::browser::default_source(cancel).map_err(|error| match error {
+        DetectionError::Unidentified => PlaybackError::DefaultBrowserUnidentified,
+        DetectionError::Unsupported => PlaybackError::DefaultBrowserUnsupported,
+        DetectionError::Command(error) => error.into(),
+    })
 }
 
 #[cfg(not(windows))]
 pub(super) fn default_browser(_: &AtomicBool) -> Result<CookieSource, PlaybackError> {
     Err(PlaybackError::DefaultBrowserUnsupportedPlatform)
-}
-
-#[cfg(any(windows, test))]
-pub(super) fn browser_progid(progid: &str) -> Result<CookieSource, PlaybackError> {
-    let progid = progid.to_ascii_lowercase();
-    if progid == "chromehtml" || progid.starts_with("chromehtml.") {
-        Ok(CookieSource::Chrome)
-    } else if progid == "msedgehtm" || progid.starts_with("msedgehtm.") {
-        Ok(CookieSource::Edge)
-    } else if progid == "firefoxurl" || progid.starts_with("firefoxurl-") {
-        Ok(CookieSource::Firefox)
-    } else if progid == "bravehtml" || progid.starts_with("bravehtml.") {
-        Ok(CookieSource::Brave)
-    } else {
-        Err(PlaybackError::DefaultBrowserUnsupported)
-    }
 }
 
 pub(super) struct PrivateDirectory(pub(super) PathBuf);

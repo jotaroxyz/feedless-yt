@@ -1,7 +1,8 @@
 #[cfg(windows)]
 pub(in crate::app::ui) use super::super::super::Services;
 pub(in crate::app::ui) use super::super::super::{
-    ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, PlaybackState, Screen, HEADER_HEIGHT,
+    ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Page, PlaybackState, Work,
+    Workspace, HEADER_HEIGHT,
 };
 pub(in crate::app::ui) use super::super::{
     alert, brand, card_text_job, content_rect, grid_layout, primary_button, profile_menu_button,
@@ -90,9 +91,10 @@ pub(in crate::app::ui) fn feed_cards(
 ) -> Vec<(String, FeedCard)> {
     let mut seen = HashSet::new();
     let mut cards: Vec<(String, FeedCard)> = app
+        .workspace
         .videos
         .iter()
-        .chain(&app.watch_history)
+        .chain(&app.workspace.watch_history)
         .filter(|video| seen.insert(video.video_id.as_str()))
         .filter_map(|video| {
             ctx.read_response(card_id(&video.video_id)).map(|response| {
@@ -167,7 +169,7 @@ pub(in crate::app::ui) fn feed_layout(ctx: &egui::Context, app: &FeedlessApp) ->
     let card = VIDEO_CARD_METRICS.height(ctx, width);
     let pitch = card + CARD_GAP;
     let heading = heading_height(ctx);
-    let prefix = if app.watch_history_open {
+    let prefix = if app.page == Page::History {
         FEED_PADDING + heading + FEED_HEADING_GAP
     } else if app.history_videos().is_empty() {
         FEED_PADDING + heading + CARD_GAP
@@ -272,19 +274,22 @@ pub(in crate::app::ui) fn synthetic_video(title: &str) -> Video {
 
 pub(in crate::app::ui) fn settings_app(ctx: &egui::Context, count: usize) -> FeedlessApp {
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
-        subscriptions: (0..count)
-            .map(|index| Subscription {
-                channel_id: format!("channel-{index}"),
-                title: format!("Channel {index}"),
-                description: "description must not be drawn".into(),
-                thumbnail_url: None,
-            })
-            .collect(),
-        selected_channels: (0..count)
-            .filter(|index| index % 2 == 0)
-            .map(|index| format!("channel-{index}"))
-            .collect(),
+        workspace: Workspace {
+            subscriptions: (0..count)
+                .map(|index| Subscription {
+                    channel_id: format!("channel-{index}"),
+                    title: format!("Channel {index}"),
+                    description: "description must not be drawn".into(),
+                    thumbnail_url: None,
+                })
+                .collect(),
+            selected_channels: (0..count)
+                .filter(|index| index % 2 == 0)
+                .map(|index| format!("channel-{index}"))
+                .collect(),
+            ..Default::default()
+        },
+        page: Page::Feed,
         ..Default::default()
     };
     #[cfg(windows)]
@@ -309,20 +314,23 @@ pub(in crate::app::ui) fn completed_setup(app: &mut FeedlessApp) {
 }
 
 pub(in crate::app::ui) fn signed_in(app: &mut FeedlessApp) {
-    app.session = Some(crate::feed::auth::Session::new("synthetic-session".into()));
+    app.workspace.session = Some(crate::feed::auth::Session::new("synthetic-session".into()));
 }
 
 pub(in crate::app::ui) fn scrolling_app(count: usize) -> FeedlessApp {
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
-        selected_channels: HashSet::from(["channel-a".into()]),
-        videos: (0..count)
-            .map(|index| {
-                let mut video = synthetic_video(&format!("video {index}"));
-                video.video_id = format!("test-{index}");
-                video
-            })
-            .collect(),
+        workspace: Workspace {
+            selected_channels: HashSet::from(["channel-a".into()]),
+            videos: (0..count)
+                .map(|index| {
+                    let mut video = synthetic_video(&format!("video {index}"));
+                    video.video_id = format!("test-{index}");
+                    video
+                })
+                .collect(),
+            ..Default::default()
+        },
+        page: Page::Feed,
         ..Default::default()
     };
     completed_setup(&mut app);
@@ -505,7 +513,7 @@ fn settings_pass(
             app.settings_animation(ctx);
             let visibility = app.settings_visibility;
             if ctx.input(|input| input.key_pressed(egui::Key::F5))
-                && super::super::super::feed_shortcuts_enabled(app.screen, app.modal_visible())
+                && super::super::super::feed_shortcuts_enabled(app.page, app.modal_visible())
             {
                 app.load_feed(ctx);
             }

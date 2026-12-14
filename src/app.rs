@@ -2,7 +2,7 @@
 use crate::playback::player;
 use crate::{
     data::{
-        model::{Profile, Subscription, Video, VideoMetadata, WatchProgress},
+        model::{Profile, Subscription, Video, VideoMetadata},
         preferences::Preferences,
     },
     design::{images, theme::configure_ui},
@@ -19,13 +19,8 @@ use crate::{
 use anyhow::Result;
 use eframe::egui;
 use std::{
-    collections::{BTreeMap, HashSet},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
-        Arc, Mutex,
-    },
+    sync::{atomic::AtomicBool, mpsc::Sender, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -40,77 +35,17 @@ mod popup;
 mod presence;
 pub(crate) mod text;
 mod ui;
+mod work;
+mod workspace;
+
+pub(crate) use work::{ActiveJob, CancelToken, Job};
+
+#[cfg(test)]
+pub(super) use work::Work;
+#[cfg(test)]
+pub(super) use workspace::Workspace;
 
 pub const HEADER_HEIGHT: f32 = 64.0;
-
-#[derive(Debug, Default)]
-struct CancelToken {
-    flag: Arc<AtomicBool>,
-}
-
-impl CancelToken {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn shared(&self) -> Arc<AtomicBool> {
-        self.flag.clone()
-    }
-
-    fn shares(&self, flag: &Arc<AtomicBool>) -> bool {
-        Arc::ptr_eq(&self.flag, flag)
-    }
-
-    #[cfg(windows)]
-    fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
-    }
-
-    fn cancel(&self) {
-        self.flag.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for CancelToken {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-
-#[derive(Debug)]
-struct Job<T> {
-    cancel: CancelToken,
-    result: Option<Receiver<T>>,
-}
-
-impl<T> Job<T> {
-    fn new(cancel: CancelToken, result: Receiver<T>) -> Self {
-        Self {
-            cancel,
-            result: Some(result),
-        }
-    }
-
-    fn take_reply(&mut self, disconnected: impl FnOnce() -> T) -> Option<T> {
-        let reply = match self.result.as_ref()?.try_recv() {
-            Ok(reply) => reply,
-            Err(mpsc::TryRecvError::Disconnected) => disconnected(),
-            Err(mpsc::TryRecvError::Empty) => return None,
-        };
-        self.result = None;
-        Some(reply)
-    }
-
-    #[cfg(windows)]
-    fn finish(slot: &mut Option<Self>, disconnected: impl FnOnce() -> T) -> Option<(T, bool)> {
-        let mut job = slot.take()?;
-        let Some(reply) = job.take_reply(disconnected) else {
-            *slot = Some(job);
-            return None;
-        };
-        Some((reply, job.cancel.is_cancelled()))
-    }
-}
 
 #[derive(Debug)]
 enum Event {
@@ -130,14 +65,6 @@ enum Event {
         videos: Vec<VideoMetadata>,
     },
     LoggedOut(LogoutOutcome),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActiveJob {
-    Login,
-    Subscriptions,
-    Feed,
-    Logout,
 }
 
 #[derive(Debug, Default)]
@@ -187,12 +114,6 @@ struct Services {
     cookie_checker: Option<CookieChecker>,
     #[cfg(windows)]
     cookie_refresher: Option<CookieRefresher>,
-}
-
-impl Services {
-    fn production() -> Self {
-        Self::default()
-    }
 }
 
 #[derive(Default)]
@@ -271,23 +192,11 @@ struct PresenceState {
 
 #[derive(Default)]
 pub struct FeedlessApp {
-    ctx: egui::Context,
-    client: Option<OAuthClient>,
-    session: Option<Session>,
-    profile: Profile,
+    workspace: workspace::Workspace,
     images: images::ImageCache,
     header_logo: Option<egui::TextureHandle>,
-    watch_history_open: bool,
     playback: Option<PlaybackState>,
-    subscriptions: Vec<Subscription>,
-    subscriptions_imported: bool,
-    selected_channels: HashSet<String>,
-    videos: Vec<Video>,
-    watch_history: Vec<Video>,
-    watch_progress: BTreeMap<String, WatchProgress>,
-    event_rx: Option<Receiver<Event>>,
-    profile_rx: Option<Receiver<Event>>,
-    screen: Screen,
+    page: Page,
     error: Option<String>,
     preference_error: Option<String>,
     notice: Option<String>,
@@ -300,22 +209,36 @@ pub struct FeedlessApp {
     #[cfg(windows)]
     cookies: CookieState,
     presence: PresenceState,
-    active_job: Option<ActiveJob>,
-    pending_feed_refresh: bool,
+    work: work::Work,
     state_path: Option<PathBuf>,
     #[cfg(windows)]
     session_path: Option<PathBuf>,
     preferences: Preferences,
     cleanup_pending: bool,
-    feed_cancel: Option<CancelToken>,
     metadata_gate: Arc<Mutex<()>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Screen {
+pub(super) enum Page {
     #[default]
     Login,
     Feed,
+    History,
+    Player,
+}
+
+impl Page {
+    pub(super) fn is_login(self) -> bool {
+        matches!(self, Self::Login)
+    }
+
+    pub(super) fn shows_back(self) -> bool {
+        matches!(self, Self::History | Self::Player)
+    }
+
+    pub(super) fn keeps_feed_margin(self) -> bool {
+        matches!(self, Self::Feed | Self::History)
+    }
 }
 
 fn monitor_pixels(ctx: &egui::Context) -> Option<(u32, u32)> {
@@ -363,9 +286,7 @@ impl FeedlessApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_ui(&cc.egui_ctx);
         let mut app = Self {
-            ctx: cc.egui_ctx.clone(),
-            screen: Screen::Login,
-            services: Services::production(),
+            page: Page::Login,
             ..Default::default()
         };
         let path = state_path();
@@ -385,11 +306,11 @@ impl FeedlessApp {
         app.restore_preferences(&cc.egui_ctx);
         logging::debug(format!(
             "restored {} selected channel(s) and {} cached video(s)",
-            app.selected_channels.len(),
-            app.videos.len()
+            app.workspace.selected_channels.len(),
+            app.workspace.videos.len()
         ));
         app.load_profile(&cc.egui_ctx);
-        if !app.selected_channels.is_empty() {
+        if !app.workspace.selected_channels.is_empty() {
             app.load_feed(&cc.egui_ctx);
         }
         #[cfg(windows)]
@@ -400,16 +321,11 @@ impl FeedlessApp {
     }
 
     fn busy(&self) -> bool {
-        self.active_job.is_some()
+        self.work.busy()
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
-        let mut events = Vec::new();
-        for rx in [&self.event_rx, &self.profile_rx].into_iter().flatten() {
-            while let Ok(event) = rx.try_recv() {
-                events.push(event);
-            }
-        }
+        let events = self.work.drain();
         let had_events = !events.is_empty();
         for event in events {
             match event {
@@ -470,7 +386,7 @@ impl eframe::App for FeedlessApp {
         self.images.poll(ctx);
         self.settings_animation(ctx);
         let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
-        if refresh && feed_shortcuts_enabled(self.screen, self.modal_visible()) {
+        if refresh && feed_shortcuts_enabled(self.page, self.modal_visible()) {
             self.load_feed(ctx);
         }
         if let Some(state) = &mut self.playback {
@@ -514,8 +430,8 @@ impl eframe::App for FeedlessApp {
     }
 }
 
-fn feed_shortcuts_enabled(screen: Screen, modal_visible: bool) -> bool {
-    screen == Screen::Feed && !modal_visible
+fn feed_shortcuts_enabled(page: Page, modal_visible: bool) -> bool {
+    !page.is_login() && !modal_visible
 }
 
 fn input_has_activity(events: &[egui::Event]) -> bool {

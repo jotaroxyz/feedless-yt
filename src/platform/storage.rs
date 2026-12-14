@@ -1,7 +1,7 @@
 use super::app_id;
 use crate::{
+    data::auth::{Credentials, OAuthClient},
     data::{model::LocalState, preferences::Preferences},
-    feed::auth::{Credentials, OAuthClient},
 };
 use serde::{Deserialize, Serialize};
 use std::{

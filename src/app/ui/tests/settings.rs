@@ -75,7 +75,6 @@ fn popup_frame(
 }
 
 #[cfg(windows)]
-#[cfg(windows)]
 fn popup_click_label(
     ctx: &egui::Context,
     app: &mut FeedlessApp,
@@ -131,11 +130,11 @@ fn swatches_switch_by_mouse_and_keyboard_without_applying_channels_or_cancelling
         let directory = synthetic_path("theme-input").with_extension("");
         let mut app = settings_app(&ctx, count);
         app.state_path = Some(directory.join("state.json"));
-        app.active_job = Some(ActiveJob::Feed);
-        let selection = app.selected_channels.clone();
+        app.work.active = Some(ActiveJob::Feed);
+        let selection = app.workspace.selected_channels.clone();
         let owner = CancelToken::new();
         let cancellation = owner.shared();
-        app.feed_cancel = Some(owner);
+        app.work.feed = Some(owner);
         let size = Vec2::new(760.0, 624.0);
         settings_frame(&ctx, &mut app, size, vec![]);
         let center = settings_theme(&ctx, Theme::LightTeal).rect.center();
@@ -172,7 +171,7 @@ fn swatches_switch_by_mouse_and_keyboard_without_applying_channels_or_cancelling
         assert!(app.settings_open);
         assert!(app.busy());
         assert!(!cancellation.load(Ordering::Relaxed));
-        assert_eq!(app.selected_channels, selection);
+        assert_eq!(app.workspace.selected_channels, selection);
         assert!(!app.state_path.as_ref().unwrap().exists());
         assert!(app.error.is_none());
         fs::remove_dir_all(directory).unwrap();
@@ -234,7 +233,7 @@ fn theme_controls_fit_below_channels_in_left_half_at_minimum_size() {
             crate::design::theme::apply_theme(&ctx, theme);
             let mut app = settings_app(&ctx, count);
             app.preferences.theme = theme;
-            app.active_job = Some(ActiveJob::Subscriptions);
+            app.work.active = Some(ActiveJob::Subscriptions);
             let size = Vec2::new(760.0, 624.0);
             let output = settings_frame(&ctx, &mut app, size, vec![]);
             let bounds = settings_content_rect(&ctx);
@@ -394,7 +393,7 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             let directory = synthetic_path("zoomed-settings").with_extension("");
             let mut app = settings_app(&ctx, count);
             app.state_path = Some(directory.join("state.json"));
-            app.active_job = Some(ActiveJob::Subscriptions);
+            app.work.active = Some(ActiveJob::Subscriptions);
             ctx.style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
             let output = settings_frame(&ctx, &mut app, size, vec![]);
             let bounds = settings_content_rect(&ctx);
@@ -552,7 +551,7 @@ fn zoomed_settings_keep_palettes_and_close_reachable_by_pointer_and_keyboard() {
             assert!(fully_visible(&settings_close(&ctx)));
             settings_frame(&ctx, &mut app, size, key_press(egui::Key::Enter));
             assert!(!app.settings_open);
-            assert!(app.pending_feed_refresh);
+            assert!(app.work.feed_refresh);
             fs::remove_dir_all(directory).unwrap();
         }
     }
@@ -635,8 +634,8 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
     apply_theme(&ctx);
     let size = Vec2::new(1100.0, 760.0);
     let mut app = scrolling_app(100);
-    app.subscriptions = settings_app(&ctx, 100).subscriptions;
-    app.selected_channels = HashSet::from(["channel-0".into()]);
+    app.workspace.subscriptions = settings_app(&ctx, 100).workspace.subscriptions;
+    app.workspace.selected_channels = HashSet::from(["channel-0".into()]);
     app.open_settings(&ctx);
     let first = settings_frame_at(&ctx, &mut app, size, 0.0, vec![]);
     assert!(app.settings_visible());
@@ -704,8 +703,8 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
     app.close_settings(&ctx);
     settings_frame_at(&ctx, &mut app, size, 0.21, vec![]);
     assert_eq!(app.settings_visibility, 1.0);
-    let refresh = app.feed_cancel.as_ref().unwrap().shared();
-    let selection = app.selected_channels.clone();
+    let refresh = app.work.feed.as_ref().unwrap().shared();
+    let selection = app.workspace.selected_channels.clone();
     let theme = app.preferences.theme;
     let output = settings_frame_at(&ctx, &mut app, size, 0.26, vec![]);
     assert!((app.settings_visibility - 0.875).abs() < 0.001);
@@ -767,7 +766,7 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
             assert_opacity(&output, app.settings_visibility);
             assert!(app.settings_visibility > 0.0);
             assert!(!app.settings_open);
-            assert_eq!(app.selected_channels, selection);
+            assert_eq!(app.workspace.selected_channels, selection);
             assert_eq!(app.preferences.theme, theme);
             assert!(!app.profile_open);
             assert!(app.playing().is_none());
@@ -783,7 +782,7 @@ fn settings_animation_coordinates_opacity_reverses_continuously_and_blocks_closi
         time += 0.004;
         settings_frame_at(&ctx, &mut app, size, time, key_press(key));
         assert!(!app.settings_open);
-        assert_eq!(app.selected_channels, selection);
+        assert_eq!(app.workspace.selected_channels, selection);
         assert_eq!(app.preferences.theme, theme);
         assert!(app.owns_feed(&refresh));
     }
@@ -934,7 +933,7 @@ fn first_run_cookie_popup_blocks_until_the_browser_is_connected() {
     let state = directory.join("state.json");
     let size = Vec2::new(760.0, 560.0);
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Feed,
         state_path: Some(state.clone()),
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
@@ -989,7 +988,7 @@ fn startup_cookie_refresh_replaces_the_cache_only_when_the_browser_is_running() 
     let directory = synthetic_path("session-refresh").with_extension("");
     let session = directory.join("youtube-cookies.dpapi");
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Feed,
         session_path: Some(session.clone()),
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
@@ -1059,7 +1058,7 @@ fn saved_session_counts_as_connected_when_the_live_probe_fails() {
     assert!(crate::cookies::cache::store(&session, SYNTHETIC_COOKIES, None).is_ok());
     let popup_size = Vec2::new(760.0, 560.0);
     let mut popup_app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Feed,
         session_path: Some(session.clone()),
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
@@ -1143,7 +1142,7 @@ fn reconnect_popup_can_be_closed_after_setup_completed() {
     apply_theme(&ctx);
     let size = Vec2::new(760.0, 560.0);
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Feed,
         services: Services {
             cookie_checker: Some(Arc::new(cookie_check_failed)),
             ..Default::default()
@@ -1546,10 +1545,10 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     app.state_path = Some(path.clone());
     let owner = CancelToken::new();
     let cancelled = owner.shared();
-    app.feed_cancel = Some(owner);
-    app.active_job = Some(ActiveJob::Feed);
-    app.videos.push(synthetic_video("old feed"));
-    let original = app.selected_channels.clone();
+    app.work.feed = Some(owner);
+    app.work.active = Some(ActiveJob::Feed);
+    app.workspace.videos.push(synthetic_video("old feed"));
+    let original = app.workspace.selected_channels.clone();
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     assert!(!has_text(&output, "Apply selection"));
     let row = settings_channel(&ctx, "channel-1").rect;
@@ -1558,22 +1557,22 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
         &mut app,
         egui::pos2(row.right() - 12.0, row.center().y),
     );
-    assert_eq!(app.selected_channels.len(), 2);
+    assert_eq!(app.workspace.selected_channels.len(), 2);
     assert!(!has_text(&output, "Apply selection"));
     assert!(cancelled.load(Ordering::Relaxed));
     assert!(!app.busy());
-    assert!(app.videos.is_empty());
+    assert!(app.workspace.videos.is_empty());
     assert_eq!(
         load_state(&Some(path.clone()))
             .unwrap()
             .selected_channels
             .into_iter()
             .collect::<HashSet<_>>(),
-        app.selected_channels
+        app.workspace.selected_channels
     );
     app.open_settings(&ctx);
     settings_frame(&ctx, &mut app, size, vec![]);
-    assert_eq!(app.selected_channels.len(), 2);
+    assert_eq!(app.workspace.selected_channels.len(), 2);
     let row = settings_channel(&ctx, "channel-1").rect;
     assert!(row.center().x < size.x / 2.0);
     settings_click(
@@ -1581,7 +1580,7 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
         &mut app,
         egui::pos2(row.left() + 24.0, row.center().y),
     );
-    assert_eq!(app.selected_channels, original);
+    assert_eq!(app.workspace.selected_channels, original);
     assert_eq!(
         load_state(&Some(path.clone()))
             .unwrap()
@@ -1593,8 +1592,8 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     settings_frame(&ctx, &mut app, size, vec![]);
     settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
-    let refresh = app.feed_cancel.as_ref().unwrap().shared();
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
+    let refresh = app.work.feed.as_ref().unwrap().shared();
     settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(app.owns_feed(&refresh));
     assert!(!refresh.load(Ordering::Relaxed));
@@ -1608,7 +1607,7 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
         settings_channel(&ctx, "channel-0").rect.center(),
     );
     assert!(refresh.load(Ordering::Relaxed));
-    assert!(app.selected_channels.is_empty());
+    assert!(app.workspace.selected_channels.is_empty());
     assert!(!app.busy());
     assert!(load_state(&Some(path.clone()))
         .unwrap()
@@ -1636,7 +1635,7 @@ fn settings_rows_support_keyboard_focus_and_retain_all_channel_avatars() {
     let size = Vec2::new(760.0, 624.0);
     let mut app = settings_app(&ctx, 2);
     let mut ids = Vec::new();
-    for channel in &mut app.subscriptions {
+    for channel in &mut app.workspace.subscriptions {
         let url = format!("https://example.com/{}.png", channel.channel_id);
         let texture = ctx.load_texture(
             &url,
@@ -1683,13 +1682,13 @@ fn settings_rows_support_keyboard_focus_and_retain_all_channel_avatars() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
-    assert!(app.selected_channels.contains("channel-1"));
+    assert!(app.workspace.selected_channels.contains("channel-1"));
     assert!(output.platform_output.events.iter().any(|event| matches!(
         event, egui::output::OutputEvent::Clicked(info) if info.label.as_deref() == Some("Move Channel 1 to selected channels") && info.typ == egui::WidgetType::Button
     )));
     settings_frame(&ctx, &mut app, size, vec![]);
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
-    for (channel, texture_id) in app.subscriptions.iter().zip(ids) {
+    for (channel, texture_id) in app.workspace.subscriptions.iter().zip(ids) {
         assert_eq!(
             app.images
                 .get(&ctx, channel.thumbnail_url.as_deref().unwrap())
@@ -1708,7 +1707,7 @@ fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
     let size = Vec2::new(760.0, 624.0);
     let mut app = settings_app(&ctx, 100);
     settings_frame(&ctx, &mut app, size, vec![]);
-    let channels = app.subscriptions.len();
+    let channels = app.workspace.subscriptions.len();
     let focused_channel = move |ctx: &egui::Context| -> Option<usize> {
         let focused = ctx.memory(|memory| memory.focused())?;
         (0..channels).find(|index| {
@@ -1750,8 +1749,8 @@ fn settings_keyboard_reaches_and_moves_channels_below_both_viewports() {
         Some(settings_channel(&ctx, "channel-99").id),
     );
     settings_frame(&ctx, &mut app, size, key(egui::Key::Enter));
-    assert!(app.selected_channels.contains("channel-99"));
-    assert_eq!(app.selected_channels.len(), 51);
+    assert!(app.workspace.selected_channels.contains("channel-99"));
+    assert_eq!(app.workspace.selected_channels.len(), 51);
 }
 
 #[test]
@@ -1760,7 +1759,7 @@ fn settings_channels_keep_identity_across_duplicate_titles_and_column_moves() {
     apply_theme(&ctx);
     let size = Vec2::new(760.0, 624.0);
     let mut app = settings_app(&ctx, 3);
-    for channel in &mut app.subscriptions {
+    for channel in &mut app.workspace.subscriptions {
         channel.title = "same title".into();
     }
     settings_frame(&ctx, &mut app, size, vec![]);
@@ -1771,9 +1770,12 @@ fn settings_channels_keep_identity_across_duplicate_titles_and_column_moves() {
     assert_ne!(before[0].id, before[2].id);
     assert_ne!(before[1].id, before[2].id);
     settings_click(&ctx, &mut app, before[2].rect.center());
-    assert_eq!(app.selected_channels, HashSet::from(["channel-0".into()]));
-    app.subscriptions[2].title = "renamed channel".into();
-    app.subscriptions.swap(0, 2);
+    assert_eq!(
+        app.workspace.selected_channels,
+        HashSet::from(["channel-0".into()])
+    );
+    app.workspace.subscriptions[2].title = "renamed channel".into();
+    app.workspace.subscriptions.swap(0, 2);
     let output = settings_frame(&ctx, &mut app, size, vec![]);
     for (index, previous) in before.iter().enumerate() {
         assert_eq!(
@@ -1788,7 +1790,7 @@ fn settings_channels_keep_identity_across_duplicate_titles_and_column_moves() {
     assert!(has_text(&output, "renamed channel"));
     settings_click(&ctx, &mut app, moved.rect.center());
     assert_eq!(
-        app.selected_channels,
+        app.workspace.selected_channels,
         HashSet::from(["channel-0".into(), "channel-2".into()])
     );
 }
@@ -1843,7 +1845,7 @@ fn settings_controls_disappear_with_the_closed_popup_and_follow_the_latest_pass(
             assert!(ctx
                 .read_response(egui::Id::new(("settings_channel", "channel-1")))
                 .is_some());
-            app.subscriptions.truncate(1);
+            app.workspace.subscriptions.truncate(1);
             ctx.request_discard("settings controls must come from the latest pass");
         }
     });
@@ -1882,7 +1884,7 @@ fn settings_controls_report_real_clips_for_offscreen_disabled_and_sizing_rows() 
                     ui.set_clip_rect(clip);
                     let row = super::settings_channel_row(
                         ui,
-                        &app.subscriptions[0],
+                        &app.workspace.subscriptions[0],
                         &mut app.images,
                         true,
                     );
@@ -1921,9 +1923,9 @@ fn settings_have_no_manual_refresh_while_busy_or_without_oauth_client() {
         let ctx = egui::Context::default();
         apply_theme(&ctx);
         let mut app = settings_app(&ctx, 0);
-        app.active_job = busy.then_some(ActiveJob::Subscriptions);
+        app.work.active = busy.then_some(ActiveJob::Subscriptions);
         if client {
-            app.client = Some(OAuthClient {
+            app.workspace.client = Some(OAuthClient {
                 client_id: "synthetic".into(),
                 client_secret: "synthetic".into(),
             });
@@ -1940,7 +1942,7 @@ fn settings_have_no_manual_refresh_while_busy_or_without_oauth_client() {
             assert!(!has_text(&output, label));
         }
         assert_eq!(app.busy(), busy);
-        assert!(app.event_rx.is_none());
+        assert!(app.work.events.is_none());
         assert!(app.error.is_none());
     }
 }

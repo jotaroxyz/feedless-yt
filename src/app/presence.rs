@@ -1,4 +1,4 @@
-use super::{input_has_activity, FeedlessApp, Screen};
+use super::{input_has_activity, FeedlessApp, Page};
 use crate::platform::{logging, storage::discover_discord_app_id};
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -44,7 +44,7 @@ impl FeedlessApp {
         if self.presence.main_since_ms.is_none() {
             self.presence.main_since_ms = Some(now_ms);
         }
-        if !playing_now && self.screen != Screen::Feed {
+        if !playing_now && self.page == Page::Login {
             if self.presence.last.is_some() {
                 if let Some(handle) = &self.presence.handle {
                     handle.set(None);

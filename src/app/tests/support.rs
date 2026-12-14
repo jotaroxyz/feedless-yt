@@ -1,4 +1,4 @@
-use crate::app::{Event, FeedlessApp, PlaybackState, Screen, Services};
+use crate::app::{Event, FeedlessApp, Page, PlaybackState, Services, Workspace};
 use crate::data::model::{Subscription, Video};
 use crate::feed::auth::{OAuthClient, Session};
 use chrono::{DateTime, Utc};
@@ -42,19 +42,22 @@ pub(super) fn synthetic_video(title: &str) -> Video {
 
 pub(super) fn settings_app(count: usize) -> FeedlessApp {
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
-        subscriptions: (0..count)
-            .map(|index| Subscription {
-                channel_id: format!("channel-{index}"),
-                title: format!("Channel {index}"),
-                description: "description must not be drawn".into(),
-                thumbnail_url: None,
-            })
-            .collect(),
-        selected_channels: (0..count)
-            .filter(|index| index % 2 == 0)
-            .map(|index| format!("channel-{index}"))
-            .collect(),
+        workspace: Workspace {
+            subscriptions: (0..count)
+                .map(|index| Subscription {
+                    channel_id: format!("channel-{index}"),
+                    title: format!("Channel {index}"),
+                    description: "description must not be drawn".into(),
+                    thumbnail_url: None,
+                })
+                .collect(),
+            selected_channels: (0..count)
+                .filter(|index| index % 2 == 0)
+                .map(|index| format!("channel-{index}"))
+                .collect(),
+            ..Default::default()
+        },
+        page: Page::Feed,
         ..Default::default()
     };
     app.open_settings(&egui::Context::default());

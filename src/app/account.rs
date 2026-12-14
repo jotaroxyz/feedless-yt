@@ -1,6 +1,6 @@
 use super::feed::data_api_client;
 use super::text;
-use super::{spawn_worker, ActiveJob, Event, FeedlessApp, LogoutOutcome, Screen, Status};
+use super::{spawn_worker, ActiveJob, Event, FeedlessApp, LogoutOutcome, Page, Status};
 use crate::{
     data::{
         model::{LocalState, Profile, Subscription},
@@ -25,10 +25,7 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui;
-use std::{
-    path::PathBuf,
-    sync::mpsc::{self, Sender},
-};
+use std::{path::PathBuf, sync::mpsc::Sender};
 
 impl FeedlessApp {
     pub(super) fn handle_logged_in(
@@ -36,14 +33,16 @@ impl FeedlessApp {
         result: Result<(Session, String), String>,
         ctx: &egui::Context,
     ) {
-        self.active_job = None;
-        let refresh = std::mem::take(&mut self.pending_feed_refresh);
+        self.work.end();
+        let refresh = self.work.take_feed_refresh();
         match result {
             Ok((session, access_token)) => {
                 self.reset_account();
-                self.pending_feed_refresh = refresh;
-                self.session = Some(session);
-                self.screen = Screen::Feed;
+                if refresh {
+                    self.work.demand_feed_refresh();
+                }
+                self.workspace.session = Some(session);
+                self.page = Page::Feed;
                 logging::info("Connected to YouTube. Loading subscriptions…");
                 self.error = None;
                 self.persist_cache();
@@ -64,13 +63,14 @@ impl FeedlessApp {
             return;
         };
         if !self
+            .workspace
             .session
             .as_ref()
             .is_some_and(|session| session.refresh_token == refresh_token)
         {
             return;
         }
-        self.profile = profile;
+        self.workspace.profile = profile;
         self.retain_images();
         self.persist_cache();
     }
@@ -80,18 +80,15 @@ impl FeedlessApp {
         result: Result<Vec<Subscription>, String>,
         ctx: &egui::Context,
     ) {
-        self.active_job = None;
-        let refresh = std::mem::take(&mut self.pending_feed_refresh) || result.is_ok();
+        self.work.end();
+        let refresh = self.work.take_feed_refresh() || result.is_ok();
         match result {
             Ok(items) => {
-                self.subscriptions = items;
-                self.subscriptions_imported = true;
-                let previous = self.selected_channels.len();
-                self.selected_channels
-                    .retain(|id| self.subscriptions.iter().any(|item| &item.channel_id == id));
-                if self.selected_channels.len() != previous {
+                self.workspace.subscriptions = items;
+                self.workspace.subscriptions_imported = true;
+                if self.workspace.prune_selection() {
                     self.cancel_feed();
-                    self.videos.clear();
+                    self.workspace.videos.clear();
                 }
                 self.retain_images();
                 self.notice = None;
@@ -106,10 +103,10 @@ impl FeedlessApp {
     }
 
     pub(super) fn handle_logged_out(&mut self, outcome: LogoutOutcome) {
-        self.active_job = None;
+        self.work.end();
         self.reset_account();
         self.close_player();
-        self.screen = Screen::Login;
+        self.page = Page::Login;
         self.settings_open = false;
         self.profile_open = false;
         self.cleanup_pending = outcome.cleanup_pending();
@@ -130,10 +127,10 @@ impl FeedlessApp {
     ) {
         match credentials {
             Ok(Some(credentials)) => {
-                self.client = Some(credentials.client);
+                self.workspace.client = Some(credentials.client);
                 if !credentials.refresh_token.is_empty() {
-                    self.session = Some(Session::new(credentials.refresh_token));
-                    self.screen = Screen::Feed;
+                    self.workspace.session = Some(Session::new(credentials.refresh_token));
+                    self.page = Page::Feed;
                 }
             }
             Ok(None) => {}
@@ -142,9 +139,9 @@ impl FeedlessApp {
                 format!("Could not read saved sign-in: {}", text::storage(&error)),
             ),
         }
-        if self.client.is_none() {
+        if self.workspace.client.is_none() {
             match discover_client() {
-                Ok(client) => self.client = client,
+                Ok(client) => self.workspace.client = client,
                 Err(error) => {
                     let message = match self.error.take() {
                         Some(previous) => format!("{previous}\n{}", text::storage(&error)),
@@ -157,36 +154,13 @@ impl FeedlessApp {
     }
 
     pub(super) fn restore_state(&mut self, state: LocalState) {
-        self.selected_channels = state.selected_channels.into_iter().collect();
-        self.subscriptions_imported = state.subscriptions.is_some();
-        self.subscriptions = state.subscriptions.unwrap_or_default();
-        self.profile = state.profile.unwrap_or_default();
-        self.videos = state.videos;
-        self.watch_history = state.watch_history;
-        self.watch_progress = state.watch_progress;
-        self.watch_progress
-            .retain(|video_id, _| self.watch_history.iter().any(|v| &v.video_id == video_id));
-        if self.subscriptions_imported
-            || !self.selected_channels.is_empty()
-            || !self.videos.is_empty()
-        {
-            self.screen = Screen::Feed;
+        if self.workspace.restore(state) {
+            self.page = Page::Feed;
         }
     }
 
     pub(super) fn local_state(&self) -> LocalState {
-        let mut selected_channels: Vec<_> = self.selected_channels.iter().cloned().collect();
-        selected_channels.sort();
-        LocalState {
-            selected_channels,
-            subscriptions: self
-                .subscriptions_imported
-                .then(|| self.subscriptions.clone()),
-            profile: Some(self.profile.clone()),
-            videos: self.videos.clone(),
-            watch_history: self.watch_history.clone(),
-            watch_progress: self.watch_progress.clone(),
-        }
+        self.workspace.local_state()
     }
 
     pub(super) fn persist_cache(&mut self) {
@@ -243,22 +217,14 @@ impl FeedlessApp {
     }
 
     pub(super) fn reset_account(&mut self) {
-        self.session = None;
-        self.profile_rx = None;
-        self.profile = Profile::default();
-        self.subscriptions.clear();
-        self.subscriptions_imported = false;
-        self.selected_channels.clear();
-        self.videos.clear();
-        self.watch_history.clear();
-        self.watch_progress.clear();
-        self.watch_history_open = false;
+        self.workspace.reset_account();
+        self.work.clear_profile();
         self.images = images::ImageCache::default();
-        self.pending_feed_refresh = false;
+        self.work.clear_feed_refresh();
     }
 
-    pub(super) fn login(&mut self) {
-        let Some(client) = self.client.clone() else {
+    pub(super) fn login(&mut self, ctx: &egui::Context) {
+        let Some(client) = self.workspace.client.clone() else {
             self.set_status(Status::Error, "OAuth client configuration is unavailable.");
             return;
         };
@@ -266,24 +232,24 @@ impl FeedlessApp {
             return;
         }
         self.cancel_feed();
-        let (tx, rx) = mpsc::channel();
-        self.event_rx = Some(rx);
-        self.active_job = Some(ActiveJob::Login);
+        let tx = self.work.begin(ActiveJob::Login);
         self.error = None;
-        self.pending_feed_refresh = false;
+        self.work.clear_feed_refresh();
         self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
         match &self.services.login_worker {
             Some(worker) => worker(client, tx),
-            None => spawn_login(&self.ctx, client, tx),
+            None => spawn_login(ctx, client, tx),
         }
     }
 
     pub(super) fn load_profile(&mut self, ctx: &egui::Context) {
-        let (Some(client), Some(session)) = (self.client.clone(), self.session.clone()) else {
+        let (Some(client), Some(session)) = (
+            self.workspace.client.clone(),
+            self.workspace.session.clone(),
+        ) else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        self.profile_rx = Some(rx);
+        let tx = self.work.begin_profile();
         spawn_profile(client, session, tx, ctx.clone());
     }
 
@@ -293,21 +259,19 @@ impl FeedlessApp {
         ctx: &egui::Context,
     ) {
         self.cancel_feed();
-        let (tx, rx) = mpsc::channel();
-        self.event_rx = Some(rx);
-        self.active_job = Some(ActiveJob::Subscriptions);
+        let tx = self.work.begin(ActiveJob::Subscriptions);
         spawn_subscriptions_with_access(access_token, tx, ctx.clone());
     }
 
     pub(super) fn load_subscriptions(&mut self, ctx: &egui::Context) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.workspace.session.clone() else {
             self.set_status(Status::Error, "Sign in to refresh your subscriptions.");
             return;
         };
         if self.busy() {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(client) = self.workspace.client.clone() else {
             self.set_status(
                 Status::Error,
                 "OAuth client is unavailable. Please sign in again.",
@@ -315,39 +279,36 @@ impl FeedlessApp {
             return;
         };
         self.cancel_feed();
-        let (tx, rx) = mpsc::channel();
-        self.event_rx = Some(rx);
-        self.active_job = Some(ActiveJob::Subscriptions);
+        let tx = self.work.begin(ActiveJob::Subscriptions);
         match &self.services.subscription_worker {
             Some(worker) => worker(client, session, tx, ctx.clone()),
             None => spawn_subscriptions(client, session, tx, ctx.clone()),
         }
     }
 
-    pub(super) fn logout(&mut self) {
+    pub(super) fn logout(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;
         }
         let refresh = self
+            .workspace
             .session
             .as_ref()
             .map(|session| session.refresh_token.clone());
-        self.start_logout(refresh);
+        self.start_logout(ctx, refresh);
     }
 
-    pub(super) fn start_logout(&mut self, refresh: Option<String>) {
+    pub(super) fn start_logout(&mut self, ctx: &egui::Context, refresh: Option<String>) {
         self.cancel_feed();
         self.close_player();
         self.profile_open = false;
         self.reset_account();
-        self.reset_preferences();
-        let (tx, rx) = mpsc::channel();
-        self.event_rx = Some(rx);
-        self.active_job = Some(ActiveJob::Logout);
+        self.reset_preferences(ctx);
+        let tx = self.work.begin(ActiveJob::Logout);
         self.error = None;
         self.set_status(Status::Notice, "Signing out and clearing local data…");
         spawn_logout(
-            &self.ctx,
+            ctx,
             refresh,
             self.state_path.clone().unwrap_or_default(),
             #[cfg(windows)]
@@ -356,10 +317,10 @@ impl FeedlessApp {
         );
     }
 
-    pub(super) fn reset_preferences(&mut self) {
+    pub(super) fn reset_preferences(&mut self, ctx: &egui::Context) {
         self.preferences = Preferences::default();
         self.preference_error = None;
-        apply_theme(&self.ctx, self.preferences.theme);
+        apply_theme(ctx, self.preferences.theme);
         self.clear_presence();
         #[cfg(windows)]
         {

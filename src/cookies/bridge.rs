@@ -23,7 +23,7 @@ pub(crate) enum CookieError {
     Bridge(Failure),
     Protect(crate::platform::private::ProtectError),
     #[cfg(windows)]
-    Command(crate::playback::stream::CommandError),
+    Command(crate::platform::process::CommandError),
     AppDataDirectory,
     CreateDirectory,
     CreateExtensionFolder,
@@ -49,8 +49,8 @@ impl From<crate::platform::private::ProtectError> for CookieError {
 }
 
 #[cfg(windows)]
-impl From<crate::playback::stream::CommandError> for CookieError {
-    fn from(error: crate::playback::stream::CommandError) -> Self {
+impl From<crate::platform::process::CommandError> for CookieError {
+    fn from(error: crate::platform::process::CommandError) -> Self {
         Self::Command(error)
     }
 }

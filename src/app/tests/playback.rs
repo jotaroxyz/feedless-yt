@@ -1,6 +1,6 @@
 use super::support::{playing_state, synthetic_path, synthetic_video};
 use crate::app::playback;
-use crate::app::{CancelToken, FeedlessApp, Job, Screen};
+use crate::app::{CancelToken, FeedlessApp, Job, Page};
 use crate::data::model::validate_video_id;
 use crate::platform::storage::{load_preferences, preferences_path};
 use eframe::egui;
@@ -40,6 +40,7 @@ fn playback_reports_save_at_most_every_30_seconds_and_keep_volume_changes() {
     let path = directory.join("state.json");
     let mut app = FeedlessApp {
         state_path: Some(path.clone()),
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
@@ -52,7 +53,10 @@ fn playback_reports_save_at_most_every_30_seconds_and_keep_volume_changes() {
         (30, 100, false)
     );
     assert!(state.last_progress_save.is_some());
-    assert_eq!(app.watch_progress["Abc_-012345"].position_seconds, 30);
+    assert_eq!(
+        app.workspace.watch_progress["Abc_-012345"].position_seconds,
+        30
+    );
     assert!(path.exists(), "a flush point always saves");
     assert!(
         !app.progress_save_due(),
@@ -107,7 +111,7 @@ fn one_drained_pass_keeps_the_newest_report_of_each_kind() {
 fn replaced_stream_results_cannot_override_the_current_request() {
     let ctx = egui::Context::default();
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };

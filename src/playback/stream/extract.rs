@@ -1,36 +1,15 @@
 use std::{
-    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 use serde::Deserialize;
 
 use super::{check_cancel, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT};
 use crate::data::preferences::CookieSource;
-
-#[derive(Debug)]
-pub(crate) enum CommandError {
-    Cancelled,
-    Start,
-    OutputPipe,
-    ErrorPipe,
-    OutputReader,
-    ErrorReader,
-    OutputLimit,
-    Timeout,
-    Wait,
-    UnreadableOutput,
-    UnreadableErrors,
-    SystemTools,
-    Exited,
-}
+use crate::platform::{browser::Browser, process::capture};
 
 pub(super) fn extract_video_info(
     id: &str,
@@ -84,13 +63,7 @@ pub(super) fn extract_video_info(
 }
 
 pub(super) fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
-    match source {
-        CookieSource::Chrome => &["--cookies-from-browser", "chrome"],
-        CookieSource::Edge => &["--cookies-from-browser", "edge"],
-        CookieSource::Brave => &["--cookies-from-browser", "brave"],
-        CookieSource::Firefox => &["--cookies-from-browser", "firefox"],
-        _ => &[],
-    }
+    Browser::from_source(source).map_or(&[], Browser::cookie_args)
 }
 
 fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
@@ -114,119 +87,6 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
         }
     }
     Err(PlaybackError::ExtractionHelperMissing)
-}
-
-pub(super) struct Output {
-    pub(super) stdout: Vec<u8>,
-    pub(super) stderr: Vec<u8>,
-    pub(super) success: bool,
-}
-
-pub(super) fn drain<R: Read>(
-    mut pipe: R,
-    limit: usize,
-    overflow: Arc<AtomicBool>,
-) -> io::Result<Vec<u8>> {
-    let mut output = Vec::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let count = pipe.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(output);
-        }
-        if count > limit.saturating_sub(output.len()) {
-            overflow.store(true, Ordering::Release);
-            return Err(io::Error::other("process output limit exceeded"));
-        }
-        output.extend_from_slice(&buffer[..count]);
-    }
-}
-
-pub(super) fn capture(
-    command: &mut Command,
-    cancel: &AtomicBool,
-    timeout: Duration,
-    stdout_limit: usize,
-    stderr_limit: usize,
-) -> Result<Output, CommandError> {
-    check_cancel(cancel).map_err(|_| CommandError::Cancelled)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut process =
-        crate::platform::process::OwnedChild::spawn(command).map_err(|_| CommandError::Start)?;
-    let stdout = process
-        .child
-        .stdout
-        .take()
-        .ok_or(CommandError::OutputPipe)?;
-    let stderr = process.child.stderr.take().ok_or(CommandError::ErrorPipe)?;
-    let overflow = Arc::new(AtomicBool::new(false));
-    let flag = overflow.clone();
-    let out = thread::Builder::new()
-        .name("playback-stdout".into())
-        .spawn(move || drain(stdout, stdout_limit, flag));
-    let out = match out {
-        Ok(handle) => handle,
-        Err(_) => {
-            let _ = process.terminate();
-            return Err(CommandError::OutputReader);
-        }
-    };
-    let flag = overflow.clone();
-    let err = thread::Builder::new()
-        .name("playback-stderr".into())
-        .spawn(move || drain(stderr, stderr_limit, flag));
-    let err = match err {
-        Ok(handle) => handle,
-        Err(_) => {
-            let _ = process.terminate();
-            let _ = out.join();
-            return Err(CommandError::ErrorReader);
-        }
-    };
-    let deadline = Instant::now() + timeout;
-    let result = loop {
-        if cancel.load(Ordering::Acquire) {
-            break Err(CommandError::Cancelled);
-        }
-        if overflow.load(Ordering::Acquire) {
-            break Err(CommandError::OutputLimit);
-        }
-        if Instant::now() >= deadline {
-            break Err(CommandError::Timeout);
-        }
-        match process.child.try_wait() {
-            Ok(Some(status)) => break Ok(status.success()),
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => break Err(CommandError::Wait),
-        }
-    };
-    let _ = process.terminate();
-    let stdout = out.join();
-    let stderr = err.join();
-    let success = result?;
-    let stdout = stdout
-        .ok()
-        .and_then(|r| r.ok())
-        .ok_or(CommandError::UnreadableOutput)?;
-    let stderr = stderr
-        .ok()
-        .and_then(|r| r.ok())
-        .ok_or(CommandError::UnreadableErrors)?;
-    check_cancel(cancel).map_err(|_| CommandError::Cancelled)?;
-    Ok(Output {
-        stdout,
-        stderr,
-        success,
-    })
 }
 
 pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFailure {
@@ -264,37 +124,6 @@ pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFail
     } else {
         ExtractionFailure::Other { cookies }
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn system_command(name: &str) -> Result<Command, CommandError> {
-    let root = std::env::var_os("SystemRoot").ok_or(CommandError::SystemTools)?;
-    let path = PathBuf::from(root).join("System32").join(name);
-    Ok(Command::new(path))
-}
-
-#[cfg(windows)]
-pub(crate) fn run_system_command(
-    command: &mut Command,
-    cancel: &AtomicBool,
-) -> Result<(), CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
-    if !output.success {
-        return Err(CommandError::Exited);
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(crate) fn run_system_command_captured(
-    command: &mut Command,
-    cancel: &AtomicBool,
-) -> Result<String, CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
-    if !output.success {
-        return Err(CommandError::Exited);
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[derive(Deserialize)]

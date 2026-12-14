@@ -2,7 +2,7 @@ use super::FeedError;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rand::{distributions::Alphanumeric, Rng};
 use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -16,17 +16,7 @@ use url::Url;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct OAuthClient {
-    pub(crate) client_id: String,
-    pub(crate) client_secret: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Credentials {
-    pub(crate) client: OAuthClient,
-    pub(crate) refresh_token: String,
-}
+pub(crate) use crate::data::auth::{Credentials, OAuthClient};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Session {

@@ -17,24 +17,18 @@ use std::{
     borrow::Cow,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Sender},
+        mpsc::Sender,
         Arc, Mutex,
     },
 };
 
 impl FeedlessApp {
     pub(super) fn owns_feed(&self, owner: &Arc<AtomicBool>) -> bool {
-        self.feed_cancel
-            .as_ref()
-            .is_some_and(|current| current.shares(owner))
-            && !owner.load(Ordering::Relaxed)
+        self.work.owns_feed(owner)
     }
 
     pub(super) fn cancel_feed(&mut self) {
-        self.feed_cancel = None;
-        if self.active_job == Some(ActiveJob::Feed) {
-            self.active_job = None;
-        }
+        self.work.cancel_feed();
     }
 
     pub(super) fn handle_feed(
@@ -46,11 +40,11 @@ impl FeedlessApp {
         if !self.owns_feed(owner) {
             return;
         }
-        if self.active_job == Some(ActiveJob::Feed) {
-            self.active_job = None;
-        }
+        self.work.finish(ActiveJob::Feed);
         match result {
-            Ok((mut feed, selected)) if same_selection(&self.selected_channels, &selected) => {
+            Ok((mut feed, selected))
+                if same_selection(&self.workspace.selected_channels, &selected) =>
+            {
                 if feed.successful_channels == 0 && !selected.is_empty() {
                     logging::warn(
                         "Couldn't refresh any selected channels; keeping the previous feed.",
@@ -58,7 +52,8 @@ impl FeedlessApp {
                 } else {
                     merge_video_metadata(
                         &mut feed.videos,
-                        self.videos
+                        self.workspace
+                            .videos
                             .iter()
                             .map(|video| VideoMetadata {
                                 video_id: video.video_id.clone(),
@@ -67,7 +62,7 @@ impl FeedlessApp {
                             })
                             .collect(),
                     );
-                    self.videos = feed.videos;
+                    self.workspace.videos = feed.videos;
                     self.retain_images();
                     self.notice = None;
                     if feed.failed_channels > 0 {
@@ -92,26 +87,26 @@ impl FeedlessApp {
         selected: &[String],
         videos: Vec<VideoMetadata>,
     ) {
-        if !self.owns_feed(owner) || !same_selection(&self.selected_channels, selected) {
+        if !self.owns_feed(owner) || !same_selection(&self.workspace.selected_channels, selected) {
             return;
         }
-        merge_video_metadata(&mut self.videos, videos);
+        merge_video_metadata(&mut self.workspace.videos, videos);
         self.persist_cache();
     }
 
     pub(super) fn load_feed(&mut self, ctx: &egui::Context) {
-        if self.active_job == Some(ActiveJob::Subscriptions) {
-            self.pending_feed_refresh = true;
+        if self.work.active == Some(ActiveJob::Subscriptions) {
+            self.work.demand_feed_refresh();
             return;
         }
         if self.busy() {
             return;
         }
-        let mut selected: Vec<String> = self.selected_channels.iter().cloned().collect();
+        let mut selected: Vec<String> = self.workspace.selected_channels.iter().cloned().collect();
         selected.sort();
         if selected.is_empty() {
             self.cancel_feed();
-            self.videos.clear();
+            self.workspace.videos.clear();
             self.retain_images();
             self.persist_cache();
             self.set_status(
@@ -123,17 +118,14 @@ impl FeedlessApp {
         self.cancel_feed();
         let cancel = CancelToken::new();
         let cancellation = cancel.shared();
-        let (tx, rx) = mpsc::channel();
-        self.event_rx = Some(rx);
-        self.feed_cancel = Some(cancel);
-        self.active_job = Some(ActiveJob::Feed);
+        let tx = self.work.begin_feed(cancel);
         logging::debug(format!(
             "refreshing the feed for {} channel(s)",
             selected.len()
         ));
         spawn_feed(
-            self.client.clone(),
-            self.session.clone(),
+            self.workspace.client.clone(),
+            self.workspace.session.clone(),
             selected,
             cancellation,
             self.metadata_gate.clone(),
@@ -148,13 +140,13 @@ impl FeedlessApp {
 
     pub(super) fn move_settings_channel(&mut self, channel_id: String, selected: bool) {
         if selected {
-            self.selected_channels.remove(&channel_id);
+            self.workspace.selected_channels.remove(&channel_id);
         } else {
-            self.selected_channels.insert(channel_id);
+            self.workspace.selected_channels.insert(channel_id);
         }
         self.cancel_feed();
-        self.pending_feed_refresh |= self.active_job == Some(ActiveJob::Subscriptions);
-        self.videos.clear();
+        self.work.demand_feed_refresh_if(ActiveJob::Subscriptions);
+        self.workspace.videos.clear();
         self.retain_images();
         self.save_selection();
     }
@@ -165,48 +157,52 @@ impl FeedlessApp {
         }
         self.settings_open = false;
         self.save_selection();
-        self.pending_feed_refresh |= self.active_job == Some(ActiveJob::Login);
+        self.work.demand_feed_refresh_if(ActiveJob::Login);
         self.load_feed(ctx);
     }
 
     pub(super) fn retain_images(&mut self) {
         self.images.retain(
-            self.videos
+            self.workspace
+                .videos
                 .iter()
-                .chain(self.watch_history.iter())
+                .chain(self.workspace.watch_history.iter())
                 .filter_map(video_thumbnail_url)
                 .map(Cow::into_owned)
                 .chain(
-                    self.subscriptions
+                    self.workspace
+                        .subscriptions
                         .iter()
                         .filter_map(|channel| channel.thumbnail_url.clone()),
                 )
-                .chain(self.profile.photo_url.clone()),
+                .chain(self.workspace.profile.photo_url.clone()),
         );
     }
 
     pub(super) fn open_settings(&mut self, ctx: &egui::Context) {
-        if self.settings_open || self.active_job == Some(ActiveJob::Logout) {
+        if self.settings_open || self.work.active == Some(ActiveJob::Logout) {
             return;
         }
         self.profile_open = false;
         self.settings_open = true;
-        if self.client.is_none()
+        if self.workspace.client.is_none()
             || matches!(
-                self.active_job,
+                self.work.active,
                 Some(ActiveJob::Login | ActiveJob::Subscriptions)
             )
         {
             return;
         }
-        let refresh = self.active_job == Some(ActiveJob::Feed);
+        let refresh = self.work.active == Some(ActiveJob::Feed);
         self.cancel_feed();
-        if self.session.is_some() {
+        if self.workspace.session.is_some() {
             self.load_subscriptions(ctx);
         } else {
-            self.login();
+            self.login(ctx);
         }
-        self.pending_feed_refresh |= refresh;
+        if refresh {
+            self.work.demand_feed_refresh();
+        }
     }
 }
 

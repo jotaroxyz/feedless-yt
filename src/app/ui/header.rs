@@ -1,4 +1,4 @@
-use super::super::{FeedlessApp, Screen, HEADER_HEIGHT};
+use super::super::{FeedlessApp, Page, HEADER_HEIGHT};
 use super::icons::{gear_glyph, logout_glyph};
 use super::widgets::{animated_button, avatar, hover_amount};
 use crate::design::tokens::{
@@ -39,7 +39,6 @@ impl FeedlessApp {
                     {
                         self.header_logo = None;
                     }
-                    let playing = self.playing().is_some();
                     let logo = self.header_logo.get_or_insert_with(|| {
                         let image = image::load_from_memory(logo_bytes)
                             .expect("bundled header logo")
@@ -67,14 +66,14 @@ impl FeedlessApp {
                     let logo_size = Vec2::new(LOGO_HEIGHT * logo.aspect_ratio(), LOGO_HEIGHT);
                     let gap = SPACE_XS;
                     let version_width = version.mesh_bounds.width() + gap;
-                    let reserved = if self.screen == Screen::Feed {
+                    let reserved = if !self.page.is_login() {
                         AVATAR + ui.spacing().item_spacing.x
                     } else {
                         0.0
                     };
                     let width = (version_width + logo_size.x + gap + title.mesh_bounds.width())
                         .min((ui.available_width() - reserved).max(0.0));
-                    let back_to_feed = (playing || self.watch_history_open) && ui.is_enabled();
+                    let back_to_feed = self.page.shows_back() && ui.is_enabled();
                     let (brand, response) = ui.allocate_exact_size(
                         Vec2::new(width, title.size().y.max(logo_size.y)),
                         if back_to_feed {
@@ -139,11 +138,10 @@ impl FeedlessApp {
                     }
                     if back_to_feed && response.clicked() {
                         self.close_player();
-                        self.watch_history_open = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                         self.profile_open = false;
                     }
-                    if self.screen != Screen::Feed {
+                    if self.page == Page::Login {
                         self.profile_open = false;
                         return;
                     }
@@ -168,15 +166,22 @@ impl FeedlessApp {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
                 ui.is_enabled(),
-                format!("Profile menu: {}", self.profile.name),
+                format!("Profile menu: {}", self.workspace.profile.name),
             )
         });
         let texture = self
+            .workspace
             .profile
             .photo_url
             .as_deref()
             .and_then(|url| self.images.get(ctx, url));
-        avatar(ui, avatar_rect, texture.as_ref(), &self.profile.name, 16.0);
+        avatar(
+            ui,
+            avatar_rect,
+            texture.as_ref(),
+            &self.workspace.profile.name,
+            16.0,
+        );
         if ui.is_rect_visible(avatar_rect) {
             let amount = hover_amount(ui, response.id, response.hovered());
             let amount = if response.is_pointer_button_down_on() {
@@ -237,7 +242,7 @@ impl FeedlessApp {
                 }
                 ui.add(egui::Separator::default().spacing(SPACE_SM));
                 if profile_menu_button(ui, ProfileMenuAction::Logout, !self.busy()).clicked() {
-                    self.logout();
+                    self.logout(ctx);
                     ui.memory_mut(|memory| memory.close_popup());
                 }
             },
@@ -251,7 +256,7 @@ impl FeedlessApp {
                 None
             };
         }
-        response.on_hover_text(&self.profile.name);
+        response.on_hover_text(&self.workspace.profile.name);
     }
 }
 

@@ -20,12 +20,12 @@ impl FeedlessApp {
                 ui.spinner();
                 ui.label("Waiting for Google sign-in…");
             } else if ui
-                .add_enabled_ui(self.client.is_some(), |ui| {
+                .add_enabled_ui(self.workspace.client.is_some(), |ui| {
                     primary_button(ui, "Log in with Google")
                 })
                 .inner
             {
-                self.login();
+                self.login(ui.ctx());
             }
             ui.add_space(10.0);
             if self.cleanup_pending
@@ -33,7 +33,7 @@ impl FeedlessApp {
                 && secondary_button(ui, "Retry clearing saved data")
             {
                 self.cleanup_pending = false;
-                self.start_logout(None);
+                self.start_logout(ui.ctx(), None);
             }
         });
     }

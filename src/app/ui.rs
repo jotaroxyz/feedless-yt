@@ -11,7 +11,7 @@ mod widgets;
 #[cfg(test)]
 mod tests;
 
-use super::{FeedlessApp, Screen};
+use super::{FeedlessApp, Page};
 use eframe::egui;
 
 #[cfg(all(test, windows))]
@@ -38,7 +38,7 @@ pub(in crate::app::ui) use widgets::{
 
 impl FeedlessApp {
     pub(crate) fn central_panel(&mut self, ctx: &egui::Context) {
-        let feed = self.screen == Screen::Feed && self.playing().is_none();
+        let feed = self.page.keeps_feed_margin();
         let mut frame = egui::Frame::central_panel(&ctx.style());
         if feed {
             frame.inner_margin = egui::Margin::ZERO;
@@ -49,9 +49,9 @@ impl FeedlessApp {
             } else {
                 widgets::status_alerts(ui, self);
             }
-            match self.screen {
-                Screen::Login => self.login_view(ui),
-                Screen::Feed => self.feed_view(ui, ctx),
+            match self.page {
+                Page::Login => self.login_view(ui),
+                _ => self.feed_view(ui, ctx),
             }
         });
     }

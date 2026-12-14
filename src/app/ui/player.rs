@@ -52,7 +52,7 @@ impl FeedlessApp {
         let inner_width =
             (content.width() - egui::style::ScrollStyle::solid().allocated_width()).max(0.0);
         let left_offset = content.left() - available.left();
-        let (same, others) = player_recommendations(&self.videos, video);
+        let (same, others) = player_recommendations(&self.workspace.videos, video);
         let mut retry = false;
         let mut clicked = None;
         ui.scope_builder(
@@ -135,9 +135,11 @@ impl FeedlessApp {
                                                 Vec2::splat(AVATAR),
                                                 egui::Sense::hover(),
                                             );
-                                            let texture =
-                                                creator_photo_url(video, &self.subscriptions)
-                                                    .and_then(|url| self.images.get(ctx, url));
+                                            let texture = creator_photo_url(
+                                                video,
+                                                &self.workspace.subscriptions,
+                                            )
+                                            .and_then(|url| self.images.get(ctx, url));
                                             avatar(
                                                 ui,
                                                 avatar_rect,
@@ -190,8 +192,10 @@ impl FeedlessApp {
                                             ui.label(section_title(heading));
                                             ui.spacing_mut().item_spacing.y = CARD_GAP;
                                             for other in videos.iter() {
-                                                let photo =
-                                                    creator_photo_url(other, &self.subscriptions);
+                                                let photo = creator_photo_url(
+                                                    other,
+                                                    &self.workspace.subscriptions,
+                                                );
                                                 if video_card(
                                                     ui,
                                                     other,
@@ -199,7 +203,7 @@ impl FeedlessApp {
                                                     &mut self.images,
                                                     right_width,
                                                     watched_fraction_for(
-                                                        &self.watch_progress,
+                                                        &self.workspace.watch_progress,
                                                         other,
                                                     ),
                                                 ) {

@@ -1,4 +1,5 @@
 pub(crate) mod app_id;
+pub(crate) mod browser;
 pub(crate) mod framing;
 pub(crate) mod logging;
 pub(crate) mod net;

@@ -1,7 +1,9 @@
 use super::support::{
     playing_state, settings_app, synthetic_path, synthetic_services, synthetic_video,
 };
-use crate::app::{ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Screen};
+use crate::app::{
+    ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Page, Work, Workspace,
+};
 use crate::data::model::{Profile, Subscription};
 use crate::feed::auth::{OAuthClient, Session};
 use crate::platform::storage::{load_state, preferences_path};
@@ -19,19 +21,25 @@ fn opening_settings_refreshes_once_per_open_and_resumes_interrupted_feed_on_fail
     for signed_in in [false, true] {
         for refreshing in [false, true] {
             let mut app = FeedlessApp {
-                client: Some(OAuthClient {
-                    client_id: "synthetic-client".into(),
-                    client_secret: "synthetic-secret".into(),
-                }),
-                session: signed_in.then(|| Session::new("synthetic-session".into())),
-                selected_channels: HashSet::from(["invalid/channel".into()]),
-                videos: vec![synthetic_video("cached")],
-                active_job: refreshing.then_some(ActiveJob::Feed),
-                feed_cancel: refreshing.then(CancelToken::new),
+                workspace: Workspace {
+                    client: Some(OAuthClient {
+                        client_id: "synthetic-client".into(),
+                        client_secret: "synthetic-secret".into(),
+                    }),
+                    session: signed_in.then(|| Session::new("synthetic-session".into())),
+                    selected_channels: HashSet::from(["invalid/channel".into()]),
+                    videos: vec![synthetic_video("cached")],
+                    ..Default::default()
+                },
+                work: Work {
+                    active: refreshing.then_some(ActiveJob::Feed),
+                    feed: refreshing.then(CancelToken::new),
+                    ..Default::default()
+                },
                 services: synthetic_services(),
                 ..Default::default()
             };
-            let cancelled = app.feed_cancel.as_ref().map(CancelToken::shared);
+            let cancelled = app.work.feed.as_ref().map(CancelToken::shared);
             let import = Some(if signed_in {
                 ActiveJob::Subscriptions
             } else {
@@ -40,27 +48,27 @@ fn opening_settings_refreshes_once_per_open_and_resumes_interrupted_feed_on_fail
             app.open_settings(&ctx);
             app.open_settings(&ctx);
             assert!(app.settings_open);
-            assert_eq!(app.active_job, import);
-            assert_eq!(app.pending_feed_refresh, refreshing);
-            assert_eq!(app.videos[0].title, "cached");
+            assert_eq!(app.work.active, import);
+            assert_eq!(app.work.feed_refresh, refreshing);
+            assert_eq!(app.workspace.videos[0].title, "cached");
             if let Some(cancelled) = cancelled {
                 assert!(cancelled.load(Ordering::Relaxed));
             }
             app.poll_events(&ctx);
             let job = refreshing.then_some(ActiveJob::Feed);
-            assert_eq!(app.active_job, job);
-            assert!(!app.pending_feed_refresh);
+            assert_eq!(app.work.active, job);
+            assert!(!app.work.feed_refresh);
             assert!(app.error.as_deref().unwrap().contains("synthetic"));
-            assert_eq!(app.videos[0].title, "cached");
+            assert_eq!(app.workspace.videos[0].title, "cached");
             app.open_settings(&ctx);
-            assert_eq!(app.active_job, job);
+            assert_eq!(app.work.active, job);
             app.close_settings(&ctx);
-            let owner = app.feed_cancel.as_ref().unwrap().shared();
+            let owner = app.work.feed.as_ref().unwrap().shared();
             app.close_settings(&ctx);
             assert!(app.owns_feed(&owner));
             app.open_settings(&ctx);
-            assert_eq!(app.active_job, import);
-            assert!(app.pending_feed_refresh);
+            assert_eq!(app.work.active, import);
+            assert!(app.work.feed_refresh);
             assert!(owner.load(Ordering::Relaxed));
         }
     }
@@ -76,15 +84,22 @@ fn opening_settings_preserves_login_import_and_logout_receivers() {
     ] {
         let (tx, rx) = mpsc::channel();
         let mut app = FeedlessApp {
-            client: Some(OAuthClient {
-                client_id: "synthetic-client".into(),
-                client_secret: "synthetic-secret".into(),
-            }),
-            session: Some(Session::new("synthetic-session".into())),
-            active_job: Some(job),
-            event_rx: Some(rx),
-            pending_feed_refresh: true,
+            workspace: Workspace {
+                client: Some(OAuthClient {
+                    client_id: "synthetic-client".into(),
+                    client_secret: "synthetic-secret".into(),
+                }),
+                session: Some(Session::new("synthetic-session".into())),
+                ..Default::default()
+            },
+            work: Work {
+                active: Some(job),
+                events: Some(rx),
+                feed_refresh: true,
+                ..Default::default()
+            },
             profile_open: true,
+            page: Page::Player,
             playback: Some(playing_state(synthetic_video("playing"))),
             services: synthetic_services(),
             ..Default::default()
@@ -97,15 +112,15 @@ fn opening_settings_preserves_login_import_and_logout_receivers() {
             app.playing().is_some(),
             "settings overlays, never closes, playback"
         );
-        assert_eq!(app.active_job, Some(job));
-        assert!(app.pending_feed_refresh);
+        assert_eq!(app.work.active, Some(job));
+        assert!(app.work.feed_refresh);
         tx.send(Event::Subscriptions(Err("original receiver".into())))
             .expect("opening settings must preserve active work");
         assert!(matches!(
-            app.event_rx.as_ref().unwrap().try_recv().unwrap(),
+            app.work.events.as_ref().unwrap().try_recv().unwrap(),
             Event::Subscriptions(Err(message)) if message == "original receiver"
         ));
-        assert!(app.event_rx.as_ref().unwrap().try_recv().is_err());
+        assert!(app.work.events.as_ref().unwrap().try_recv().is_err());
     }
 }
 
@@ -114,23 +129,29 @@ fn closing_settings_during_login_retains_refresh_through_login_failure() {
     let ctx = egui::Context::default();
     let (tx, rx) = mpsc::channel();
     let mut app = FeedlessApp {
+        workspace: Workspace {
+            selected_channels: HashSet::from(["invalid/channel".into()]),
+            ..Default::default()
+        },
+        work: Work {
+            active: Some(ActiveJob::Login),
+            events: Some(rx),
+            ..Default::default()
+        },
         settings_open: true,
-        active_job: Some(ActiveJob::Login),
-        event_rx: Some(rx),
-        selected_channels: HashSet::from(["invalid/channel".into()]),
         ..Default::default()
     };
     app.close_settings(&ctx);
     assert!(!app.settings_open);
-    assert!(app.pending_feed_refresh);
-    assert_eq!(app.active_job, Some(ActiveJob::Login));
+    assert!(app.work.feed_refresh);
+    assert_eq!(app.work.active, Some(ActiveJob::Login));
     tx.send(Event::LoggedIn(Err("synthetic login failure".into())))
         .unwrap();
     app.poll_events(&ctx);
-    assert!(!app.pending_feed_refresh);
-    assert_eq!(app.active_job, Some(ActiveJob::Feed));
+    assert!(!app.work.feed_refresh);
+    assert_eq!(app.work.active, Some(ActiveJob::Feed));
     assert_eq!(app.error.as_deref(), Some("synthetic login failure"));
-    let refresh = app.feed_cancel.as_ref().unwrap().shared();
+    let refresh = app.work.feed.as_ref().unwrap().shared();
     app.close_settings(&ctx);
     assert!(app.owns_feed(&refresh));
 }
@@ -165,12 +186,18 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
             let old_owner = CancelToken::new();
             let old_cancelled = old_owner.shared();
             let mut app = FeedlessApp {
+                workspace: Workspace {
+                    selected_channels: HashSet::from(["invalid/old".into()]),
+                    videos: vec![synthetic_video("old feed")],
+                    ..Default::default()
+                },
+                work: Work {
+                    active: Some(ActiveJob::Subscriptions),
+                    events: Some(rx),
+                    feed: Some(old_owner),
+                    ..Default::default()
+                },
                 settings_open: true,
-                active_job: Some(ActiveJob::Subscriptions),
-                event_rx: Some(rx),
-                feed_cancel: Some(old_owner),
-                selected_channels: HashSet::from(["invalid/old".into()]),
-                videos: vec![synthetic_video("old feed")],
                 state_path: Some(path.clone()),
                 ..Default::default()
             };
@@ -178,13 +205,13 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
             if !empty {
                 app.move_settings_channel("invalid/latest".into(), false);
             }
-            assert!(app.pending_feed_refresh);
+            assert!(app.work.feed_refresh);
             assert!(old_cancelled.load(Ordering::Relaxed));
-            assert_eq!(app.active_job, Some(ActiveJob::Subscriptions));
+            assert_eq!(app.work.active, Some(ActiveJob::Subscriptions));
             app.close_settings(&ctx);
             app.close_settings(&ctx);
             assert!(!app.settings_open);
-            assert!(app.pending_feed_refresh);
+            assert!(app.work.feed_refresh);
             let result = if success {
                 Ok(vec![Subscription {
                     channel_id: "invalid/latest".into(),
@@ -198,22 +225,22 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
             tx.send(Event::Subscriptions(result))
                 .expect("refresh must preserve the import receiver");
             app.poll_events(&ctx);
-            assert!(!app.pending_feed_refresh);
+            assert!(!app.work.feed_refresh);
             if empty {
                 assert!(!app.busy());
-                assert!(app.videos.is_empty());
+                assert!(app.workspace.videos.is_empty());
                 let saved = load_state(&Some(path.clone())).unwrap();
                 assert!(saved.selected_channels.is_empty());
                 assert!(saved.videos.is_empty());
                 assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
                 assert_eq!(app.error.is_some(), !success);
             } else {
-                assert_eq!(app.active_job, Some(ActiveJob::Feed));
+                assert_eq!(app.work.active, Some(ActiveJob::Feed));
                 assert!(tx.send(Event::Subscriptions(Err("late".into()))).is_err());
-                let owner = app.feed_cancel.as_ref().unwrap().shared();
+                let owner = app.work.feed.as_ref().unwrap().shared();
                 app.load_feed(&ctx);
                 assert!(app.owns_feed(&owner));
-                let rx = app.event_rx.as_ref().unwrap();
+                let rx = app.work.events.as_ref().unwrap();
                 let Event::Feed {
                     owner: received,
                     result,
@@ -239,17 +266,17 @@ fn row_changes_during_import_request_feed_even_if_settings_stay_open() {
     let ctx = egui::Context::default();
     let (tx, rx) = mpsc::channel();
     let mut app = settings_app(3);
-    app.active_job = Some(ActiveJob::Subscriptions);
-    app.event_rx = Some(rx);
+    app.work.active = Some(ActiveJob::Subscriptions);
+    app.work.events = Some(rx);
     app.move_settings_channel("channel-0".into(), true);
     app.move_settings_channel("channel-2".into(), true);
     tx.send(Event::Subscriptions(Err("synthetic import failure".into())))
         .unwrap();
     app.poll_events(&ctx);
     assert!(app.settings_open);
-    assert!(app.selected_channels.is_empty());
-    assert!(app.videos.is_empty());
-    assert!(!app.pending_feed_refresh);
+    assert!(app.workspace.selected_channels.is_empty());
+    assert!(app.workspace.videos.is_empty());
+    assert!(!app.work.feed_refresh);
     assert!(!app.busy());
     assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
     assert_eq!(app.error.as_deref(), Some("synthetic import failure"));
@@ -261,8 +288,8 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
     let directory = synthetic_path("in-main-playback").with_extension("");
     let path = directory.join("state.json");
     let mut app = FeedlessApp {
-        screen: Screen::Feed,
         state_path: Some(path.clone()),
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
@@ -277,7 +304,7 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
         app.playback.is_some() && app.playing().is_some(),
         "settings must overlay the player, not close it"
     );
-    assert!(app.client.is_none());
+    assert!(app.workspace.client.is_none());
     let preferences = preferences_path(&app.state_path).unwrap();
     fs::remove_file(&path).unwrap();
     fs::remove_file(preferences).unwrap();
@@ -286,6 +313,7 @@ fn in_main_playback_persists_and_settings_opens_over_it() {
 #[test]
 fn settings_preserves_player_state_and_logout_clears_it() {
     let mut app = FeedlessApp {
+        page: Page::Player,
         playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
@@ -294,15 +322,15 @@ fn settings_preserves_player_state_and_logout_clears_it() {
     assert!(app.playing().is_some(), "settings must overlay the player");
     let (tx, rx) = mpsc::channel();
     app.playback = Some(playing_state(synthetic_video("example")));
-    app.profile = Profile {
+    app.workspace.profile = Profile {
         name: "Example Channel".into(),
         photo_url: Some("https://example.com/avatar.png".into()),
     };
-    app.event_rx = Some(rx);
+    app.work.events = Some(rx);
     tx.send(Event::LoggedOut(LogoutOutcome::default())).unwrap();
     app.poll_events(&egui::Context::default());
     assert!(app.playing().is_none());
     assert!(!app.settings_open);
-    assert!(app.profile.photo_url.is_none());
-    assert_eq!(app.profile.name, "YouTube");
+    assert!(app.workspace.profile.photo_url.is_none());
+    assert_eq!(app.workspace.profile.name, "YouTube");
 }
