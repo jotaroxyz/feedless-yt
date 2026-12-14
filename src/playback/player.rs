@@ -298,11 +298,14 @@ impl Player {
         if region.is_null() {
             bail!("Cannot clip the playback window");
         }
+        let abandon = |region: windows_sys::Win32::Graphics::Gdi::HRGN| -> Result<()> {
+            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
+            bail!("Cannot clip the playback window")
+        };
         for (x1, y1, x2, y2) in pieces {
             let piece = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2) };
             if piece.is_null() {
-                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
-                bail!("Cannot clip the playback window");
+                return abandon(region);
             }
             let combined = unsafe {
                 windows_sys::Win32::Graphics::Gdi::CombineRgn(
@@ -314,14 +317,12 @@ impl Player {
             };
             unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(piece) };
             if combined == 0 {
-                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
-                bail!("Cannot clip the playback window");
+                return abandon(region);
             }
         }
         let applied = unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, region, 1) };
         if applied == 0 {
-            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
-            bail!("Cannot clip the playback window");
+            return abandon(region);
         }
         Ok(())
     }
