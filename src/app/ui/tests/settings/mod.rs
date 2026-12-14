@@ -123,6 +123,7 @@ fn output_contains(output: &egui::FullOutput, needle: &str) -> bool {
 }
 
 mod cookies;
+mod interaction;
 mod layout;
 mod motion;
 mod theme;

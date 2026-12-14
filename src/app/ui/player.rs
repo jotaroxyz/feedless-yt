@@ -2,7 +2,8 @@ use super::super::format::abbreviated_count;
 use super::super::FeedlessApp;
 use super::card::{video_card, CARD_GAP};
 use super::widgets::{avatar, card_text_job, content_rect, secondary_button, section_title};
-use crate::data::model::{creator_photo_url, watched_fraction_for, Video};
+use crate::app::format::creator_photo_url;
+use crate::data::model::{watched_fraction_for, Video};
 use crate::design::tokens::{AVATAR, FONT_HEADING, FONT_SMALL, RADIUS_MD};
 use eframe::egui::{self, RichText, Vec2};
 

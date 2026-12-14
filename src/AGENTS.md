@@ -7,14 +7,14 @@
 - [lib.rs](lib.rs) is the crate root; [main.rs](main.rs) dispatches native cookie-host/installer startup before the GUI.
 - [app.rs](app.rs) is the shell: `FeedlessApp` fields, `PlaybackState`/`CookieState`/`PresenceState`, `Services`, `set_status`/`new`, the event dispatcher, and `Page`. [app/work.rs](app/work.rs) owns `Work`, `CancelToken`, and `Job`; [app/persistence.rs](app/persistence.rs) owns the latest-wins state writer; [app/workspace.rs](app/workspace.rs) owns account/content state and its `LocalState` mapping.
 - [app/account.rs](app/account.rs) owns credentials/preferences and login/profile/subscription/logout; [app/feed.rs](app/feed.rs) owns feed selection/launch/cancellation and enrichment; [app/playback.rs](app/playback.rs) owns playback state, reports, and progress; [app/presence.rs](app/presence.rs) owns presence snapshots and AFK; [app/cookies.rs](app/cookies.rs) owns Windows connector setup, probes, and the remembered session.
-- [app/popup.rs](app/popup.rs) owns modal stacking and page/overlay gating; [app/format.rs](app/format.rs) owns display formatting; [app/text.rs](app/text.rs) is the only failure-to-copy mapping.
+- [app/popup.rs](app/popup.rs) owns modal stacking and page/overlay gating; [app/format.rs](app/format.rs) owns display formatting and creator-photo lookup; [app/text.rs](app/text.rs) is the only failure-to-copy mapping, split into `feed`/`storage`/`cookies`/`playback`.
 - [app/ui.rs](app/ui.rs) dispatches rendering into `app/ui/` (`feed`, `settings`, `cookies`, `icons`, `player`, `header`, `card`, `widgets`, `login`), with tests under [app/ui/tests.rs](app/ui/tests.rs) and per-view fixtures in `ui/tests/support.rs`; see [app/AGENTS.md](app/AGENTS.md).
 - [design.rs](design.rs)/`design/` owns palettes/fonts ([theme.rs](design/theme.rs)), tokens ([tokens.rs](design/tokens.rs)), and image loading ([images.rs](design/images.rs)).
 - [data.rs](data.rs)/`data/` owns persisted types: [model.rs](data/model.rs) feed/cache/watch shapes and `InvalidVideoId`, [preferences.rs](data/preferences.rs) settings, [auth.rs](data/auth.rs) serialized OAuth client/credentials.
 - [feed.rs](feed.rs)/`feed/` owns authentication ([auth.rs](feed/auth.rs)), videos-only RSS ([rss.rs](feed/rss.rs)), and metadata requests ([youtube.rs](feed/youtube.rs)).
 - [playback.rs](playback.rs)/`playback/` owns media: [stream.rs](playback/stream.rs) with `stream/` (`error.rs`, `extract.rs`, `cookies.rs`, `tracks.rs`, `proxy/`) and Windows [player.rs](playback/player.rs) + [player.html](playback/player.html).
 - [cookies.rs](cookies.rs)/`cookies/` owns the Netscape format ([netscape.rs](cookies/netscape.rs)), the Windows DPAPI session ([cache.rs](cookies/cache.rs)), and the native-messaging connector ([bridge.rs](cookies/bridge.rs) + `bridge/`).
-- [platform.rs](platform.rs)/`platform/` owns host services: framing, logging, HTTP presets, private directories, process execution, the browser table, storage, the Discord app-id validator, and the presence facade (`activity`, `ipc`, `worker`).
+- [platform.rs](platform.rs)/`platform/` owns host services: framing, logging, HTTP presets, private directories, process execution, the browser table, storage (`config`, `app_data`, `credentials`), the Discord app-id validator, and the presence facade (`activity`, `ipc`, `worker`).
 
 ## Local Contracts
 

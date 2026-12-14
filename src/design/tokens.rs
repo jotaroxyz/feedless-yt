@@ -13,6 +13,7 @@ pub(crate) const FONT_DISPLAY: f32 = 27.0;
 pub(crate) const AVATAR: f32 = 42.0;
 pub(crate) const LOGO_HEIGHT: f32 = 27.0;
 pub(crate) const CARD_MIN_WIDTH: f32 = 260.0;
+pub(crate) const CONTENT_WIDTH_SHARE: f32 = 0.8;
 pub(crate) const SETTINGS_MAX_WIDTH: f32 = 720.0;
 pub(crate) const SETTINGS_MAX_HEIGHT: f32 = 640.0;
 

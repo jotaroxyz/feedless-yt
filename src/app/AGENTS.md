@@ -5,8 +5,8 @@
 ## Ownership
 
 - [ui.rs](ui.rs) is the UI module root (central-panel dispatch, test-only re-exports). Rendering is split into `ui/`: [feed.rs](ui/feed.rs) feed, watch-history shelf/page, and grid layout; [settings.rs](ui/settings.rs) settings selection/theme/presence and popup frame; [cookies.rs](ui/cookies.rs) YouTube-cookie section and Windows connect popup; [icons.rs](ui/icons.rs) hand-painted icons; [player.rs](ui/player.rs) player page and recommendations; [header.rs](ui/header.rs) header/profile menu; [card.rs](ui/card.rs) `VideoCardMetrics`/`video_card`/watched bar; [widgets.rs](ui/widgets.rs) shared controls/helpers (`controls`, `layout`, `motion`, `typography`); [login.rs](ui/login.rs) login.
-- [tests.rs](ui/tests.rs) is the rendering-test root with per-view modules (`settings/` split into `theme`, `motion`, `cookies`, `layout`) and fixtures in [tests/support.rs](ui/tests/support.rs); they observe egui responses instead of test-only renderer seams.
-- [format.rs](format.rs) owns display formatting; [popup.rs](popup.rs) owns modal stacking and popup gating; [text.rs](text.rs) owns typed-failure-to-copy mapping; [../app.rs](../app.rs) is the shell (`Page`, state groups, injected `Services`) with coordination in its submodules.
+- [tests.rs](ui/tests.rs) is the rendering-test root with per-view modules (`settings/` split into `theme`, `motion`, `cookies`, `layout`, `interaction`) and fixtures in [tests/support.rs](ui/tests/support.rs); they observe egui responses instead of test-only renderer seams.
+- [format.rs](format.rs) owns display formatting and creator-photo lookup; [popup.rs](popup.rs) owns modal stacking and popup gating; [text.rs](text.rs) owns typed-failure-to-copy mapping (`feed`, `storage`, `cookies`, `playback`); [../app.rs](../app.rs) is the shell (`Page`, state groups, injected `Services`) with coordination in its submodules.
 
 ## Local Contracts
 

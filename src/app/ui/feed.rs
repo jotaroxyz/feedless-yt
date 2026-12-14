@@ -3,7 +3,8 @@ use super::card::{video_card, CARD_GAP, VIDEO_CARD_METRICS};
 use super::widgets::{
     centered, content_rect, empty_state, section_font, show_all_history_button, with_scroll_hover,
 };
-use crate::data::model::{creator_photo_url, watched_fraction_for, Video};
+use crate::app::format::creator_photo_url;
+use crate::data::model::{watched_fraction_for, Video};
 use crate::design::tokens::{CARD_MIN_WIDTH, FONT_HEADING, SPACE_XL};
 use eframe::egui::{self, Vec2};
 

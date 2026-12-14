@@ -1,4 +1,4 @@
-use crate::data::model::{validate_video_id, Video};
+use crate::data::model::{validate_video_id, Subscription, Video};
 use chrono::{DateTime, Utc};
 use std::borrow::Cow;
 use url::Url;
@@ -117,6 +117,16 @@ fn relative_age(published_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     "Just now".into()
 }
 
+pub(crate) fn creator_photo_url<'a>(
+    video: &Video,
+    subscriptions: &'a [Subscription],
+) -> Option<&'a str> {
+    subscriptions
+        .iter()
+        .find(|channel| !video.channel_id.is_empty() && channel.channel_id == video.channel_id)
+        .and_then(|channel| channel.thumbnail_url.as_deref())
+}
+
 pub(crate) fn video_details(video: &Video, now: DateTime<Utc>) -> String {
     let age = relative_age(video.published_at, now);
     match video.view_count {
@@ -128,10 +138,10 @@ pub(crate) fn video_details(video: &Video, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        abbreviated_count, format_duration, format_view_count, initials, relative_age,
-        video_details, video_thumbnail_url,
+        abbreviated_count, creator_photo_url, format_duration, format_view_count, initials,
+        relative_age, video_details, video_thumbnail_url,
     };
-    use crate::data::model::Video;
+    use crate::data::model::{LocalState, Subscription, Video};
     use chrono::{DateTime, Utc};
 
     fn synthetic_video(title: &str) -> Video {
@@ -276,5 +286,36 @@ mod tests {
             video.thumbnail_url = Some(source.into());
             assert_eq!(video_thumbnail_url(&video).unwrap(), source);
         }
+    }
+    #[test]
+    fn creator_photos_match_channel_ids_on_legacy_cache() {
+        let legacy: LocalState = serde_json::from_str(
+            r#"{
+            "videos": [{
+                "video_id": "Abc_-012345", "title": "legacy",
+                "channel_title": "Example channel",
+                "published_at": "2024-01-01T00:00:00Z", "thumbnail_url": null
+            }]
+        }"#,
+        )
+        .unwrap();
+        let mut video = legacy.videos[0].clone();
+        let mut subscriptions = vec![Subscription {
+            channel_id: "different-channel".into(),
+            title: video.channel_title.clone(),
+            description: String::new(),
+            thumbnail_url: Some("https://example.com/creator.png".into()),
+        }];
+        assert!(video.channel_id.is_empty());
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
+        video.channel_id = "channel-a".into();
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
+        subscriptions[0].channel_id = "channel-a".into();
+        assert_eq!(
+            creator_photo_url(&video, &subscriptions),
+            Some("https://example.com/creator.png")
+        );
+        subscriptions[0].thumbnail_url = None;
+        assert!(creator_photo_url(&video, &subscriptions).is_none());
     }
 }

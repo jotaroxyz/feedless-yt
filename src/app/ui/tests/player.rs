@@ -1,4 +1,5 @@
 use super::support::*;
+use crate::design::tokens::CONTENT_WIDTH_SHARE;
 
 #[test]
 fn player_recommendations_take_latest_two_same_channel_and_ten_others() {
@@ -93,7 +94,7 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
         let bounds = app.playback.as_ref().unwrap().bounds.unwrap();
         assert_near(
             content.width(),
-            (size.x / zoom - 16.0).min(monitor / zoom * 0.8),
+            (size.x / zoom - 16.0).min(monitor / zoom * CONTENT_WIDTH_SHARE),
         );
         assert_near(content.center().x, size.x / zoom / 2.0);
         let scroll_width = egui::style::ScrollStyle::solid().allocated_width();

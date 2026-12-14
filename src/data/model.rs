@@ -177,16 +177,6 @@ pub(crate) fn valid_channel_id(channel_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-pub(crate) fn creator_photo_url<'a>(
-    video: &Video,
-    subscriptions: &'a [Subscription],
-) -> Option<&'a str> {
-    subscriptions
-        .iter()
-        .find(|channel| !video.channel_id.is_empty() && channel.channel_id == video.channel_id)
-        .and_then(|channel| channel.thumbnail_url.as_deref())
-}
-
 pub(crate) fn parse_iso_duration(value: &str) -> Option<u64> {
     let input = value.strip_prefix('P')?;
     let (date, time) = input.split_once('T').unwrap_or((input, ""));
@@ -242,9 +232,9 @@ pub(crate) fn sort_videos(items: &mut [Video]) {
 #[cfg(test)]
 mod tests {
     use super::{
-        creator_photo_url, parse_iso_duration, record_watch_progress, resume_position_seconds,
-        sort_videos, watched_fraction, watched_fraction_for, LocalState, Profile, Subscription,
-        Video, WatchProgress, WATCH_HISTORY_LIMIT,
+        parse_iso_duration, record_watch_progress, resume_position_seconds, sort_videos,
+        watched_fraction, watched_fraction_for, LocalState, Profile, Subscription, Video,
+        WatchProgress, WATCH_HISTORY_LIMIT,
     };
     use chrono::{DateTime, Utc};
     use std::collections::BTreeMap;
@@ -274,38 +264,6 @@ mod tests {
         assert_eq!(parse_iso_duration("P1M"), None);
         assert_eq!(parse_iso_duration("P1W"), None);
         assert_eq!(parse_iso_duration("P1Y2M3DT4H"), None);
-    }
-
-    #[test]
-    fn creator_photos_match_channel_ids_on_legacy_cache() {
-        let legacy: LocalState = serde_json::from_str(
-            r#"{
-            "videos": [{
-                "video_id": "Abc_-012345", "title": "legacy",
-                "channel_title": "Example channel",
-                "published_at": "2024-01-01T00:00:00Z", "thumbnail_url": null
-            }]
-        }"#,
-        )
-        .unwrap();
-        let mut video = legacy.videos[0].clone();
-        let mut subscriptions = vec![Subscription {
-            channel_id: "different-channel".into(),
-            title: video.channel_title.clone(),
-            description: String::new(),
-            thumbnail_url: Some("https://example.com/creator.png".into()),
-        }];
-        assert!(video.channel_id.is_empty());
-        assert!(creator_photo_url(&video, &subscriptions).is_none());
-        video.channel_id = "channel-a".into();
-        assert!(creator_photo_url(&video, &subscriptions).is_none());
-        subscriptions[0].channel_id = "channel-a".into();
-        assert_eq!(
-            creator_photo_url(&video, &subscriptions),
-            Some("https://example.com/creator.png")
-        );
-        subscriptions[0].thumbnail_url = None;
-        assert!(creator_photo_url(&video, &subscriptions).is_none());
     }
 
     #[test]
