@@ -136,9 +136,7 @@ impl PlaybackState {
     fn stop(&mut self) {
         self.progress_anchor = None;
         self.job = None;
-        if let Some(media) = self.media.take() {
-            thread::spawn(move || drop(media));
-        }
+        self.media = None;
     }
 }
 
@@ -330,7 +328,9 @@ impl FeedlessApp {
             app.load_feed(&cc.egui_ctx);
         }
         #[cfg(windows)]
-        app.start_cookie_refresh(&cc.egui_ctx);
+        if app.preferences.cookies.uses_connector() {
+            app.start_cookie_refresh(&cc.egui_ctx);
+        }
         app.presence.last_input_at = Some(Instant::now());
         app.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
         app
@@ -386,6 +386,13 @@ impl FeedlessApp {
     fn settings_visible(&self) -> bool {
         self.settings_open || self.settings_visibility > 0.0
     }
+
+    fn refresh_shortcut(&mut self, ctx: &egui::Context) {
+        let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
+        if refresh && feed_shortcuts_enabled(self.page, self.popup_visible()) {
+            self.load_feed(ctx);
+        }
+    }
 }
 
 impl eframe::App for FeedlessApp {
@@ -421,10 +428,7 @@ impl eframe::App for FeedlessApp {
         self.poll_playback(ctx);
         self.images.poll(ctx);
         self.settings_animation(ctx);
-        let refresh = ctx.input(|input| input.key_pressed(egui::Key::F5));
-        if refresh && feed_shortcuts_enabled(self.page, self.modal_visible()) {
-            self.load_feed(ctx);
-        }
+        self.refresh_shortcut(ctx);
         if let Some(state) = &mut self.playback {
             state.bounds = None;
         }
@@ -460,14 +464,14 @@ impl eframe::App for FeedlessApp {
         if self.cookies.check.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
-        if self.busy() || self.playback.is_some() {
+        if self.busy() || self.playback_work() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 }
 
-fn feed_shortcuts_enabled(page: Page, modal_visible: bool) -> bool {
-    !page.is_login() && !modal_visible
+fn feed_shortcuts_enabled(page: Page, popup_visible: bool) -> bool {
+    !page.is_login() && !popup_visible
 }
 
 fn input_has_activity(events: &[egui::Event]) -> bool {

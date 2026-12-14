@@ -426,6 +426,32 @@ fn placeholder_client_is_rejected() {
 }
 
 #[test]
+fn web_oauth_client_is_rejected_with_desktop_client_copy() {
+    let copy =
+        "That OAuth client is a web application. Create a desktop OAuth client and try again.";
+    for input in [
+        r#"{
+          "web": {
+            "client_id": "test.apps.googleusercontent.com",
+            "client_secret": "test-secret"
+          }
+        }"#,
+        r#"{"web": {"client_id": "test.apps.googleusercontent.com"}}"#,
+    ] {
+        let error = parse_client(input).expect_err("web client must not be accepted");
+        assert_eq!(text_of(&error), copy);
+    }
+    let both = r#"{
+          "installed": {"client_id": "installed-id", "client_secret": "installed-secret"},
+          "web": {"client_id": "web-id", "client_secret": "web-secret"}
+        }"#;
+    assert_eq!(
+        parse_client(both).expect("installed block wins").client_id,
+        "installed-id"
+    );
+}
+
+#[test]
 fn client_loader_reads_a_valid_synthetic_file() {
     let path = synthetic_path("valid");
     fs::write(

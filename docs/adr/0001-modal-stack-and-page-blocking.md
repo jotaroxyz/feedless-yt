@@ -22,8 +22,8 @@ would dim the page twice and the first window would sit above the second backdro
   (`UiBuilder::disabled`, not `ui.set_enabled`), so the dimmed window does not
   double-dim its own content.
 - the page behind a modal keeps painting but receives no input.
-- `ModalSizing::Fixed` takes a caller-measured position and size;
-  `ModalSizing::Centered` takes a width and lets the content set the height, so the
-  popup re-centers when a worker result lands.
+- a modal window is centered on the viewport, takes a viewport-bounded width, and
+  lets the content set its height, so it re-centers when a worker result lands
+  without a second layout pass.
 - the settings fade animation is seeded closed before the first opening; the update and
   the popup share one animation tick, so the popup never renders a tick behind.

@@ -13,8 +13,9 @@ fail extraction.
 - `has_valid` fully loads and validates the cache: a stale or corrupt file never
   reads as connected.
 - the successful setup/probe snapshot is stored as the one-time setup extract; every
-  live playback snapshot replaces it; a startup refresh replaces it again only when
-  the default browser process is already running. that refresh is silent, never
+  live playback snapshot replaces it; a startup refresh replaces it again only while
+  `ConnectedBrowser` is the selected source and Edge, Chrome, or Brave already runs.
+  that refresh is silent, never
   launches a browser, and leaves status and cache alone on failure.
 - a valid remembered session is preferred on each playback. a miss or connector
   unavailability falls back to a live snapshot.

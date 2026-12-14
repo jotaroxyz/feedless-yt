@@ -478,9 +478,22 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     assert.equal(audio.paused, true);
     assert.equal(els.popupDim.style.opacity, "1");
     assert.equal(els.stage.style.pointerEvents, "none");
+    const count = prefix => messages.filter(message => message.startsWith(prefix)).length;
+    const paused = [count("feedless:fullscreen"), count("feedless:refresh-feed")];
+    key("F5");
+    key("Enter", { altKey: true });
+    assert.deepEqual([count("feedless:fullscreen"), count("feedless:refresh-feed")], paused);
+    assert.equal(els.stage.classes.has("fullscreen"), true);
     page.window.feedlessSetPopupPaused(false);
     assert.equal(els.popupDim.style.opacity, "0");
     assert.equal(els.stage.style.pointerEvents, "");
+    key("F5");
+    key("Enter", { altKey: true });
+    assert.deepEqual(
+        [count("feedless:fullscreen"), count("feedless:refresh-feed")],
+        [paused[0] + 1, paused[1] + 1]
+    );
+    assert.equal(els.stage.classes.has("fullscreen"), false);
 });
 
 test("held transport ignores media errors until released", async () => {

@@ -215,8 +215,8 @@ pub(crate) fn merge_video_metadata(videos: &mut [Video], metadata: Vec<VideoMeta
         .collect();
     for video in videos {
         if let Some(item) = metadata.get(&video.video_id) {
-            video.duration = item.duration;
-            video.view_count = item.view_count;
+            video.duration = item.duration.or(video.duration);
+            video.view_count = item.view_count.or(video.view_count);
         }
     }
 }
@@ -232,9 +232,9 @@ pub(crate) fn sort_videos(items: &mut [Video]) {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_iso_duration, record_watch_progress, resume_position_seconds, sort_videos,
-        watched_fraction, watched_fraction_for, LocalState, Profile, Subscription, Video,
-        WatchProgress, WATCH_HISTORY_LIMIT,
+        merge_video_metadata, parse_iso_duration, record_watch_progress, resume_position_seconds,
+        sort_videos, watched_fraction, watched_fraction_for, LocalState, Profile, Subscription,
+        Video, VideoMetadata, WatchProgress, WATCH_HISTORY_LIMIT,
     };
     use chrono::{DateTime, Utc};
     use std::collections::BTreeMap;
@@ -387,6 +387,30 @@ mod tests {
         assert_eq!(history.len(), WATCH_HISTORY_LIMIT);
         assert!(!progress.contains_key("halfway1234"));
         assert_eq!(progress.len(), WATCH_HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn metadata_merge_keeps_cached_values_for_absent_fields() {
+        let mut videos = vec![synthetic_video("cached")];
+        videos[0].duration = Some(120);
+        videos[0].view_count = Some(1_000);
+        let item = |video_id: &str, duration, view_count| VideoMetadata {
+            video_id: video_id.into(),
+            duration,
+            view_count,
+        };
+        merge_video_metadata(&mut videos, vec![item("Abc_-012345", None, None)]);
+        assert_eq!(videos[0].duration, Some(120));
+        assert_eq!(videos[0].view_count, Some(1_000));
+        merge_video_metadata(&mut videos, vec![item("Abc_-012345", Some(60), None)]);
+        assert_eq!(videos[0].duration, Some(60));
+        assert_eq!(videos[0].view_count, Some(1_000));
+        merge_video_metadata(&mut videos, vec![item("Abc_-012345", Some(30), Some(25))]);
+        assert_eq!(videos[0].duration, Some(30));
+        assert_eq!(videos[0].view_count, Some(25));
+        merge_video_metadata(&mut videos, vec![item("unrelated11", Some(1), Some(1))]);
+        assert_eq!(videos[0].duration, Some(30));
+        assert_eq!(videos[0].view_count, Some(25));
     }
 
     #[test]

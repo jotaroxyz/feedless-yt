@@ -11,7 +11,7 @@ requests fresh YouTube cookies from your signed-in browser before each video. th
 
 keep the extension enabled in one browser profile. the connector reconnects automatically while that browser runs. after restarting the browser, connection recovery can take up to 30 seconds. cookies are requested on demand and are not saved by the extension. on each native connection, the first cookie request triggers a single invisible, best-effort GET to YouTube home with credentials included, cache disabled, redirects blocked, and a five-second abort; its body is discarded. a failed or slow request does not prevent the cookie read. this can initialize existing browser cookies, but cannot sign in or guarantee YouTube accepts the session.
 
-Feedless keeps the validated session in a Windows current-user DPAPI-encrypted file — stored by the setup connection check, refreshed by every live playback snapshot, and silently refreshed again at startup when your default browser is already running (the browser is never launched for this) — for up to seven days and no longer than the cookies' own expiry, so routine playback does not need the browser open. on a cache miss or unavailable connector it requests a fresh live snapshot, and if extraction with the saved session fails it retries once with a live snapshot. cancellation never uses the cache. YouTube can revoke or reject cookies at any time, so reconnect and sign in again if playback stops working.
+Feedless keeps the validated session in a Windows current-user DPAPI-encrypted file — stored by the setup connection check, refreshed by every live playback snapshot, and silently refreshed again at startup while `Connected browser` is the selected source and Edge, Chrome, or Brave is already running (the browser is never launched for this) — for up to seven days and no longer than the cookies' own expiry, so routine playback does not need the browser open. on a cache miss or unavailable connector it requests a fresh live snapshot, and if extraction with the saved session fails it retries once with a live snapshot. cancellation never uses the cache. YouTube can revoke or reject cookies at any time, so reconnect and sign in again if playback stops working.
 
 ## Repair or remove
 
@@ -22,7 +22,7 @@ Feedless keeps the validated session in a Windows current-user DPAPI-encrypted f
 
 ## Command line
 
-`feedless-yt.exe --install-cookie-bridge` installs the bundled extension and registers the native host without opening the app. files live under `%LOCALAPPDATA%\jotaroxyz\feedless-yt\browser-connector`. registration is per user under the Edge and Chrome `NativeMessagingHosts\com.feedless_yt.cookies` registry entries; Brave uses Chrome's entry.
+`feedless-yt.exe --install-cookie-bridge` installs the bundled extension and registers the native host without opening the app. files live under `%LOCALAPPDATA%\jotaroxyz\feedless-yt\browser-connector`. registration is per user under the `NativeMessagingHosts\com.feedless_yt.cookies` entries of `HKCU\Software\Microsoft\Edge`, `HKCU\Software\Google\Chrome`, and `HKCU\Software\BraveSoftware\Brave-Browser`.
 
 ## Data flow
 

@@ -209,6 +209,7 @@ fn settings_cookies_show_only_status_and_reconnect() {
         egui::Shape::Circle(circle) if circle.radius == 7.0 && circle.stroke.color == ctx.style().visuals.error_fg_color
     )));
     assert!(output_contains(&output, "synthetic detail"));
+    settings_frame(&ctx, &mut app, size, vec![]);
     let refresh = cookie_refresh(&ctx);
     assert_eq!(refresh.rect.size(), Vec2::splat(24.0));
     assert!(fully_visible(&refresh));

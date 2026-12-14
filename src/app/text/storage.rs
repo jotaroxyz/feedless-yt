@@ -4,6 +4,10 @@ pub(crate) fn storage(error: &StorageError) -> String {
     match error {
         StorageError::ClientJson => "OAuth client JSON is not valid JSON".into(),
         StorageError::ClientMissingBlock => "JSON must contain an installed or web client".into(),
+        StorageError::ClientWebApplication => {
+            "That OAuth client is a web application. Create a desktop OAuth client and try again."
+                .into()
+        }
         StorageError::ClientPlaceholder => {
             "Replace the placeholder client id and secret in the OAuth client JSON".into()
         }

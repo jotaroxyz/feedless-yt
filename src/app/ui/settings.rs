@@ -262,20 +262,17 @@ impl FeedlessApp {
         if !self.settings_visible() {
             return;
         }
-        let screen = ctx.screen_rect();
         let frame = settings_window_frame(&ctx.style());
-        let size = (screen.size() - Vec2::splat(24.0) - frame.total_margin().sum())
-            .min(Vec2::new(SETTINGS_MAX_WIDTH, SETTINGS_MAX_HEIGHT))
-            .max(Vec2::splat(1.0));
+        let margins = frame.total_margin().sum();
+        let width = (ctx.screen_rect().width() - 24.0 - margins.x).clamp(1.0, SETTINGS_MAX_WIDTH);
+        let max_height =
+            (ctx.screen_rect().height() - 24.0 - margins.y).clamp(1.0, SETTINGS_MAX_HEIGHT);
         let id = egui::Id::new("settings_popup");
-        let measured_size = egui::containers::AreaState::load(ctx, id)
-            .map(|state| state.rect().size())
-            .unwrap_or(size + frame.total_margin().sum());
         #[cfg(windows)]
         let inert = !self.settings_open || self.cookie_popup_open();
         #[cfg(not(windows))]
         let inert = !self.settings_open;
-        let popup = super::super::popup::show_modal(
+        super::super::popup::show_modal(
             ctx,
             super::super::popup::ModalSpec {
                 window_id: id,
@@ -284,10 +281,7 @@ impl FeedlessApp {
                 level: super::super::popup::ModalLevel::Base,
                 opacity: self.settings_visibility,
                 frame: frame.multiply_with_opacity(self.settings_visibility),
-                sizing: super::super::popup::ModalSizing::Fixed {
-                    pos: screen.center() - measured_size * 0.5,
-                    size,
-                },
+                width,
             },
             |ui| {
                 ui.multiply_opacity(self.settings_visibility);
@@ -296,19 +290,18 @@ impl FeedlessApp {
                         disabled: inert,
                         ..Default::default()
                     },
-                    |ui| {
-                        ui.set_min_width(size.x);
-                        self.settings_view(ui, ctx);
-                    },
+                    |ui| self.settings_view(ui, ctx, max_height),
                 );
             },
         );
-        if popup.is_some_and(|popup| (popup.response.rect.size() - measured_size).length() > 0.1) {
-            ctx.request_discard("center settings using its measured content height");
-        }
     }
 
-    pub(in crate::app::ui) fn settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(in crate::app::ui) fn settings_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        max_height: f32,
+    ) {
         let close = ui
             .horizontal(|ui| {
                 let width = ui.available_width();
@@ -335,9 +328,15 @@ impl FeedlessApp {
             ctx.request_repaint();
         }
         ui.add_space(SPACE_MD);
+        let scroll_top = ui.cursor().top();
+        let scroll_max = (max_height - (scroll_top - ui.max_rect().top())).max(1.0);
         ui.scope_builder(
             egui::UiBuilder {
                 disabled: !self.settings_open,
+                max_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(ui.max_rect().left(), scroll_top),
+                    Vec2::new(ui.available_width(), scroll_max),
+                )),
                 ..Default::default()
             },
             |ui| {
@@ -454,7 +453,7 @@ impl FeedlessApp {
                                 if enabled && self.presence.app_id.is_none() {
                                     ui.label(
                                         RichText::new(
-                                            "Set FEEDLESS_DISCORD_APP_ID in .env or add discord_app_id.json beside the app",
+                                            "Add discord_app_id.json beside the app to enable Discord Rich Presence.",
                                         )
                                             .weak(),
                                     );

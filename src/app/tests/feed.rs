@@ -224,7 +224,10 @@ fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
     .unwrap();
     app.poll_events(&egui::Context::default());
     assert_eq!(app.workspace.videos[0].title, "previous");
-    assert!(app.notice.is_none());
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Couldn't refresh any channel. Showing the videos already loaded.")
+    );
 
     merge_video_metadata(
         &mut app.workspace.videos,
@@ -239,6 +242,66 @@ fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
         &app.workspace.selected_channels,
         &["another-channel".into()]
     ));
+}
+
+#[test]
+fn partial_feed_failure_reports_channels_and_later_success_clears_notice() {
+    let (tx, rx) = mpsc::channel();
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
+    let mut app = FeedlessApp {
+        workspace: Workspace {
+            selected_channels: HashSet::from(["channel-a".into(), "channel-b".into()]),
+            videos: vec![synthetic_video("previous")],
+            ..Default::default()
+        },
+        work: Work {
+            events: Some(rx),
+            sender: Some(tx.clone()),
+            active: Some(ActiveJob::Feed),
+            feed: Some(owner),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let selected = vec!["channel-a".into(), "channel-b".into()];
+    tx.send(Event::Feed {
+        owner: cancellation,
+        result: Ok((
+            rss::FeedResult {
+                videos: vec![synthetic_video("refreshed")],
+                successful_channels: 1,
+                failed_channels: 1,
+            },
+            selected.clone(),
+        )),
+    })
+    .unwrap();
+    app.poll_events(&egui::Context::default());
+    assert_eq!(app.workspace.videos[0].title, "refreshed");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("1 channel couldn't be refreshed.")
+    );
+
+    let owner = CancelToken::new();
+    let cancellation = owner.shared();
+    app.work.feed = Some(owner);
+    app.work.active = Some(ActiveJob::Feed);
+    tx.send(Event::Feed {
+        owner: cancellation,
+        result: Ok((
+            rss::FeedResult {
+                videos: vec![synthetic_video("refreshed")],
+                successful_channels: 2,
+                failed_channels: 0,
+            },
+            selected,
+        )),
+    })
+    .unwrap();
+    app.poll_events(&egui::Context::default());
+    assert!(app.notice.is_none());
 }
 
 #[test]

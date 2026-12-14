@@ -235,7 +235,7 @@ fn settings_row_changes_and_close_refresh_after_import_using_latest_selection() 
                 let saved = load_state(&Some(path.clone())).unwrap();
                 assert!(saved.selected_channels.is_empty());
                 assert!(saved.videos.is_empty());
-                assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+                assert!(app.notice.is_none());
                 assert_eq!(app.error.is_some(), !success);
             } else {
                 assert_eq!(app.work.active, Some(ActiveJob::Feed));
@@ -285,7 +285,7 @@ fn row_changes_during_import_request_feed_even_if_settings_stay_open() {
     assert!(app.workspace.videos.is_empty());
     assert!(!app.work.feed_refresh);
     assert!(!app.busy());
-    assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+    assert!(app.notice.is_none());
     assert_eq!(app.error.as_deref(), Some("synthetic import failure"));
 }
 

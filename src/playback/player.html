@@ -601,7 +601,7 @@ if (typeof module !== "undefined" && module.exports) {
         if (event.key === "F5") {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (!event.repeat) send("feedless:refresh-feed");
+            if (!popupPaused && !event.repeat) send("feedless:refresh-feed");
         } else if (event.key === "Escape") {
             if (menuOpen) {
                 event.preventDefault();
@@ -612,7 +612,7 @@ if (typeof module !== "undefined" && module.exports) {
             }
         } else if (event.altKey && event.key === "Enter") {
             event.preventDefault();
-            if (!event.repeat) setFullscreen(!fullscreen);
+            if (!popupPaused && !event.repeat) setFullscreen(!fullscreen);
         } else if (event.target === seek || event.target === volumeSlider) {
             return;
         } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {

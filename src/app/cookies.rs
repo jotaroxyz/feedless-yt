@@ -183,7 +183,7 @@ fn remember_session(session_path: &Option<std::path::PathBuf>, bytes: &[u8], can
 fn default_cookie_snapshot(
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<u8>>, crate::cookies::bridge::Failure> {
-    if !crate::cookies::bridge::default_browser_running(cancel) {
+    if !crate::cookies::bridge::connector_browser_running(cancel) {
         return Ok(None);
     }
     crate::cookies::bridge::snapshot_result(cancel).map(Some)

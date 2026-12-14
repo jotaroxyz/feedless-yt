@@ -137,7 +137,6 @@ impl FeedlessApp {
         };
         let card_height = VIDEO_CARD_METRICS.height(ctx, width);
         let has_history = !history_videos.is_empty();
-        let history_row_height = card_height;
         let history_heading = ui.painter().layout_no_wrap(
             "Watch history".into(),
             section_font(FONT_HEADING),
@@ -156,7 +155,7 @@ impl FeedlessApp {
         .flatten()
         .sum();
         let history_block = if has_history {
-            history_row_height + CARD_GAP
+            card_height + CARD_GAP
         } else {
             0.0
         };
@@ -205,7 +204,7 @@ impl FeedlessApp {
                                 ui.label(history_heading.clone());
                                 let history_bottom = FEED_PADDING
                                     + history_heading.size().y
-                                    + history_row_height
+                                    + card_height
                                     + CARD_GAP;
                                 if viewport.max.y > FEED_PADDING && viewport.min.y < history_bottom
                                 {
@@ -248,10 +247,7 @@ impl FeedlessApp {
                                         }
                                     });
                                 } else {
-                                    ui.allocate_space(Vec2::new(
-                                        available_width,
-                                        history_row_height,
-                                    ));
+                                    ui.allocate_space(Vec2::new(available_width, card_height));
                                 }
                                 ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
                             }

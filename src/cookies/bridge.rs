@@ -15,7 +15,7 @@ pub(crate) use host::startup;
 #[cfg(windows)]
 pub(crate) use install::install_and_open;
 #[cfg(windows)]
-pub(crate) use probe::default_browser_running;
+pub(crate) use probe::connector_browser_running;
 pub(crate) use protocol::{BridgeResult, Failure};
 
 #[derive(Debug)]

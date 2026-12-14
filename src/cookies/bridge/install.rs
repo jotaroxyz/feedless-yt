@@ -64,6 +64,7 @@ pub(super) fn install(cancel: &AtomicBool) -> Result<Installation, CookieError> 
     for browser in [
         r"HKCU\Software\Microsoft\Edge",
         r"HKCU\Software\Google\Chrome",
+        r"HKCU\Software\BraveSoftware\Brave-Browser",
     ] {
         let mut command = crate::platform::process::system_command("reg.exe")?;
         command
@@ -86,10 +87,12 @@ pub(super) fn install(cancel: &AtomicBool) -> Result<Installation, CookieError> 
 
 #[cfg(windows)]
 pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<(), CookieError> {
+    use crate::platform::browser::{default_source, Browser};
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
     };
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let installation = install(cancel)?;
     #[allow(clippy::zombie_processes)]
     let launch = |command: &mut Command| -> Result<(), CookieError> {
@@ -97,7 +100,7 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<(), CookieError> {
             return Err(CookieError::Cancelled);
         }
         command
-            .creation_flags(0x0800_0000)
+            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -110,10 +113,32 @@ pub(crate) fn install_and_open(cancel: &AtomicBool) -> Result<(), CookieError> {
         Command::new(PathBuf::from(root).join("explorer.exe"))
             .arg(format!("/select,{}", installation.manifest.display())),
     )?;
-    let mut extensions = crate::platform::process::system_command("rundll32.exe")?;
-    let _ = launch(extensions.args([
-        "url.dll,FileProtocolHandler",
-        "microsoft-edge:edge://extensions",
-    ]));
+    let extensions = default_source(cancel)
+        .ok()
+        .and_then(|source| Browser::from_source(&source))
+        .and_then(|browser| match browser {
+            Browser::Chrome => Some((browser, "chrome://extensions")),
+            Browser::Brave => Some((browser, "brave://extensions")),
+            _ => None,
+        });
+    let mut command = match extensions {
+        Some((browser, url)) => {
+            let program = browser
+                .executable()
+                .unwrap_or_else(|| PathBuf::from(browser.image_name()));
+            let mut command = Command::new(program);
+            command.arg(url);
+            command
+        }
+        None => {
+            let mut command = crate::platform::process::system_command("rundll32.exe")?;
+            command.args([
+                "url.dll,FileProtocolHandler",
+                "microsoft-edge:edge://extensions",
+            ]);
+            command
+        }
+    };
+    let _ = launch(&mut command);
     Ok(())
 }

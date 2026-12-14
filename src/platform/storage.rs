@@ -25,6 +25,7 @@ pub(crate) enum ConfigKind {
 pub(crate) enum StorageError {
     ClientJson,
     ClientMissingBlock,
+    ClientWebApplication,
     ClientPlaceholder,
     ClientEmpty,
     ExecutablePath {

@@ -1,11 +1,14 @@
+#[cfg(any(windows, test))]
+use crate::platform::browser::Browser;
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 
+#[cfg(windows)]
+const TASKLIST_OUTPUT_LIMIT: usize = 64 * 1024;
+
 #[cfg(any(windows, test))]
-pub(crate) fn browser_image_name(
-    source: &crate::data::preferences::CookieSource,
-) -> Option<&'static str> {
-    crate::platform::browser::Browser::from_source(source).map(|browser| browser.image_name())
+pub(super) fn connector_browser_images() -> [&'static str; 3] {
+    [Browser::Chrome, Browser::Edge, Browser::Brave].map(Browser::image_name)
 }
 
 #[cfg(any(windows, test))]
@@ -16,18 +19,25 @@ pub(super) fn tasklist_has_image(output: &str, image: &str) -> bool {
         .any(|name| name.trim_matches('"').eq_ignore_ascii_case(image))
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn tasklist_has_connector_browser(output: &str) -> bool {
+    connector_browser_images()
+        .into_iter()
+        .any(|image| tasklist_has_image(output, image))
+}
+
 #[cfg(windows)]
-pub(crate) fn default_browser_running(cancel: &AtomicBool) -> bool {
-    let Ok(source) = crate::platform::browser::default_source(cancel) else {
-        return false;
-    };
-    let Some(image) = browser_image_name(&source) else {
-        return false;
-    };
+pub(crate) fn connector_browser_running(cancel: &AtomicBool) -> bool {
     let Ok(mut command) = crate::platform::process::system_command("tasklist.exe") else {
         return false;
     };
-    command.args(["/FO", "CSV", "/NH", "/FI", &format!("IMAGENAME eq {image}")]);
-    crate::platform::process::run_system_command_captured(&mut command, cancel)
-        .is_ok_and(|output| tasklist_has_image(&output, image))
+    command.args(["/FO", "CSV", "/NH"]);
+    let Ok(captured) = crate::platform::process::run_system_command_captured(
+        &mut command,
+        cancel,
+        TASKLIST_OUTPUT_LIMIT,
+    ) else {
+        return false;
+    };
+    tasklist_has_connector_browser(&captured)
 }

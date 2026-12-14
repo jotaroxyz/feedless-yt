@@ -108,6 +108,25 @@ fn one_drained_pass_keeps_the_newest_report_of_each_kind() {
 }
 
 #[test]
+fn repaint_work_requires_a_pending_job_or_an_open_player() {
+    let mut app = FeedlessApp {
+        page: Page::Player,
+        playback: Some(playing_state(synthetic_video("playing"))),
+        ..Default::default()
+    };
+    assert!(
+        !app.playback_work(),
+        "a failed or finished page repaints on demand only"
+    );
+    let cancel = CancelToken::new();
+    let (_tx, rx) = mpsc::channel();
+    app.playback.as_mut().unwrap().job = Some(Job::new(cancel, rx));
+    assert!(app.playback_work(), "a pending job polls for its reply");
+    app.playback = None;
+    assert!(!app.playback_work());
+}
+
+#[test]
 fn replaced_stream_results_cannot_override_the_current_request() {
     let ctx = egui::Context::default();
     let mut app = FeedlessApp {

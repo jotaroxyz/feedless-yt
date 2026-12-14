@@ -46,8 +46,13 @@ impl FeedlessApp {
                 if same_selection(&self.workspace.selected_channels, &selected) =>
             {
                 if feed.successful_channels == 0 && !selected.is_empty() {
-                    logging::warn(
-                        "Couldn't refresh any selected channels; keeping the previous feed.",
+                    logging::debug(format!(
+                        "feed refresh failed for {} selected channel(s); keeping the previous feed",
+                        selected.len()
+                    ));
+                    self.set_status(
+                        Status::Notice,
+                        "Couldn't refresh any channel. Showing the videos already loaded.",
                     );
                 } else {
                     merge_video_metadata(
@@ -64,13 +69,17 @@ impl FeedlessApp {
                     );
                     self.workspace.videos = feed.videos;
                     self.retain_images();
-                    self.notice = None;
-                    if feed.failed_channels > 0 {
-                        logging::warn(format!(
-                            "{} channel{} couldn't be refreshed.",
-                            feed.failed_channels,
-                            if feed.failed_channels == 1 { "" } else { "s" }
-                        ));
+                    if feed.failed_channels == 0 {
+                        self.notice = None;
+                    } else {
+                        self.set_status(
+                            Status::Notice,
+                            format!(
+                                "{} channel{} couldn't be refreshed.",
+                                feed.failed_channels,
+                                if feed.failed_channels == 1 { "" } else { "s" }
+                            ),
+                        );
                     }
                     self.error = None;
                     self.persist_cache();
@@ -108,11 +117,8 @@ impl FeedlessApp {
             self.cancel_feed();
             self.workspace.videos.clear();
             self.retain_images();
+            self.notice = None;
             self.persist_cache();
-            self.set_status(
-                Status::Notice,
-                "Choose channels in Settings to build your feed.",
-            );
             return;
         }
         self.cancel_feed();

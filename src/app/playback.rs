@@ -1,6 +1,6 @@
-use super::{monitor_pixels, spawn_worker, text, CancelToken, FeedlessApp, Job, Page, Status};
 #[cfg(windows)]
-use super::{PlaybackState, HEADER_HEIGHT};
+use super::{feed_shortcuts_enabled, PlaybackState, HEADER_HEIGHT};
+use super::{monitor_pixels, spawn_worker, text, CancelToken, FeedlessApp, Job, Page, Status};
 #[cfg(windows)]
 use crate::data::model::record_watch_progress;
 #[cfg(windows)]
@@ -21,6 +21,21 @@ impl FeedlessApp {
         self.playback
             .as_ref()
             .and_then(|state| state.video.as_ref())
+    }
+
+    pub(super) fn playback_work(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.playback
+                .as_ref()
+                .is_some_and(|state| state.job.is_some() || state.player.is_some())
+        }
+        #[cfg(not(windows))]
+        {
+            self.playback
+                .as_ref()
+                .is_some_and(|state| state.job.is_some())
+        }
     }
 
     pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
@@ -224,9 +239,17 @@ impl FeedlessApp {
             let volume = newest_volume(&events);
             for event in events {
                 match event {
-                    player::PlayerEvent::Refresh => self.load_feed(ctx),
+                    player::PlayerEvent::Refresh => {
+                        if feed_shortcuts_enabled(self.page, self.popup_visible()) {
+                            self.load_feed(ctx);
+                        }
+                    }
                     player::PlayerEvent::Fullscreen(value) => {
-                        if fullscreen == Some(value) {
+                        if self.popup_visible() {
+                            let playback = self.playback.as_ref();
+                            let current = playback.is_some_and(|state| state.fullscreen);
+                            self.set_fullscreen(current);
+                        } else if fullscreen == Some(value) {
                             self.set_fullscreen(value);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(value));
                         }

@@ -511,12 +511,8 @@ fn settings_pass(
         },
         |ctx| {
             app.settings_animation(ctx);
+            app.refresh_shortcut(ctx);
             let visibility = app.settings_visibility;
-            if ctx.input(|input| input.key_pressed(egui::Key::F5))
-                && super::super::super::feed_shortcuts_enabled(app.page, app.modal_visible())
-            {
-                app.load_feed(ctx);
-            }
             app.header(ctx);
             app.central_panel(ctx);
             app.settings_popup(ctx);

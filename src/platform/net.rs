@@ -33,11 +33,11 @@ pub(crate) fn http_client(preset: HttpPreset) -> reqwest::Result<Client> {
             .build(),
         HttpPreset::Images => Client::builder()
             .timeout(Duration::from_secs(10))
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
             .redirect(Policy::custom(|attempt| {
                 if attempt.url().scheme() != "https" {
                     attempt.error("image redirects must use HTTPS")
-                } else if attempt.previous().len() > 10 {
+                } else if attempt.previous().len() >= 5 {
                     attempt.error("too many image redirects")
                 } else {
                     attempt.follow()

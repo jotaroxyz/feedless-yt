@@ -33,12 +33,6 @@ impl ModalLevel {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ModalSizing {
-    Fixed { pos: egui::Pos2, size: Vec2 },
-    Centered { width: f32 },
-}
-
 fn backdrop(ctx: &egui::Context, id: Id, level: ModalLevel, opacity: f32) {
     let screen = ctx.screen_rect();
     egui::Area::new(id)
@@ -68,7 +62,7 @@ pub(super) struct ModalSpec<'a> {
     pub(super) level: ModalLevel,
     pub(super) opacity: f32,
     pub(super) frame: egui::Frame,
-    pub(super) sizing: ModalSizing,
+    pub(super) width: f32,
 }
 
 pub(super) fn show_modal<R>(
@@ -87,15 +81,10 @@ pub(super) fn show_modal<R>(
         .collapsible(false)
         .resizable(false)
         .movable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(spec.frame);
-    let window = match spec.sizing {
-        ModalSizing::Fixed { pos, size } => window.fixed_pos(pos).fixed_size(size),
-        ModalSizing::Centered { .. } => window.anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO),
-    };
     window.show(ctx, |ui| {
-        if let ModalSizing::Centered { width } = spec.sizing {
-            ui.set_width(width);
-        }
+        ui.set_width(spec.width);
         add_contents(ui)
     })
 }

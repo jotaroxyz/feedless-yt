@@ -54,9 +54,9 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                 assert_eq!(calls.get(), 7);
                 let message = outcome.message().unwrap_or_default();
                 for (failed, text) in [
-                    (remote_failure, "remote error"),
-                    (cache_failure, "cache error"),
-                    (credential_failure, "credential error"),
+                    (remote_failure, "Google revocation failed"),
+                    (cache_failure, "Could not clear local app data"),
+                    (credential_failure, "Could not clear saved sign-in"),
                 ] {
                     assert_eq!(message.contains(text), failed);
                 }

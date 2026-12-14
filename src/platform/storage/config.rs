@@ -11,7 +11,7 @@ pub(super) fn parse_client(input: &str) -> Result<OAuthClient> {
     #[derive(Deserialize)]
     struct File {
         installed: Option<Installed>,
-        web: Option<Installed>,
+        web: Option<serde_json::Value>,
     }
     #[derive(Deserialize)]
     struct Installed {
@@ -19,10 +19,11 @@ pub(super) fn parse_client(input: &str) -> Result<OAuthClient> {
         client_secret: String,
     }
     let file: File = serde_json::from_str(input).map_err(|_| StorageError::ClientJson)?;
-    let value = file
-        .installed
-        .or(file.web)
-        .ok_or(StorageError::ClientMissingBlock)?;
+    let value = match (file.installed, file.web) {
+        (Some(installed), _) => installed,
+        (None, Some(_)) => return Err(StorageError::ClientWebApplication),
+        (None, None) => return Err(StorageError::ClientMissingBlock),
+    };
     if value.client_id.contains("YOUR_CLIENT") || value.client_secret.contains("YOUR_CLIENT") {
         return Err(StorageError::ClientPlaceholder);
     }

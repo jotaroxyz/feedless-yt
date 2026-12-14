@@ -1,6 +1,6 @@
 # Discord Rich Presence assets
 
-upload these files to your Discord application's Rich Presence assets in the Developer Portal, with the asset names exactly as keys in `src/presence.rs`:
+upload these files to your Discord application's Rich Presence assets in the Developer Portal, with the asset names exactly as keys in `src/platform/presence.rs`:
 
 | asset key | file |
 | --- | --- |

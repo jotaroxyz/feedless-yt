@@ -145,7 +145,7 @@ pub(super) fn priority_change(prev: &Option<Option<Activity>>, next: &Option<Act
     }
 }
 
-fn video_timestamps(video: &VideoSnap, _now_ms: i64) -> Option<Timestamps> {
+fn video_timestamps(video: &VideoSnap) -> Option<Timestamps> {
     match video.anchor {
         Some(anchor) if anchor.paused => None,
         Some(anchor) => {
@@ -178,7 +178,7 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
             activity_type: ACTIVITY_TYPE_WATCHING,
             details: non_empty_truncated(&video.title),
             state: non_empty_truncated(&video.channel),
-            timestamps: video_timestamps(video, snapshot.now_ms),
+            timestamps: video_timestamps(video),
             assets: Some(Assets {
                 large_image: Some(logo_key(snapshot.dark).into()),
                 large_text: Some("Now watching".into()),

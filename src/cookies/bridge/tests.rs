@@ -26,7 +26,7 @@ use super::framing::{read_file, read_frame, tick, write_frame};
 #[cfg(windows)]
 use super::host::single_host;
 use super::host::{serve, NativePort};
-use super::probe::{browser_image_name, tasklist_has_image};
+use super::probe::{connector_browser_images, tasklist_has_connector_browser, tasklist_has_image};
 use super::protocol::{
     netscape, BridgeResult, BrowserCookie, Descriptor, Failure, NativeMessage, COOKIE_COUNT_LIMIT,
     DESCRIPTOR_LIMIT, MESSAGE_LIMIT, POLL,
@@ -149,26 +149,11 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn browser_image_names_map_named_sources_only() {
-    use crate::data::preferences::CookieSource;
+fn connector_images_cover_edge_chrome_and_brave_only() {
     assert_eq!(
-        browser_image_name(&CookieSource::Chrome),
-        Some("chrome.exe")
+        connector_browser_images(),
+        ["chrome.exe", "msedge.exe", "brave.exe"]
     );
-    assert_eq!(browser_image_name(&CookieSource::Edge), Some("msedge.exe"));
-    assert_eq!(browser_image_name(&CookieSource::Brave), Some("brave.exe"));
-    assert_eq!(
-        browser_image_name(&CookieSource::Firefox),
-        Some("firefox.exe")
-    );
-    for source in [
-        CookieSource::DefaultBrowser,
-        CookieSource::ConnectedBrowser,
-        CookieSource::File(std::path::PathBuf::new()),
-        CookieSource::None,
-    ] {
-        assert_eq!(browser_image_name(&source), None);
-    }
 }
 
 #[test]
@@ -186,6 +171,20 @@ fn tasklist_csv_output_detects_the_image_name() {
         "chrome.exe"
     ));
     assert!(!tasklist_has_image("", "chrome.exe"));
+}
+
+#[test]
+fn tasklist_csv_output_detects_any_connector_browser() {
+    let output = "\"firefox.exe\",\"1234\",\"Console\",\"1\",\"1,234 K\"\r\n\"svchost.exe\",\"1\",\"Services\",\"0\",\"1 K\"\r\n";
+    assert!(!tasklist_has_connector_browser(output));
+    for image in connector_browser_images() {
+        let running = format!("{output}\"{image}\",\"2\",\"Console\",\"1\",\"1 K\"\r\n");
+        assert!(tasklist_has_connector_browser(&running), "missed {image}");
+    }
+    assert!(!tasklist_has_connector_browser(
+        "INFO: No tasks are running which match the specified criteria.\r\n"
+    ));
+    assert!(!tasklist_has_connector_browser(""));
 }
 
 #[test]

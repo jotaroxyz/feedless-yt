@@ -9,7 +9,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 - connector: edge, chrome, or brave profile signed in to youtube; the extension loaded once per [browser connector setup](browser-connector/README.md).
 - playback: `yt-dlp` beside the exe or on PATH, its supported javascript runtime, edge webview2 runtime.
 - discord: user-owned app id (`discord_app_id.json` beside the exe or embedded), portal assets uploaded under the exact keys in [assets/discord/README.md](assets/discord/README.md), discord desktop client running.
-- app data: `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on windows, `~/.local/share/jotaroxyz/feedless-yt` on linux (`state.json`, `preferences.json`, `youtube-cookies.dpapi`, `logs/`). for first-run checks, close the app and delete `preferences.json` (or its `cookie_setup_completed` key).
+- app data: `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on windows, `~/.local/share/jotaroxyz/feedless-yt` on linux (`state.json`, `preferences.json`, `logs/`, and the saved session `browser-connector\youtube-cookies.dpapi`). for first-run checks, close the app and delete `preferences.json` (or its `cookie_setup_completed` key).
 
 ## oauth sign-in (all platforms)
 
@@ -21,7 +21,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 ## browser connector (windows only)
 
 - `connector-1` — with `cookie_setup_completed` false (fresh install, or right after a logout), start the app and sign in. expected: the login view itself shows no popup; once signed in, the modal `Connect your browser` popup appears with the numbered steps, no `Close`, `Continue` disabled; clicking the backdrop, pressing `Escape`, and pressing `F5` leave it open.
-- `connector-2` — click `Connect browser…`. expected: explorer opens the extension folder and your browser's extensions page, the button reads `Connecting…`, and `com.feedless_yt.cookies` appears under HKCU `NativeMessagingHosts` for Edge and Chrome.
+- `connector-2` — click `Connect browser…`. expected: explorer opens the extension folder and your browser's extensions page, the button reads `Connecting…`, and `com.feedless_yt.cookies` appears under HKCU `NativeMessagingHosts` for Edge, Chrome, and Brave (`Software\Microsoft\Edge`, `Software\Google\Chrome`, `Software\BraveSoftware\Brave-Browser`).
 - `connector-3` — load the unpacked folder once (developer mode, load unpacked) in a profile signed in to youtube, then click `Check connection`. expected: `Checking…` with a rotating arc, then green `Connected`; `Continue` enables; clicking it closes the popup and Settings shows `Connected` under `YouTube cookies`.
 - `connector-4` — status states on the indicator: signed out of youtube in that profile, click the refresh icon beside `YouTube cookies`. expected: red `Not connected` with the probe failure as detail; after signing in, refresh. expected: green `Connected`.
 - `connector-5` — click `Re-connect browser` in Settings. expected: the same popup reopens with a `Close` button; `Close` returns to Settings and the saved source is unchanged.
@@ -36,9 +36,9 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 
 ## saved session (windows only)
 
-- `session-1` — close the browser completely, then play a video. expected: playback starts, Settings shows green `Connection via saved session`, `youtube-cookies.dpapi` exists in app data, and the session log records `Using the remembered browser session.`
-- `session-2` — delete `youtube-cookies.dpapi` with the browser still closed, then play. expected: error alert that the browser is not connected ("Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.") with `Retry playback` on the player page; Settings keeps the selected source.
-- `session-3` — with the browser running, note the `youtube-cookies.dpapi` modification time, restart the app, wait a minute. expected: the file is rewritten without launching a browser and the session log records `refreshed the remembered browser session at startup`.
+- `session-1` — close the browser completely, then play a video. expected: playback starts, Settings shows green `Connection via saved session`, `browser-connector\youtube-cookies.dpapi` exists in app data, and the session log records `Using the remembered browser session.`
+- `session-2` — delete `browser-connector\youtube-cookies.dpapi` with the browser still closed, then play. expected: error alert that the browser is not connected ("Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.") with `Retry playback` on the player page; Settings keeps the selected source.
+- `session-3` — the startup refresh only runs while the source is `Connected browser` and a connector-capable browser (Edge, Chrome, or Brave) is already running. with that source selected and such a browser running, note the `browser-connector\youtube-cookies.dpapi` modification time, restart the app, wait a minute. expected: the file is rewritten without launching a browser and the session log records `remembered the browser session`.
 - `session-4` — failed-extraction retry has no direct trigger; check it after any failure that reports the saved session. expected: exactly one live snapshot retry per attempt, then playback or an error alert, and one `remembered browser session failed extraction; retrying with a live connector snapshot` line per attempt in the session log.
 
 ## logout cleanup (all platforms)
@@ -47,7 +47,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 - `logout-2` — inspect app data after logout. expected: `state.json` and `preferences.json` are gone, so watch history, watched bars, progress, channel selection, theme, volume, cookie source, and the Discord switch do not return on the next sign-in.
 - `logout-3` — open Windows Credential Manager. expected: no `feedless-yt` entry for `google-session`; on linux the keyring entry is gone as well.
 - `logout-4` — restart the app. expected: the app waits at the login view with defaults (locked dark-violet theme, 100% volume, default browser cookies, Discord presence off) and `preferences.json` does not reappear until a setting changes.
-- `logout-5` — check that `youtube-cookies.dpapi` is gone from app data. signing in again reopens the `Connect your browser` popup because the setup flag went with `preferences.json`; the installed extension and its native messaging registration remain.
+- `logout-5` — check that `browser-connector\youtube-cookies.dpapi` is gone from app data. signing in again reopens the `Connect your browser` popup because the setup flag went with `preferences.json`; the installed extension and its native messaging registration remain.
 
 ## discord rich presence (windows)
 
@@ -55,7 +55,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 - `presence-2` — open Settings. expected: the state becomes `In settings` (animated dots).
 - `presence-3` — play a video. expected: a watching activity with the title as details and the channel as state, `Now watching` as large hover text, the padded theme badge as small image, and the theme hover text as small hover text.
 - `presence-4` — leave the app idle for 5 minutes without touching keyboard, mouse, or window. expected: a `Sleeping` state (animated dots) with the crescent-moon small image and `Idle` small hover text; any input restores `Scrolling` within a second.
-- `presence-5` — switch presence off. expected: the activity disappears from your profile within a second; with the switch on and no app id, the hint `Set FEEDLESS_DISCORD_APP_ID in .env or add discord_app_id.json beside the app` is shown.
+- `presence-5` — switch presence off. expected: the activity disappears from your profile within a second; with the switch on and no app id, the hint `Add discord_app_id.json beside the app to enable Discord Rich Presence.` is shown.
 
 ## platform matrix
 

@@ -262,8 +262,9 @@ pub(crate) fn run_system_command(
 pub(crate) fn run_system_command_captured(
     command: &mut Command,
     cancel: &AtomicBool,
+    stdout_limit: usize,
 ) -> Result<String, CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), 8192, 8192)?;
+    let output = capture(command, cancel, Duration::from_secs(5), stdout_limit, 8192)?;
     if !output.success {
         return Err(CommandError::Exited);
     }

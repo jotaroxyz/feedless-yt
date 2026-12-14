@@ -224,15 +224,14 @@ fn settings_rows_save_immediately_and_close_refreshes_once_including_empty_selec
     settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
     assert!(!app.busy());
-    assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
-    app.notice = None;
+    assert!(app.notice.is_none());
     app.open_settings(&ctx);
     for _ in 0..20 {
         settings_frame(&ctx, &mut app, size, vec![]);
     }
     settings_click(&ctx, &mut app, settings_close(&ctx).rect.center());
     assert!(!app.settings_open);
-    assert!(app.notice.as_deref().unwrap().contains("Choose channels"));
+    assert!(app.notice.is_none());
     fs::remove_file(path).unwrap();
 }
 

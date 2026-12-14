@@ -6,14 +6,19 @@ use crate::platform::process::CommandError;
 #[cfg(windows)]
 use super::playback::command;
 
+const SETUP_CANCELLED: &str = "Browser connector setup cancelled";
+
 pub(crate) fn cookie(error: &CookieError) -> String {
     match error {
         CookieError::Bridge(failure) => cookie_failure(*failure),
+        CookieError::Protect(ProtectError::Cancelled) => SETUP_CANCELLED.into(),
         CookieError::Protect(error) => protect(error),
         #[cfg(windows)]
         CookieError::Command(CommandError::Exited) => {
             "Windows could not register the browser connector for the current user".into()
         }
+        #[cfg(windows)]
+        CookieError::Command(CommandError::Cancelled) => SETUP_CANCELLED.into(),
         #[cfg(windows)]
         CookieError::Command(error) => command(error),
         CookieError::AppDataDirectory => "Cannot locate the browser connector app data directory".into(),
@@ -21,7 +26,7 @@ pub(crate) fn cookie(error: &CookieError) -> String {
         CookieError::CreateExtensionFolder => {
             "Cannot create the browser connector extension folder".into()
         }
-        CookieError::Cancelled => "Browser connector setup cancelled".into(),
+        CookieError::Cancelled => SETUP_CANCELLED.into(),
         CookieError::InstallFiles => {
             "Cannot install the bundled browser connector files".into()
         }

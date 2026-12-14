@@ -49,7 +49,7 @@ impl FeedlessApp {
                 level: super::super::popup::ModalLevel::over(self.settings_visible()),
                 opacity: 1.0,
                 frame,
-                sizing: super::super::popup::ModalSizing::Centered { width },
+                width,
             },
             |ui| {
                 status_alerts(ui, self);
@@ -64,7 +64,7 @@ impl FeedlessApp {
                 ui.add_space(SPACE_SM);
                 for step in [
                     "1. Click Connect browser below. Feedless registers its connector and opens the extension folder and your browser's extensions page.",
-                    "2. In that browser, enable Developer mode, click Load unpacked, and select the opened extension folder.",
+                    "2. In that browser, open edge://extensions (Edge), chrome://extensions (Chrome), or brave://extensions (Brave), enable Developer mode, click Load unpacked, and select the opened extension folder.",
                     "3. Sign in to YouTube in that browser profile, if you aren't signed in already.",
                     "4. Click Check connection. When it reports Connected, you can continue.",
                 ] {

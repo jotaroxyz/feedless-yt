@@ -1,10 +1,13 @@
 use crate::data::preferences::CookieSource;
 
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
+
 #[cfg(windows)]
 use std::{sync::atomic::AtomicBool, time::Duration};
 
 #[cfg(windows)]
-use super::process::{capture, system_command, CommandError};
+use super::process::{capture, run_system_command_captured, system_command, CommandError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Browser {
@@ -69,6 +72,44 @@ impl Browser {
             Self::Brave => "brave.exe",
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn executable(self) -> Option<PathBuf> {
+        ["HKCU", "HKLM"].into_iter().find_map(|hive| {
+            let mut command = system_command("reg.exe").ok()?;
+            command.args([
+                "query",
+                &format!(r"{hive}\{APP_PATHS_KEY}\{}", self.image_name()),
+                "/ve",
+            ]);
+            let output = run_system_command_captured(
+                &mut command,
+                &AtomicBool::new(false),
+                APP_PATH_OUTPUT_LIMIT,
+            )
+            .ok()?;
+            app_path_from_query_output(&output)
+        })
+    }
+}
+
+#[cfg(windows)]
+const APP_PATHS_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+
+#[cfg(windows)]
+const APP_PATH_OUTPUT_LIMIT: usize = 8192;
+
+#[cfg(any(windows, test))]
+pub(crate) fn app_path_from_query_output(output: &str) -> Option<PathBuf> {
+    output.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("(Default)")?.trim();
+        let value = value.strip_prefix("REG_SZ")?.trim().trim_matches('"');
+        if value.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(value))
+        }
+    })
 }
 
 #[cfg(windows)]
@@ -126,8 +167,9 @@ pub(crate) fn default_source(_: &AtomicBool) -> Result<CookieSource, DetectionEr
 
 #[cfg(test)]
 mod tests {
-    use super::Browser;
+    use super::{app_path_from_query_output, Browser};
     use crate::data::preferences::CookieSource;
+    use std::path::PathBuf;
 
     #[test]
     fn prog_ids_and_image_names_map_named_browsers() {
@@ -141,6 +183,10 @@ mod tests {
             assert_eq!(Browser::from_source(&browser.source()), Some(browser));
         }
         assert_eq!(Browser::from_prog_id("OtherHTML"), None);
+        assert_eq!(Browser::Chrome.image_name(), "chrome.exe");
+        assert_eq!(Browser::Edge.image_name(), "msedge.exe");
+        assert_eq!(Browser::Firefox.image_name(), "firefox.exe");
+        assert_eq!(Browser::Brave.image_name(), "brave.exe");
         for source in [
             CookieSource::DefaultBrowser,
             CookieSource::ConnectedBrowser,
@@ -148,6 +194,42 @@ mod tests {
             CookieSource::None,
         ] {
             assert_eq!(Browser::from_source(&source), None);
+        }
+    }
+
+    #[test]
+    fn app_paths_query_output_resolves_the_default_value() {
+        let output = "\r\nHKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\r\n    (Default)    REG_SZ    C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\r\n    Path    REG_SZ    C:\\Program Files\\Google\\Chrome\\Application\r\n\r\n";
+        assert_eq!(
+            app_path_from_query_output(output),
+            Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ))
+        );
+    }
+
+    #[test]
+    fn app_paths_query_output_unquotes_the_default_value() {
+        let output = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\brave.exe\r\n    (Default)    REG_SZ    \"C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\r\n";
+        assert_eq!(
+            app_path_from_query_output(output),
+            Some(PathBuf::from(
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+            ))
+        );
+    }
+
+    #[test]
+    fn app_paths_query_output_ignores_errors_and_empty_values() {
+        for output in [
+            "",
+            "\r\n",
+            "ERROR: The system was unable to find the specified registry key or value.\r\n",
+            "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\r\n    (Default)    REG_SZ\r\n",
+            "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\r\n    (Default)    REG_SZ    \"\"\r\n",
+            "    Path    REG_SZ    C:\\Program Files\\Google\\Chrome\\Application\r\n",
+        ] {
+            assert_eq!(app_path_from_query_output(output), None, "{output:?}");
         }
     }
 }
