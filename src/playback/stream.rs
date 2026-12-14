@@ -9,15 +9,20 @@ pub(crate) use error::{
 };
 
 use std::{
-    fs::OpenOptions,
-    io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     time::Duration,
 };
+
+#[cfg(windows)]
+use std::fs::OpenOptions;
+#[cfg(windows)]
+use std::io::Write;
+#[cfg(windows)]
+use std::path::Path;
 
 use reqwest::{cookie::Jar, redirect::Policy, Client};
 
@@ -185,12 +190,13 @@ impl CookiePlan {
     }
 }
 
+#[cfg(windows)]
 enum CookieFileWrite {
     Create,
-    #[cfg(windows)]
     Replace,
 }
 
+#[cfg(windows)]
 fn write_cookie_file(
     path: &Path,
     bytes: &[u8],
@@ -202,7 +208,6 @@ fn write_cookie_file(
             .create_new(true)
             .open(path)
             .map_err(|_| CookieSourceError::FileCreate)?,
-        #[cfg(windows)]
         CookieFileWrite::Replace => OpenOptions::new()
             .write(true)
             .truncate(true)
@@ -356,7 +361,7 @@ mod tests {
     use serde_json::json;
     use std::{
         fs,
-        io::{self, Cursor},
+        io::{self, Cursor, Write},
         path::PathBuf,
         process::Command,
         thread,

@@ -38,7 +38,9 @@ pub(crate) enum CookieSourceError {
     FileInvalid,
     ValueInvalid,
     DomainInvalid,
+    #[cfg(windows)]
     FileCreate,
+    #[cfg(windows)]
     FileWrite,
     Connector(bridge::Failure),
 }

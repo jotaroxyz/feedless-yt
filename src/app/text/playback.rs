@@ -79,7 +79,9 @@ fn cookie_source(error: &CookieSourceError) -> String {
             "Invalid playback cookie value; export a fresh Netscape file in Cookies settings".into()
         }
         CookieSourceError::DomainInvalid => "Invalid cookie domain in Netscape file".into(),
+        #[cfg(windows)]
         CookieSourceError::FileCreate => "Cannot create the private playback cookie file".into(),
+        #[cfg(windows)]
         CookieSourceError::FileWrite => "Cannot write the private playback cookie file".into(),
         CookieSourceError::Connector(failure) => cookie_failure(*failure),
     }
