@@ -8,6 +8,8 @@
 
 ## Local Contracts
 
+- `AppPublisher=jotaroxyz` matches the exe's `CompanyName` in [assets/icon.rc](../assets/icon.rc).
+
 - `DistDir` defaults to `..\dist` in the script and the workflow passes the absolute staged path; `AppVersion` has no default — [feedless.iss](feedless.iss) aborts without `/DAppVersion`, and the workflow derives it from the tag (leading `v` stripped) or, for non-tag runs, from the `^version` line in `Cargo.toml`, failing when absent. install is per-user (`{localappdata}\jotaroxyz\feedless-yt`, lowest privileges, x64compatible) — the same dir as the app-data dir, so uninstall removes only installed files and leaves state/logs/caches. the dir page is disabled (`DisableDirPage=yes`, `DefaultDirName` fixed): the path is read-only info on the shortcuts page and in the ready memo, not user-editable. note: `/DIR=` on the command line still wins in Inno Setup (there is no supported way to override it from [Code]); interactive users cannot change it.
 - `WebView2Loader.dll` (x64, from `webview2-com-sys` build output) must sit beside `feedless-yt.exe` in `dist/` and in `{app}`; GNU builds do not embed it.
 - shortcuts are a custom [Code] page (`Additional Shortcuts`, after the welcome page since the dir page is disabled): both checkboxes on one page — `Add to Start` (checked by default → `{autoprograms}\Feedless`) and `Create a Desktop Shortcut` (unchecked by default → `{autodesktop}\Feedless`); no `[Tasks]`/program-group page. postinstall launch is unchecked.

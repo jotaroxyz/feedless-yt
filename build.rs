@@ -80,11 +80,28 @@ fn validate_secrets(secrets: &BTreeMap<String, String>) {
     }
 }
 
+fn version_resource_params() -> [String; 2] {
+    let numeric: Vec<String> = [
+        "CARGO_PKG_VERSION_MAJOR",
+        "CARGO_PKG_VERSION_MINOR",
+        "CARGO_PKG_VERSION_PATCH",
+    ]
+    .iter()
+    .map(|key| std::env::var(key).expect("cargo sets package version components"))
+    .collect();
+    let text = std::env::var("CARGO_PKG_VERSION").expect("cargo sets package version");
+    [
+        format!("FEEDLESS_VERSION={},0", numeric.join(",")),
+        format!("FEEDLESS_VERSION_TEXT=\"{text}\""),
+    ]
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=src/platform/app_id.rs");
     println!("cargo:rerun-if-changed=.env");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     for key in SECRET_KEYS {
         println!("cargo:rerun-if-env-changed={key}");
     }
@@ -94,7 +111,7 @@ fn main() {
         println!("cargo:rustc-env={key}={value}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile("assets/icon.rc", embed_resource::NONE)
+        embed_resource::compile("assets/icon.rc", version_resource_params())
             .manifest_required()
             .expect("compile Windows icon resources");
     }

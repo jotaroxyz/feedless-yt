@@ -13,7 +13,7 @@
 - preserve transparent, centered, aspect-correct theme variants and synchronized window/executable icon artwork; [README.md](README.md) owns source mapping, dimensions, tool requirements and regeneration instructions.
 - `discord/logo_light.png` copies `header-logo-dark.png` and `discord/logo_dark.png` copies `header-logo.png` (light/dark artwork swapped for portal keys); `discord/sleeping.png` is a generated 512×512 transparent crescent. regenerate the logo copies from the header logos whenever they change; [discord/README.md](discord/README.md) owns portal/upload and app-id instructions.
 - preserve the user-provided svg originals byte-for-byte.
-- keep `icon.rc` icon-only so the toolchain manifest remains intact.
+- `icon.rc` carries `1 ICON` plus the `1 VERSIONINFO` block (`CompanyName` `jotaroxyz`, version text passed by [../build.rs](../build.rs) from `CARGO_PKG_VERSION*`); never add a manifest so the toolchain manifest stays intact.
 
 ## work guidance
 

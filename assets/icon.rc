@@ -1,1 +1,29 @@
 1 ICON "assets/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION FEEDLESS_VERSION
+PRODUCTVERSION FEEDLESS_VERSION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "jotaroxyz"
+      VALUE "FileDescription", "Feedless"
+      VALUE "FileVersion", FEEDLESS_VERSION_TEXT
+      VALUE "InternalName", "feedless-yt"
+      VALUE "OriginalFilename", "feedless-yt.exe"
+      VALUE "ProductName", "Feedless"
+      VALUE "ProductVersion", FEEDLESS_VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

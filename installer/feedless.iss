@@ -19,7 +19,7 @@
 [Setup]
 AppId={{6240905C-58DF-4385-81AF-6B77390B8105}
 AppName=Feedless
-AppPublisher=Feedless
+AppPublisher=jotaroxyz
 AppVersion={#AppVersion}
 DefaultDirName={localappdata}\jotaroxyz\feedless-yt
 PrivilegesRequired=lowest

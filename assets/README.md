@@ -29,4 +29,5 @@ every icon size is sampled independently from that master. supersampling keeps
 curves and small details clean; runtime header mipmaps support stable minification.
 
 normal builds use checked-in assets without python, converters or svg sources.
-`icon.rc` adds only icons, leaving the toolchain's Windows manifest intact.
+`icon.rc` adds icons and version info (`CompanyName=jotaroxyz`); it embeds no
+manifest, leaving the toolchain's Windows manifest intact.
