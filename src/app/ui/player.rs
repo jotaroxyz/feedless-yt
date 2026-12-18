@@ -1,6 +1,7 @@
 use super::super::format::abbreviated_count;
 use super::super::FeedlessApp;
 use super::card::{feed_card, CARD_GAP};
+use super::feed::{grid_layout, FEED_PADDING};
 use super::widgets::{avatar, card_text_job, content_rect, secondary_button, section_title};
 use crate::app::format::creator_photo_url;
 use crate::data::model::Video;
@@ -59,9 +60,11 @@ impl FeedlessApp {
     ) {
         let available = ui.available_rect_before_wrap();
         let content = content_rect(available, ctx);
-        let inner_width =
-            (content.width() - egui::style::ScrollStyle::solid().allocated_width()).max(0.0);
-        let left_offset = content.left() - available.left();
+        let inner_width = (content.width()
+            - egui::style::ScrollStyle::solid().allocated_width()
+            - 2.0 * FEED_PADDING)
+            .max(0.0);
+        let left_offset = content.left() - available.left() + FEED_PADDING;
         let (same, others) = player_recommendations(&self.workspace.videos, video);
         let mut retry = false;
         let mut clicked = None;
@@ -78,7 +81,7 @@ impl FeedlessApp {
                     .max_height(content.height())
                     .show(ui, |ui| {
                         let inner = egui::Rect::from_min_size(
-                            ui.max_rect().min + Vec2::new(left_offset, 0.0),
+                            ui.max_rect().min + Vec2::new(left_offset, FEED_PADDING),
                             Vec2::new(inner_width, ui.max_rect().height()),
                         );
                         let body = ui.scope_builder(
@@ -89,6 +92,7 @@ impl FeedlessApp {
                                 let width = ui.available_width().max(0.0);
                                 let left_width = (width - CARD_GAP).max(0.0) * LEFT_SHARE;
                                 let right_width = (width - CARD_GAP - left_width).max(0.0);
+                                ui.spacing_mut().item_spacing.y = CARD_GAP;
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = CARD_GAP;
                                     ui.vertical(|ui| {
@@ -109,7 +113,10 @@ impl FeedlessApp {
                                             };
                                         let height = (left_width * MEDIA_ASPECT.1 / MEDIA_ASPECT.0)
                                             .min(
-                                                (content.height() - title.size().y - reserve)
+                                                (content.height()
+                                                    - 2.0 * FEED_PADDING
+                                                    - title.size().y
+                                                    - reserve)
                                                     .max(0.0),
                                             );
                                         let (slot, _) = ui.allocate_exact_size(
@@ -203,30 +210,59 @@ impl FeedlessApp {
                                     });
                                     ui.vertical(|ui| {
                                         ui.set_width(right_width);
+                                        ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
+                                        ui.label(section_title("Want more?"));
                                         ui.spacing_mut().item_spacing.y = CARD_GAP;
-                                        for (heading, videos) in
-                                            [("Want more?", &same), ("For you", &others)]
-                                        {
-                                            ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
-                                            ui.label(section_title(heading));
-                                            ui.spacing_mut().item_spacing.y = CARD_GAP;
-                                            for other in videos.iter() {
+                                        for other in same.iter() {
+                                            if feed_card(
+                                                ui,
+                                                other,
+                                                &self.workspace,
+                                                &mut self.images,
+                                                right_width,
+                                            ) {
+                                                clicked = Some((*other).clone());
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.spacing_mut().item_spacing.y = TITLE_CARD_GAP;
+                                ui.label(section_title("For you"));
+                                if !others.is_empty() {
+                                    let (columns, card_width) = grid_layout(width);
+                                    let grid_state =
+                                        ui.make_persistent_id(egui::Id::new("player_for_you_grid"));
+                                    let resized = ui.data_mut(|data| {
+                                        let previous = data
+                                            .get_temp_mut_or_insert_with(grid_state, || card_width);
+                                        std::mem::replace(previous, card_width) != card_width
+                                    });
+                                    if resized {
+                                        ctx.request_discard("player card size changed");
+                                    }
+                                    egui::Grid::new("player_for_you_grid")
+                                        .num_columns(columns)
+                                        .spacing(Vec2::splat(CARD_GAP))
+                                        .show(ui, |ui| {
+                                            for (index, other) in others.iter().enumerate() {
                                                 if feed_card(
                                                     ui,
                                                     other,
                                                     &self.workspace,
                                                     &mut self.images,
-                                                    right_width,
+                                                    card_width,
                                                 ) {
                                                     clicked = Some((*other).clone());
                                                 }
+                                                if (index + 1) % columns == 0 {
+                                                    ui.end_row();
+                                                }
                                             }
-                                        }
-                                    });
-                                });
+                                        });
+                                }
                             },
                         );
-                        ui.expand_to_include_rect(body.response.rect);
+                        ui.expand_to_include_rect(body.response.rect.expand(FEED_PADDING));
                     });
             },
         );

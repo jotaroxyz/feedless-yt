@@ -42,7 +42,7 @@ fn player_recommendations_take_latest_two_same_channel_and_ten_others() {
 }
 
 #[test]
-fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_the_right() {
+fn player_layout_shares_the_feed_cap_and_spans_for_you_across_the_page() {
     for (size, monitor, zoom) in [
         (Vec2::new(760.0, 624.0), 1920.0, 1.0),
         (Vec2::new(1920.0, 1080.0), 1920.0, 1.0),
@@ -71,73 +71,47 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
             playback: Some(playing_state(videos[0].clone())),
             ..Default::default()
         };
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size / zoom)),
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .monitor_size = Some(Vec2::new(monitor / zoom, 2160.0 / zoom));
-        let mut measured = None;
-        let output = ctx.run(input, |ctx| {
-            app.header(ctx);
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let available = ui.available_rect_before_wrap();
-                let content = super::content_rect(available, ctx);
-                app.feed_view(ui, ctx);
-                measured = Some((available, content));
-            });
-        });
-        let (available, content) = measured.unwrap();
+        let (output, available, content) = player_frame(&ctx, &mut app, size, monitor, zoom);
         let bounds = app.playback.as_ref().unwrap().bounds.unwrap();
         assert_near(
             content.width(),
-            (size.x / zoom - 16.0).min(monitor / zoom * CONTENT_WIDTH_SHARE),
+            (size.x / zoom).min(monitor / zoom * CONTENT_WIDTH_SHARE),
         );
         assert_near(content.center().x, size.x / zoom / 2.0);
         let scroll_width = egui::style::ScrollStyle::solid().allocated_width();
+        let inner_width = (content.width() - scroll_width - 2.0 * FEED_PADDING).max(0.0);
+        let (columns, card_width) = grid_layout(inner_width);
         assert_near(
             bounds.width(),
-            (content.width() - scroll_width - CARD_GAP) * 0.7,
+            (content.width() - scroll_width - 2.0 * FEED_PADDING - CARD_GAP) * 0.7,
         );
-        assert_near(bounds.top(), content.top());
-        assert_near(bounds.left(), content.left());
+        assert_near(bounds.top(), content.top() + FEED_PADDING);
+        assert_near(bounds.left(), content.left() + FEED_PADDING);
         let scrollbar = scroll_bar(&output, &ctx, |bar| {
             (bar.right() - available.right()).abs() < 0.1
         });
         assert_near(scrollbar.right(), available.right());
+        assert_near(scrollbar.right(), size.x / zoom);
         assert_near(
             scrollbar.width(),
             egui::style::ScrollStyle::solid().bar_width,
         );
         assert!(!has_text(&output, "← Back to feed"));
         assert!(header_text(&output, "Playing title").pos.y > bounds.bottom());
-        assert!(header_text(&output, "Want more?").pos.x > bounds.right());
-        if has_text(&output, "For you") {
-            assert!(header_text(&output, "For you").pos.x > bounds.right());
-        }
+        let heading_font = egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()));
+        let want_more = header_text(&output, "Want more?");
+        assert!(want_more.pos.x > bounds.right());
+        assert_eq!(
+            want_more.galley.job.sections[0].format.font_id,
+            heading_font
+        );
+        let (tall_output, _, tall_content) =
+            player_frame(&ctx, &mut app, Vec2::new(size.x, 4000.0), monitor, zoom);
+        let tall_bounds = app.playback.as_ref().unwrap().bounds.unwrap();
+        let for_you = header_text(&tall_output, "For you");
+        assert_near(for_you.pos.x, tall_content.left() + FEED_PADDING);
+        assert_eq!(for_you.galley.job.sections[0].format.font_id, heading_font);
         let cards = feed_cards(&ctx, &app);
-        for (heading, same_channel) in [("Want more?", true), ("For you", false)] {
-            if !has_text(&output, heading) {
-                continue;
-            }
-            let text = header_text(&output, heading);
-            assert_eq!(
-                text.galley.job.sections[0].format.font_id,
-                egui::FontId::new(22.0, egui::FontFamily::Name("Signika".into()))
-            );
-            if let Some((_, first)) = cards
-                .iter()
-                .find(|(video_id, _)| (video_id.parse::<usize>().unwrap() < 20) == same_channel)
-            {
-                assert_near(
-                    first.rect.top() - text.pos.y - text.galley.size().y,
-                    TITLE_CARD_GAP,
-                );
-            }
-        }
         let same: Vec<_> = cards
             .iter()
             .filter(|(video_id, _)| video_id.parse::<usize>().unwrap() < 20)
@@ -148,13 +122,67 @@ fn player_layout_shares_the_feed_cap_and_keeps_both_recommendation_sections_on_t
             .collect();
         assert_eq!(same.len(), 2);
         assert_eq!(other.len(), 10);
-        assert!(
-            cards
-                .iter()
-                .all(|(video_id, card)| video_id != "00000000000"
-                    && card.rect.left() > bounds.right())
+        assert!(cards.iter().all(|(video_id, _)| video_id != "00000000000"));
+        for (_, card) in &same {
+            assert!(card.rect.left() > tall_bounds.right());
+        }
+        let top_section_bottom = same
+            .iter()
+            .map(|(_, card)| card.rect.bottom())
+            .fold(tall_bounds.bottom(), f32::max);
+        assert!(for_you.pos.y > top_section_bottom);
+        let first_row_top = other
+            .iter()
+            .map(|(_, card)| card.rect.top())
+            .fold(f32::INFINITY, f32::min);
+        assert_near(
+            first_row_top - for_you.pos.y - for_you.galley.size().y,
+            TITLE_CARD_GAP,
         );
+        for (index, (_, card)) in other.iter().enumerate() {
+            assert_near(card.rect.width(), card_width);
+            assert_near(
+                card.rect.left(),
+                tall_content.left()
+                    + FEED_PADDING
+                    + (index % columns) as f32 * (card_width + CARD_GAP),
+            );
+        }
     }
+}
+
+fn player_frame(
+    ctx: &egui::Context,
+    app: &mut FeedlessApp,
+    size: Vec2,
+    monitor: f32,
+    zoom: f32,
+) -> (egui::FullOutput, egui::Rect, egui::Rect) {
+    let mut measured = None;
+    let mut output = None;
+    for _ in 0..2 {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size / zoom)),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .monitor_size = Some(Vec2::new(monitor / zoom, 2160.0 / zoom));
+        output = Some(ctx.run(input, |ctx| {
+            app.header(ctx);
+            let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
+            egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                let available = ui.available_rect_before_wrap();
+                let content = super::content_rect(available, ctx);
+                app.feed_view(ui, ctx);
+                measured = Some((available, content));
+            });
+        }));
+    }
+    let (available, content) = measured.unwrap();
+    (output.unwrap(), available, content)
 }
 
 #[test]

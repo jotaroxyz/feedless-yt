@@ -268,7 +268,7 @@ impl Page {
     }
 
     pub(super) fn keeps_feed_margin(self) -> bool {
-        matches!(self, Self::Feed | Self::History)
+        matches!(self, Self::Feed | Self::History | Self::Player)
     }
 }
 
