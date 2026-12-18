@@ -52,6 +52,7 @@ pub(crate) struct Anchor {
 pub(crate) struct VideoSnap {
     pub(crate) title: String,
     pub(crate) channel: String,
+    pub(crate) thumbnail_url: Option<String>,
     pub(crate) anchor: Option<Anchor>,
     pub(crate) opened_ms: i64,
     pub(crate) duration_secs: Option<u64>,
@@ -180,7 +181,12 @@ pub(crate) fn build_activity(snapshot: &Snapshot) -> Activity {
             state: non_empty_truncated(&video.channel),
             timestamps: video_timestamps(video),
             assets: Some(Assets {
-                large_image: Some(logo_key(snapshot.dark).into()),
+                large_image: Some(
+                    video
+                        .thumbnail_url
+                        .clone()
+                        .unwrap_or_else(|| logo_key(snapshot.dark).into()),
+                ),
                 large_text: Some("Now watching".into()),
                 small_image: Some(logo_sm_key(snapshot.dark).into()),
                 small_text: Some(theme_hover_text(snapshot.dark).into()),
@@ -232,6 +238,7 @@ mod tests {
         let video = VideoSnap {
             title: "A title".into(),
             channel: "A channel".into(),
+            thumbnail_url: None,
             anchor: None,
             opened_ms: 1_000,
             duration_secs: Some(100),
@@ -242,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn video_activity_uses_static_theme_logo_and_padded_small() {
+    fn video_activity_prefers_thumbnail_and_falls_back_to_logo() {
         let (mut snap, _video) = video_snapshot();
         let activity = build_activity(&snap);
         assert_eq!(activity.activity_type, ACTIVITY_TYPE_WATCHING);
@@ -269,6 +276,17 @@ mod tests {
         assert_eq!(
             activity.assets.as_ref().unwrap().small_text.as_deref(),
             Some("Light theme, ew.")
+        );
+        snap.video.as_mut().unwrap().thumbnail_url =
+            Some("https://i.ytimg.com/vi/abc12345678/mqdefault.jpg".into());
+        let activity = build_activity(&snap);
+        assert_eq!(
+            activity.assets.as_ref().unwrap().large_image.as_deref(),
+            Some("https://i.ytimg.com/vi/abc12345678/mqdefault.jpg")
+        );
+        assert_eq!(
+            activity.assets.as_ref().unwrap().small_image.as_deref(),
+            Some(LOGO_DARK_SM_KEY)
         );
     }
 

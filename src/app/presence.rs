@@ -1,6 +1,8 @@
+use super::format::presence_thumbnail_url;
 use super::{input_has_activity, spawn_worker, CancelToken, FeedlessApp, Job, Page, PresenceAppId};
 use crate::platform::{logging, storage::discover_discord_app_id};
 use eframe::egui;
+use std::borrow::Cow;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -85,6 +87,7 @@ impl FeedlessApp {
             .map(|video| crate::platform::presence::VideoSnap {
                 title: video.title.clone(),
                 channel: video.channel_title.clone(),
+                thumbnail_url: presence_thumbnail_url(video).map(Cow::into_owned),
                 anchor,
                 opened_ms,
                 duration_secs: video.duration,

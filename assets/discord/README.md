@@ -12,7 +12,7 @@ upload these files to your Discord application's Rich Presence assets in the Dev
 
 hover texts (`large_text`/`small_text`) live in code (`theme_hover_text`), not the portal: main states use the theme hover text as `large_text`; video uses `Now watching` large and the theme hover text small.
 
-external video thumbnails are currently not used: the video large image is the same static theme logo as the main page (current clients reject `mp:external`); thumbnail art may be revisited later.
+in the video player the large image is the video's validated https YouTube `hqdefault` thumbnail URL (external asset, no portal upload; 4:3 crops less under Discord's square frame than 16:9); without a thumbnail it falls back to the theme logo. the small image stays the padded theme logo.
 
 asset keys must match exactly (case-sensitive); renaming an asset in the portal breaks the corresponding image.
 

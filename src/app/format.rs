@@ -53,7 +53,7 @@ fn format_view_count(count: u64) -> String {
     format!("{} views", abbreviated_count(count))
 }
 
-pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
+fn thumbnail_url<'a>(video: &'a Video, variant: &str) -> Option<Cow<'a, str>> {
     let source = video.thumbnail_url.as_deref()?;
     let resolve = || {
         let mut url = Url::parse(source).ok()?;
@@ -68,12 +68,13 @@ pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
             return None;
         };
         validate_video_id(id).ok()?;
-        let (variant, extension) = file.rsplit_once('.')?;
+        let (source_variant, extension) = file.rsplit_once('.')?;
         if !matches!(extension, "jpg" | "webp")
             || !matches!(
-                variant,
+                source_variant,
                 "default"
                     | "hqdefault"
+                    | "mqdefault"
                     | "sddefault"
                     | "0"
                     | "1"
@@ -89,11 +90,19 @@ pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
         {
             return None;
         }
-        let path = format!("/{kind}/{id}/mqdefault.{extension}");
+        let path = format!("/{kind}/{id}/{variant}.{extension}");
         url.set_path(&path);
         Some(url.into())
     };
     Some(resolve().map_or_else(|| Cow::Borrowed(source), Cow::Owned))
+}
+
+pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
+    thumbnail_url(video, "mqdefault")
+}
+
+pub(crate) fn presence_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
+    thumbnail_url(video, "hqdefault")
 }
 
 fn relative_age(published_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -136,7 +145,7 @@ pub(crate) fn video_details(video: &Video, now: DateTime<Utc>) -> String {
 mod tests {
     use super::{
         abbreviated_count, creator_photo_url, format_duration, format_view_count, initials,
-        relative_age, video_details, video_thumbnail_url,
+        presence_thumbnail_url, relative_age, video_details, video_thumbnail_url,
     };
     use crate::data::model::{LocalState, Subscription, Video};
     use chrono::{DateTime, Utc};
@@ -261,8 +270,21 @@ mod tests {
                 }
             }
         }
+        video.thumbnail_url = Some("https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg?v=1".into());
+        assert_eq!(
+            video_thumbnail_url(&video).unwrap(),
+            "https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg?v=1"
+        );
+        assert_eq!(
+            presence_thumbnail_url(&video).unwrap(),
+            "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?v=1"
+        );
+        video.thumbnail_url = Some("https://i.ytimg.com/vi/Abc_-012345/sddefault.jpg?v=1".into());
+        assert_eq!(
+            presence_thumbnail_url(&video).unwrap(),
+            "https://i.ytimg.com/vi/Abc_-012345/hqdefault.jpg?v=1"
+        );
         for source in [
-            "https://i.ytimg.com/vi/Abc_-012345/mqdefault.jpg",
             "https://i.ytimg.com/vi/Abc_-012345/hq720.jpg",
             "https://i.ytimg.com/vi/Abc_-012345/maxresdefault.jpg",
             "https://i.ytimg.com/vi_webp/Abc_-012345/maxresdefault.webp",
@@ -282,6 +304,7 @@ mod tests {
         ] {
             video.thumbnail_url = Some(source.into());
             assert_eq!(video_thumbnail_url(&video).unwrap(), source);
+            assert_eq!(presence_thumbnail_url(&video).unwrap(), source);
         }
     }
     #[test]

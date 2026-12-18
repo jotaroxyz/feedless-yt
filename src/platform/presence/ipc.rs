@@ -248,6 +248,7 @@ mod tests {
             video: Some(VideoSnap {
                 title: "A title".into(),
                 channel: "A channel".into(),
+                thumbnail_url: None,
                 anchor: None,
                 opened_ms: 1_000,
                 duration_secs: Some(100),

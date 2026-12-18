@@ -21,8 +21,10 @@ must not block the ui thread.
   differs by timestamp presence.
 - playing anchors keep the progress bar; a finished position ends the bar at report
   time.
-- external thumbnails are dropped because current clients reject `mp:external`; the
-  static theme logo is the large image and the padded theme logo the small image.
+- the video large image is the validated https YouTube `hqdefault` thumbnail URL
+  (4:3, so Discord's square cover crop loses less of the frame than 16:9), fetched
+  as an external asset; without a thumbnail it falls back to the static theme logo.
+  the small image stays the padded theme logo.
 - main-state precedence is Sleeping, then In settings, then Scrolling. the main
   large_text is the theme hover text in every main state; sleeping adds the moon
   small image with `Idle`.
