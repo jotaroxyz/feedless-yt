@@ -18,7 +18,7 @@ BEGIN
       VALUE "FileVersion", FEEDLESS_VERSION_TEXT
       VALUE "InternalName", "feedless-yt"
       VALUE "OriginalFilename", "feedless-yt.exe"
-      VALUE "ProductName", "Feedless"
+      VALUE "ProductName", "FeedlessYT"
       VALUE "ProductVersion", FEEDLESS_VERSION_TEXT
     END
   END
