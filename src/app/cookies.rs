@@ -20,8 +20,7 @@ impl FeedlessApp {
         self.session_path
             .as_deref()
             .and_then(std::path::Path::parent)
-            .map(|directory| directory.join("web-session"))
-            .is_some_and(|directory| directory.is_dir())
+            .is_some_and(std::path::Path::is_dir)
     }
 
     pub(super) fn session_visible(&self) -> bool {
@@ -97,7 +96,8 @@ impl FeedlessApp {
         if self.cookies.check.is_some() || self.cookies.session.is_some() {
             return;
         }
-        if self.workspace.session.is_some() && self.has_session_profile() {
+        if self.preferences.cookies == CookieSource::ConnectedBrowser && self.has_session_profile()
+        {
             self.begin_session(SessionKind::Refresh, "about:blank", None);
             ctx.request_repaint();
         } else {

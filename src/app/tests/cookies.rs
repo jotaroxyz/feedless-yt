@@ -185,14 +185,18 @@ fn cancelling_connect_rechecks_the_cache() {
 #[test]
 fn hidden_refresh_updates_the_session_and_status() {
     let directory = workspace_directory("cookie-refresh");
-    let session = directory.join("youtube-cookies.dpapi");
-    fs::create_dir_all(directory.join("web-session")).unwrap();
+    let profile = directory.join("web-session");
+    fs::create_dir_all(&profile).unwrap();
+    let session = profile.join("youtube-cookies.dpapi");
     let ctx = egui::Context::default();
     let mut app = FeedlessApp {
         session_path: Some(session.clone()),
+        preferences: crate::data::preferences::Preferences {
+            cookies: CookieSource::ConnectedBrowser,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    app.workspace.session = Some(crate::feed::auth::Session::new("synthetic".into()));
     app.reload_cookie_status(&ctx);
     assert_eq!(app.cookies.status, CookieStatus::Checking);
     assert_eq!(
@@ -214,15 +218,19 @@ fn hidden_refresh_updates_the_session_and_status() {
 #[test]
 fn failed_hidden_refresh_falls_back_to_the_cached_session() {
     let directory = workspace_directory("cookie-refresh-fallback");
-    let session = directory.join("youtube-cookies.dpapi");
+    let profile = directory.join("web-session");
+    fs::create_dir_all(&profile).unwrap();
+    let session = profile.join("youtube-cookies.dpapi");
     assert!(cache::store(&session, COOKIES, None).is_ok());
-    fs::create_dir_all(directory.join("web-session")).unwrap();
     let ctx = egui::Context::default();
     let mut app = FeedlessApp {
         session_path: Some(session.clone()),
+        preferences: crate::data::preferences::Preferences {
+            cookies: CookieSource::ConnectedBrowser,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    app.workspace.session = Some(crate::feed::auth::Session::new("synthetic".into()));
     app.reload_cookie_status(&ctx);
     assert_eq!(
         app.cookies.session.as_ref().map(|session| session.kind),
@@ -243,9 +251,10 @@ fn failed_hidden_refresh_falls_back_to_the_cached_session() {
 #[test]
 fn playback_session_request_falls_back_from_hidden_snapshot_to_connect() {
     let directory = workspace_directory("cookie-playback");
-    let session = directory.join("youtube-cookies.dpapi");
+    let profile = directory.join("web-session");
+    fs::create_dir_all(&profile).unwrap();
+    let session = profile.join("youtube-cookies.dpapi");
     let ctx = egui::Context::default();
-    fs::create_dir_all(directory.join("web-session")).unwrap();
     let mut app = FeedlessApp {
         page: Page::Player,
         playback: Some(super::support::playing_state(synthetic_video("playing"))),

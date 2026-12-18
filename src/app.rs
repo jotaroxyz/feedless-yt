@@ -345,8 +345,7 @@ impl FeedlessApp {
             app.load_feed(&cc.egui_ctx);
         }
         #[cfg(windows)]
-        if app.workspace.session.is_some()
-            && app.preferences.cookies == crate::data::preferences::CookieSource::ConnectedBrowser
+        if app.preferences.cookies == crate::data::preferences::CookieSource::ConnectedBrowser
             && app.has_session_profile()
         {
             app.reload_cookie_status(&cc.egui_ctx);

@@ -17,7 +17,7 @@ use tiny_http::{HTTPVersion, Response, StatusCode};
 use url::Url;
 
 use super::super::tracks::{Stream, VideoTrack};
-use super::policy::{parse_request, upstream_headers, valid_range};
+use super::policy::{parse_request, upstream_headers, upstream_range, valid_range, RANGE_CHUNK};
 use super::relay::CancelReader;
 use super::server::Server;
 use crate::playback::stream::{MediaOptions, WORKERS};
@@ -96,6 +96,25 @@ fn ranges_and_request_framing_are_strict() {
     ] {
         assert!(parse_request(bad.as_bytes(), host).is_err());
     }
+}
+
+#[test]
+fn upstream_ranges_are_always_bounded_and_preserve_explicit_ranges() {
+    assert_eq!(upstream_range(None), format!("bytes=0-{}", RANGE_CHUNK - 1));
+    assert_eq!(
+        upstream_range(Some("bytes=0-")),
+        format!("bytes=0-{}", RANGE_CHUNK - 1)
+    );
+    assert_eq!(
+        upstream_range(Some("bytes=5-")),
+        format!("bytes=5-{}", 5 + RANGE_CHUNK - 1)
+    );
+    assert_eq!(upstream_range(Some("bytes=5-100")), "bytes=5-100");
+    assert_eq!(upstream_range(Some("bytes=-20")), "bytes=-20");
+    assert_eq!(
+        upstream_range(Some(&format!("bytes={}-", u64::MAX))),
+        format!("bytes={0}-{0}", u64::MAX)
+    );
 }
 
 #[test]

@@ -20,6 +20,13 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   cancellation-aware cooldown: long streams draw throttling 403s under concurrent
   range requests, the immediate retry covers transient ones, the delayed retry the
   throttled case.
+- upstream requests always carry a bounded Range: googlevideo answers open-ended
+  (`bytes=n-`) and missing ranges with 403, so the proxy caps open-ended ranges at a
+  fixed chunk and requests the first chunk when the page sends none.
+- extraction runs yt-dlp with `youtube:player_client=default,-visionos,mweb`: the
+  visionos client returns urls without `n` that googlevideo serves only up to 1 MiB
+  before 403, so excluding it keeps extraction on playable formats; `mweb` provides a
+  playable 360p combined fallback when the tv client is challenged.
 - proxy worker threads enter the tokio runtime context, because dropped
   reqwest/hyper responses spawn cleanup (notably HTTP/2 stream resets) that panics
   outside a reactor.

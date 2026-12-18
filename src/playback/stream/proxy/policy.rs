@@ -14,6 +14,8 @@ use super::super::tracks::Stream;
 use super::super::{FORBIDDEN_RETRY_DELAY, HEADER_LIMIT};
 use super::server::State;
 
+pub(super) const RANGE_CHUNK: u64 = 10 * 1024 * 1024;
+
 pub(super) struct Request {
     pub(super) path: String,
     pub(super) head: bool,
@@ -243,17 +245,36 @@ pub(super) fn upstream_headers(
     Some((headers, length))
 }
 
+pub(super) fn upstream_range(range: Option<&str>) -> String {
+    let Some(range) = range else {
+        return format!("bytes=0-{}", RANGE_CHUNK - 1);
+    };
+    let Some((start, end)) = range
+        .strip_prefix("bytes=")
+        .and_then(|range| range.split_once('-'))
+    else {
+        return range.to_owned();
+    };
+    if start.is_empty() || !end.is_empty() {
+        return range.to_owned();
+    }
+    let Ok(start) = start.parse::<u64>() else {
+        return range.to_owned();
+    };
+    format!("bytes={start}-{}", start.saturating_add(RANGE_CHUNK - 1))
+}
+
 fn upstream_request(state: &State, stream: &Stream, request: &Request) -> reqwest::RequestBuilder {
-    let mut upstream = if request.head {
+    (if request.head {
         state.client.head(stream.url.clone())
     } else {
         state.client.get(stream.url.clone())
-    }
-    .headers(stream.headers.clone());
-    if let Some(range) = &request.range {
-        upstream = upstream.header(reqwest::header::RANGE, range);
-    }
-    upstream
+    })
+    .headers(stream.headers.clone())
+    .header(
+        reqwest::header::RANGE,
+        upstream_range(request.range.as_deref()),
+    )
 }
 
 pub(super) fn request_failure_kind(error: &reqwest::Error) -> &'static str {

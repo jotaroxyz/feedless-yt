@@ -33,6 +33,8 @@ pub(super) fn extract_video_info(
         "15",
         "--retries",
         "1",
+        "--extractor-args",
+        "youtube:player_client=default,-visionos,mweb",
     ]);
     if let Some(directory) = directory {
         command
