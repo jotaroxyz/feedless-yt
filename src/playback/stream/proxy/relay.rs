@@ -7,9 +7,11 @@ use tiny_http::{HTTPVersion, Response, StatusCode};
 
 use super::super::tracks::{allowed_url, Stream};
 use super::policy::{
-    header, local_reply, send_upstream, send_upstream_forbidden_retry, upstream_headers, Request,
+    header, local_reply, request_failure_kind, send_upstream, send_upstream_forbidden_retry,
+    upstream_headers, Request,
 };
 use super::server::State;
+use crate::platform::logging;
 
 pub(super) fn proxy(
     socket: &mut TcpStream,
@@ -36,6 +38,11 @@ pub(super) fn proxy(
         return Ok(());
     };
     if !allowed_url(response.url()) || !matches!(response.status().as_u16(), 200 | 206 | 416) {
+        logging::debug(format!(
+            "playback upstream response rejected: status {} allowed_url={}",
+            response.status().as_u16(),
+            allowed_url(response.url())
+        ));
         local_reply(
             socket,
             502,
@@ -49,6 +56,9 @@ pub(super) fn proxy(
     let (mut headers, length) = match upstream_headers(status, response.headers()) {
         Some(result) => result,
         None => {
+            logging::debug(format!(
+                "playback upstream headers rejected: status {status}"
+            ));
             local_reply(
                 socket,
                 502,
@@ -110,6 +120,10 @@ impl Read for CancelReader<'_> {
                         .runtime
                         .block_on(self.response.chunk())
                         .map_err(|error| {
+                            logging::debug(format!(
+                                "playback upstream stream failed: {}",
+                                request_failure_kind(&error)
+                            ));
                             io::Error::new(
                                 if error.is_timeout() {
                                     io::ErrorKind::TimedOut

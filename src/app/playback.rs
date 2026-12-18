@@ -122,6 +122,7 @@ impl FeedlessApp {
                 flag,
             )
             .map_err(|error| {
+                logging::debug(format!("playback resolve failed: {error:?}"));
                 let message = text::playback(&error);
                 #[cfg(windows)]
                 if error.session_required() {
@@ -274,6 +275,7 @@ impl FeedlessApp {
                         }
                     }
                     player::PlayerEvent::PlaybackError => {
+                        logging::debug("playback page reported an error");
                         self.flush_playback_progress();
                         if let Some(state) = &mut self.playback {
                             state.player = None;

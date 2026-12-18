@@ -8,6 +8,7 @@ use reqwest::header::HeaderMap;
 use tiny_http::{HTTPVersion, Header, Response, StatusCode};
 
 use crate::cookies::netscape::header_token;
+use crate::platform::logging;
 
 use super::super::tracks::Stream;
 use super::super::{FORBIDDEN_RETRY_DELAY, HEADER_LIMIT};
@@ -255,14 +256,37 @@ fn upstream_request(state: &State, stream: &Stream, request: &Request) -> reqwes
     upstream
 }
 
+pub(super) fn request_failure_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_body() {
+        "body"
+    } else {
+        "request"
+    }
+}
+
 pub(super) fn send_upstream(
     state: &State,
     stream: &Stream,
     request: &Request,
 ) -> std::result::Result<reqwest::Response, reqwest::Error> {
-    state
+    let response = state
         .runtime
-        .block_on(upstream_request(state, stream, request).send())
+        .block_on(upstream_request(state, stream, request).send());
+    if let Err(error) = &response {
+        logging::debug(format!(
+            "playback upstream request failed: {}",
+            request_failure_kind(error)
+        ));
+    }
+    response
 }
 
 pub(super) fn send_upstream_forbidden_retry(
@@ -275,14 +299,20 @@ pub(super) fn send_upstream_forbidden_retry(
     if response.status() != reqwest::StatusCode::FORBIDDEN {
         return Ok(response);
     }
+    logging::debug("playback upstream returned 403; retrying immediately");
     drop(response);
     let response = send_upstream(state, stream, request).map_err(as_io)?;
     if response.status() != reqwest::StatusCode::FORBIDDEN {
         return Ok(response);
     }
+    logging::debug("playback upstream returned 403; retrying after cooldown");
     drop(response);
     wait_for_forbidden_retry(state)?;
-    send_upstream(state, stream, request).map_err(as_io)
+    let response = send_upstream(state, stream, request).map_err(as_io)?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        logging::debug("playback upstream returned 403 after retries");
+    }
+    Ok(response)
 }
 
 fn wait_for_forbidden_retry(state: &State) -> io::Result<()> {
