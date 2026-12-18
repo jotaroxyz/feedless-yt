@@ -31,7 +31,6 @@ fn sources() -> Vec<PathBuf> {
     let mut found = vec![root().join("build.rs")];
     walk(&root().join("src"), &mut found);
     walk(&root().join("tests"), &mut found);
-    walk(&root().join("browser-connector"), &mut found);
     found.sort();
     found
 }

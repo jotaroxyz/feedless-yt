@@ -128,7 +128,7 @@ fn settings_popup_fits_content_and_recenters_after_resize_and_cookie_status_chan
                     }
                     #[cfg(windows)]
                     {
-                        assert!(has_text(&output, "Re-connect browser"));
+                        assert!(has_text(&output, "Sign in to YouTube"));
                         assert!(
                             has_text(&output, "Connected")
                                 || has_text(&output, "Not connected")

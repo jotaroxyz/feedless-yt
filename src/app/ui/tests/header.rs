@@ -190,7 +190,6 @@ fn header_brand_returns_to_feed_while_playing() {
         playback: Some(playing_state(synthetic_video("playing"))),
         ..Default::default()
     };
-    completed_setup(&mut app);
     let output = ctx.run(header_input(760.0, vec![]), |ctx| app.header(ctx));
     let (mesh, _) = header_logo_shape(&output, &app);
     let point = mesh.calc_bounds().center();
@@ -372,7 +371,6 @@ fn avatar_opens_a_compact_constrained_popup_during_playback() {
                 playback: Some(playing_state(synthetic_video("example"))),
                 ..Default::default()
             };
-            completed_setup(&mut app);
             if with_photo {
                 let url = "https://example.com/avatar.png";
                 app.workspace.profile.photo_url = Some(url.into());
@@ -676,7 +674,6 @@ fn profile_menu_supports_keyboard_focus_and_settings_activation() {
         playback: Some(playing_state(synthetic_video("example"))),
         ..Default::default()
     };
-    completed_setup(&mut app);
     let key = |key| {
         [true, false]
             .map(|pressed| egui::Event::Key {

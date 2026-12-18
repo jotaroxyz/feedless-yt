@@ -1,30 +1,30 @@
 # manual verification
 
-sign-off for what CI cannot run: live oauth, browser connector setup, native playback, saved session, logout cleanup, discord presence. automated checks are [ci.yml](.github/workflows/ci.yml).
+sign-off for what CI cannot run: live oauth, the in-app YouTube sign-in session, native playback, saved session, logout cleanup, discord presence. automated checks are [ci.yml](.github/workflows/ci.yml).
 
 ## prerequisites
 
 - build: `cargo run` from source or the installed release exe. note the version shown right of the header title (`Cargo.toml` `version`).
 - oauth: user-owned google desktop oauth client (`google_secret.json` beside the exe or embedded at build time), youtube data api v3 enabled, consent screen configured for the signing-in account.
-- connector: edge, chrome, or brave profile signed in to youtube; the extension loaded once per [browser connector setup](browser-connector/README.md).
+- youtube session (windows): Edge WebView2 Runtime (already required for playback) and a Google account eligible to sign in to YouTube. no browser profile, extension, or developer mode is required.
 - playback: `yt-dlp` beside the exe or on PATH, its supported javascript runtime, edge webview2 runtime.
 - discord: user-owned app id (`discord_app_id.json` beside the exe or embedded), portal assets uploaded under the exact keys in [assets/discord/README.md](assets/discord/README.md), discord desktop client running.
-- app data: `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on windows, `~/.local/share/jotaroxyz/feedless-yt` on linux (`state.json`, `preferences.json`, `logs/`, and the saved session `browser-connector\youtube-cookies.dpapi`). for first-run checks, close the app and delete `preferences.json` (or its `cookie_setup_completed` key).
+- app data: `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on windows, `~/.local/share/jotaroxyz/feedless-yt` on linux (`state.json`, `preferences.json`, `logs/`, the WebView2 profile `web-session\`, and the saved session `youtube-cookies.dpapi`). for first-run checks, close the app and delete `preferences.json` and `web-session\`.
 
 ## oauth sign-in (all platforms)
 
-- `oauth-1` — start with no saved sign-in (delete the `feedless-yt`/`google-session` credential or use a fresh profile). expected: login view with `Log in with Google`; approving consent in the browser returns to the feed with your avatar and name.
+- `oauth-1` — start with no saved sign-in (delete the `feedless-yt`/`google-session` credential or use a fresh profile). expected: login view with `Log in with Google`; on Windows a separate small `Sign in with Google` popup opens with a browser-style toolbar (back/forward/reload, lock icon, rounded address pill) showing `accounts.google.com`, while the main window shows the waiting modal; other platforms open the system browser; approving consent returns to the feed with your avatar and name, the page reaches `youtube.com`, then the popup closes itself.
 - `oauth-2` — open the profile menu, then Settings. expected: `Available channels` lists your subscriptions with selection boxes; selecting a channel and closing Settings loads its videos in the feed, and a channel you newly subscribed to on youtube appears after reopening Settings.
-- `oauth-3` — cancel or deny consent in the browser. expected: error alert, login view remains, no feed.
+- `oauth-3` — cancel or deny consent. expected: error alert, login view remains, no feed, neither the waiting modal nor the sign-in popup remains, and no credential is saved. also verify closing the popup with its X button cancels the same way.
 - `oauth-4` — restart the app. expected: no sign-in prompt, feed restored from `state.json`.
 
-## browser connector (windows only)
+## youtube session (windows only)
 
-- `connector-1` — with `cookie_setup_completed` false (fresh install, or right after a logout), start the app and sign in. expected: the login view itself shows no popup; once signed in, the modal `Connect your browser` popup appears with the numbered steps, no `Close`, `Continue` disabled; clicking the backdrop, pressing `Escape`, and pressing `F5` leave it open.
-- `connector-2` — click `Connect browser…`. expected: explorer opens the extension folder and your browser's extensions page, the button reads `Connecting…`, and `com.feedless_yt.cookies` appears under HKCU `NativeMessagingHosts` for Edge, Chrome, and Brave (`Software\Microsoft\Edge`, `Software\Google\Chrome`, `Software\BraveSoftware\Brave-Browser`).
-- `connector-3` — load the unpacked folder once (developer mode, load unpacked) in a profile signed in to youtube, then click `Check connection`. expected: `Checking…` with a rotating arc, then green `Connected`; `Continue` enables; clicking it closes the popup and Settings shows `Connected` under `YouTube cookies`.
-- `connector-4` — status states on the indicator: signed out of youtube in that profile, click the refresh icon beside `YouTube cookies`. expected: red `Not connected` with the probe failure as detail; after signing in, refresh. expected: green `Connected`.
-- `connector-5` — click `Re-connect browser` in Settings. expected: the same popup reopens with a `Close` button; `Close` returns to Settings and the saved source is unchanged.
+- `cookie-1` — first run with a clean app data dir (no `web-session\`, no `youtube-cookies.dpapi`). complete the `Sign in with Google` flow in the small sign-in popup. expected: the toolbar address pill shows `accounts.google.com` with the lock icon and back/forward disabled; after the page reaches `youtube.com` the popup and waiting modal close on their own, `web-session\` and `youtube-cookies.dpapi` exist, `preferences.json` selects `ConnectedBrowser`, and Settings shows green `Connected`; play a video with no browser running.
+- `cookie-2` — status and sign-in: with no valid session, click the refresh icon beside `YouTube cookies`. expected: `Checking…` then red `Not connected` with the probe failure as detail; click `Sign in to YouTube`, sign in inside the opened popup, and once `youtube.com` shows a signed-in session the popup closes and the status becomes `Connected`.
+- `cookie-3` — popup from playback: delete `youtube-cookies.dpapi`, keep `ConnectedBrowser` selected, and play a video. expected: an error alert reports `Not signed in to YouTube`, the waiting modal and the sign-in popup open with the pending video, and after the signed-in snapshot is stored both close and playback starts automatically.
+- `cookie-4` — cancel: in the popup from `cookie-3`, click `Cancel`, then repeat and close the sign-in popup with its X button. expected: the modal and the popup both disappear, the error alert remains, status re-probes and reflects the cache, and no file is written.
+- `cookie-5` — cache-first status: with a valid `youtube-cookies.dpapi` and `web-session\` present, click the refresh icon. expected: a hidden WebView2 snapshot refreshes the cache with no visible window and the status resolves to `Connected`; with the cache valid but the hidden snapshot unable to succeed, the status still resolves to `Connection via saved session` without opening a visible window. F5 and clicking the backdrop/Escape must not dismiss the waiting modal; toolbar back/forward/reload work and the pill updates on navigation.
 
 ## native playback (windows only)
 
@@ -36,10 +36,9 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 
 ## saved session (windows only)
 
-- `session-1` — close the browser completely, then play a video. expected: playback starts, Settings shows green `Connection via saved session`, `browser-connector\youtube-cookies.dpapi` exists in app data, and the session log records `Using the remembered browser session.`
-- `session-2` — delete `browser-connector\youtube-cookies.dpapi` with the browser still closed, then play. expected: error alert that the browser is not connected ("Browser not connected. Open the browser profile with the Feedless connector, or use Connect browser to set it up.") with `Retry playback` on the player page; Settings keeps the selected source.
-- `session-3` — the startup refresh only runs while the source is `Connected browser` and a connector-capable browser (Edge, Chrome, or Brave) is already running. with that source selected and such a browser running, note the `browser-connector\youtube-cookies.dpapi` modification time, restart the app, wait a minute. expected: the file is rewritten without launching a browser and the session log records `remembered the browser session`.
-- `session-4` — failed-extraction retry has no direct trigger; check it after any failure that reports the saved session. expected: exactly one live snapshot retry per attempt, then playback or an error alert, and one `remembered browser session failed extraction; retrying with a live connector snapshot` line per attempt in the session log.
+- `session-1` — close every browser, then play a video with `ConnectedBrowser` selected and a valid `youtube-cookies.dpapi`. expected: playback starts, Settings shows green `Connection via saved session`, the cache file's modification time is unchanged, and the session log records `Using the remembered browser session.`
+- `session-2` — delete `youtube-cookies.dpapi` and `web-session\` with no browser running, then play. expected: error alert that YouTube is not signed in, the waiting modal, and a new sign-in popup on `youtube.com` for signing in.
+- `session-3` — the startup refresh runs only while the source is `ConnectedBrowser` and a `web-session\` profile exists. note the `youtube-cookies.dpapi` modification time, restart the app, wait a few seconds. expected: the file is rewritten by a hidden WebView2 view without opening any window and the session log records `connected the in-app YouTube session`.
 
 ## logout cleanup (all platforms)
 
@@ -47,7 +46,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 - `logout-2` — inspect app data after logout. expected: `state.json` and `preferences.json` are gone, so watch history, watched bars, progress, channel selection, theme, volume, cookie source, and the Discord switch do not return on the next sign-in.
 - `logout-3` — open Windows Credential Manager. expected: no `feedless-yt` entry for `google-session`; on linux the keyring entry is gone as well.
 - `logout-4` — restart the app. expected: the app waits at the login view with defaults (locked dark-violet theme, 100% volume, default browser cookies, Discord presence off) and `preferences.json` does not reappear until a setting changes.
-- `logout-5` — check that `browser-connector\youtube-cookies.dpapi` is gone from app data. signing in again reopens the `Connect your browser` popup because the setup flag went with `preferences.json`; the installed extension and its native messaging registration remain.
+- `logout-5` — check app data after logout on Windows. expected: `youtube-cookies.dpapi` and `web-session\` are gone. signing in again opens the `Sign in to YouTube` popup once playback or the cookie section needs it.
 
 ## discord rich presence (windows)
 
@@ -60,7 +59,7 @@ sign-off for what CI cannot run: live oauth, browser connector setup, native pla
 ## platform matrix
 
 - windows-x86_64: every section applies (the full-feature target).
-- linux: run `oauth-*` and `logout-*` (minus the playback close in `logout-1`); the feed, browse, settings, and login paths only. a video click hands its watch URL to the default browser, and Settings offers cookie sources instead of the connector, so `connector-*`, `playback-*`, and `session-*` do not apply. discord presence carries `cfg(unix)` code but is unverified; do not sign it off.
+- linux: run `oauth-*` and `logout-*` (minus the playback close in `logout-1`); the feed, browse, settings, and login paths only. a video click hands its watch URL to the default browser, Settings offers cookie sources instead of the in-app session, so `cookie-*`, `playback-*`, and `session-*` do not apply. discord presence carries `cfg(unix)` code but is unverified; do not sign it off.
 - macOS: not claimed and not CI-verified; do not run these checks.
 
 ## results
@@ -73,11 +72,11 @@ oauth-1 <pass|fail (reason)>
 oauth-2 <pass|fail (reason)>
 oauth-3 <pass|fail (reason)>
 oauth-4 <pass|fail (reason)>
-connector-1 <pass|fail (reason)>
-connector-2 <pass|fail (reason)>
-connector-3 <pass|fail (reason)>
-connector-4 <pass|fail (reason)>
-connector-5 <pass|fail (reason)>
+cookie-1 <pass|fail (reason)>
+cookie-2 <pass|fail (reason)>
+cookie-3 <pass|fail (reason)>
+cookie-4 <pass|fail (reason)>
+cookie-5 <pass|fail (reason)>
 playback-1 <pass|fail (reason)>
 playback-2 <pass|fail (reason)>
 playback-3 <pass|fail (reason)>
@@ -86,7 +85,6 @@ playback-5 <pass|fail (reason)>
 session-1 <pass|fail (reason)>
 session-2 <pass|fail (reason)>
 session-3 <pass|fail (reason)>
-session-4 <pass|fail (reason)>
 logout-1 <pass|fail (reason)>
 logout-2 <pass|fail (reason)>
 logout-3 <pass|fail (reason)>
@@ -100,7 +98,7 @@ presence-5 <pass|fail (reason)>
 ```
 
 ```
-### v0.1.0 built 2026-12-13, windows-x86_64
+### v0.1.0 built 2026-12-13, windows-x86_64 (recorded against the browser-connector checklist; those ids no longer apply)
 oauth-1 pass
 oauth-2 pass
 oauth-3 pass

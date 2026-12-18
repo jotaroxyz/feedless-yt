@@ -1,5 +1,5 @@
 use super::support::{playing_state, synthetic_path, synthetic_video};
-use crate::app::playback;
+use crate::app::playback::{self, StreamFailure};
 use crate::app::{CancelToken, FeedlessApp, Job, Page};
 use crate::data::model::validate_video_id;
 use crate::platform::storage::{load_preferences, preferences_path};
@@ -145,8 +145,12 @@ fn replaced_stream_results_cannot_override_the_current_request() {
     state.stop();
     state.job = Some(Job::new(new_cancel, new_rx));
     assert!(previous_cancel.load(Ordering::Acquire));
-    assert!(old_tx.send(Err("stale".into())).is_err());
-    new_tx.send(Err("current".into())).unwrap();
+    assert!(old_tx
+        .send(Err(StreamFailure::Failed("stale".into())))
+        .is_err());
+    new_tx
+        .send(Err(StreamFailure::Failed("current".into())))
+        .unwrap();
     app.poll_playback(&ctx);
     assert_eq!(app.error.as_deref(), Some("current"));
     assert!(app

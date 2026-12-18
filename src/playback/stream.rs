@@ -29,12 +29,11 @@ use reqwest::{cookie::Jar, redirect::Policy, Client};
 use crate::data::preferences::CookieSource;
 use crate::platform::logging;
 
+#[cfg(not(windows))]
+use cookies::default_browser;
 #[cfg(windows)]
-use cookies::{connector_cookies, live_connector_cookies};
-use cookies::{
-    cookie_source_label, default_browser, load_cookies, parse_cookies, read_cookie_file,
-    PrivateDirectory,
-};
+use cookies::parse_cookies;
+use cookies::{cookie_source_label, load_cookies, read_cookie_file, PrivateDirectory};
 use extract::{extract_video_info, VideoInfo};
 use proxy::Server;
 use tracks::{allowed_url, select_tracks, Stream, VideoTrack};
@@ -80,23 +79,33 @@ pub(crate) fn resolve(
 ) -> Result<Media, PlaybackError> {
     crate::data::model::validate_video_id(id)?;
     check_cancel(&cancel)?;
-    let source = if let CookieSource::DefaultBrowser = source {
-        default_browser(&cancel)?
-    } else {
-        source.clone()
+    let source = match source {
+        CookieSource::DefaultBrowser => {
+            #[cfg(windows)]
+            {
+                CookieSource::ConnectedBrowser
+            }
+            #[cfg(not(windows))]
+            {
+                default_browser(&cancel)?
+            }
+        }
+        other => other.clone(),
     };
     logging::debug(format!(
         "resolving video {id} with {}",
         cookie_source_label(&source)
     ));
-    let mut plan = CookiePlan::create(source, &cancel)?;
+    let plan = CookiePlan::create(source, &cancel)?;
     #[cfg(windows)]
-    plan.load_initial_cookies(options.session_path.as_deref(), &cancel)?;
+    let plan = {
+        let mut plan = plan;
+        plan.load_initial_cookies(options.session_path.as_deref(), &cancel)?;
+        plan
+    };
     logging::debug("extracting video metadata with yt-dlp");
-    let info = extract_info(id, &mut plan, &cancel)?;
+    let info = extract_info(id, &plan, &cancel)?;
     let tracks = select_playback_tracks(&info)?;
-    #[cfg(windows)]
-    plan.store_fresh_session(options.session_path.as_deref(), &cancel);
     serve(
         plan,
         info,
@@ -113,8 +122,6 @@ struct CookiePlan {
     directory: Option<PrivateDirectory>,
     jar_path: Option<PathBuf>,
     remembered_session: bool,
-    #[cfg(windows)]
-    fresh_connector_cookies: Option<Vec<u8>>,
 }
 
 impl CookiePlan {
@@ -136,8 +143,6 @@ impl CookiePlan {
             directory,
             jar_path,
             remembered_session: false,
-            #[cfg(windows)]
-            fresh_connector_cookies: None,
         })
     }
 
@@ -156,64 +161,27 @@ impl CookiePlan {
                 parse_cookies(&bytes)?;
                 bytes
             }
-            source if source.uses_connector() => {
-                let (bytes, used_cached) =
-                    connector_cookies(cancel, session_path, &mut self.fresh_connector_cookies)?;
-                self.remembered_session = used_cached;
+            CookieSource::ConnectedBrowser => {
+                let session_path = session_path.ok_or(CookieSourceError::SessionUnavailable)?;
+                let bytes = crate::cookies::cache::load(session_path, Some(cancel))
+                    .ok_or(CookieSourceError::SessionUnavailable)?;
+                self.remembered_session = true;
                 bytes
             }
             _ => b"# Netscape HTTP Cookie File\n".to_vec(),
         };
-        write_cookie_file(path, &bytes, CookieFileWrite::Create)?;
+        write_cookie_file(path, &bytes)?;
         Ok(())
-    }
-
-    #[cfg(windows)]
-    fn replace_with_live_session(&mut self, cancel: &AtomicBool) -> Result<(), PlaybackError> {
-        let live = live_connector_cookies(cancel, &mut self.fresh_connector_cookies)?;
-        if let Some(path) = &self.jar_path {
-            write_cookie_file(path, &live, CookieFileWrite::Replace)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    fn store_fresh_session(&self, session_path: Option<&Path>, cancel: &AtomicBool) {
-        let Some(path) = session_path else {
-            return;
-        };
-        if let Some(bytes) = &self.fresh_connector_cookies {
-            if crate::cookies::cache::store(path, bytes, Some(cancel)).is_ok() {
-                logging::debug("stored the remembered browser session");
-            }
-        }
     }
 }
 
 #[cfg(windows)]
-enum CookieFileWrite {
-    Create,
-    Replace,
-}
-
-#[cfg(windows)]
-fn write_cookie_file(
-    path: &Path,
-    bytes: &[u8],
-    mode: CookieFileWrite,
-) -> Result<(), CookieSourceError> {
-    let mut file = match mode {
-        CookieFileWrite::Create => OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| CookieSourceError::FileCreate)?,
-        CookieFileWrite::Replace => OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|_| CookieSourceError::FileWrite)?,
-    };
+fn write_cookie_file(path: &Path, bytes: &[u8]) -> Result<(), CookieSourceError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| CookieSourceError::FileCreate)?;
     file.write_all(bytes)
         .map_err(|_| CookieSourceError::FileWrite)
 }
@@ -232,34 +200,12 @@ fn extract_once(
     )
 }
 
-#[cfg(not(windows))]
 fn extract_info(
     id: &str,
-    plan: &mut CookiePlan,
+    plan: &CookiePlan,
     cancel: &AtomicBool,
 ) -> Result<VideoInfo, PlaybackError> {
     extract_once(id, plan, cancel)
-}
-
-#[cfg(windows)]
-fn extract_info(
-    id: &str,
-    plan: &mut CookiePlan,
-    cancel: &AtomicBool,
-) -> Result<VideoInfo, PlaybackError> {
-    let info = extract_once(id, plan, cancel);
-    if info.is_ok() || !plan.remembered_session {
-        return info;
-    }
-    logging::debug(
-        "remembered browser session failed extraction; retrying with a live connector snapshot",
-    );
-    plan.replace_with_live_session(cancel)?;
-    let retried = extract_once(id, plan, cancel);
-    if retried.is_ok() {
-        plan.remembered_session = false;
-    }
-    retried
 }
 
 struct TrackSet {
@@ -349,12 +295,12 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), PlaybackError> {
 
 #[cfg(test)]
 mod tests {
+    use super::cookies::parse_cookies;
     use super::extract::*;
     use super::tracks::*;
     use super::*;
     use crate::app::text;
     use crate::data::preferences::CookieSource;
-    use crate::platform::browser::Browser;
     use crate::platform::process::{capture, drain};
     use reqwest::cookie::CookieStore;
     use reqwest::header::HeaderMap;
@@ -554,18 +500,6 @@ mod tests {
             ),
         )));
         assert!(!error.contains("synthetic") && !error.contains("https://"));
-        for (prog_id, source) in [
-            ("ChromeHTML", CookieSource::Chrome),
-            ("MSEdgeHTM", CookieSource::Edge),
-            ("FirefoxURL-1234", CookieSource::Firefox),
-            ("BraveHTML", CookieSource::Brave),
-        ] {
-            assert_eq!(
-                Browser::from_prog_id(prog_id).map(Browser::source),
-                Some(source)
-            );
-        }
-        assert_eq!(Browser::from_prog_id("OtherHTML"), None);
         fn assert_send<T: Send>() {}
         assert_send::<Media>();
         assert_eq!(CookieSource::default(), CookieSource::DefaultBrowser);
@@ -590,8 +524,8 @@ mod tests {
             let error = text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
                 extraction_failure(message.as_bytes(), true),
             )));
-            assert!(error.starts_with("Cannot read the selected browser cookies"));
-            assert!(error.contains("choose Connected browser"));
+            assert!(error.starts_with("Cannot read the saved YouTube session"));
+            assert!(error.contains("sign in to YouTube from YouTube cookies in Settings"));
         }
         let other = |stderr: &[u8]| {
             text::playback(&PlaybackError::Extraction(ExtractionError::Failed(
@@ -605,27 +539,22 @@ mod tests {
     }
 
     #[test]
-    fn named_and_default_browsers_keep_their_cookie_sources() {
-        for (progid, source, browser) in [
-            ("ChromeHTML", CookieSource::Chrome, "chrome"),
-            ("MSEdgeHTM", CookieSource::Edge, "edge"),
-            ("BraveHTML", CookieSource::Brave, "brave"),
-            ("FirefoxURL-1234", CookieSource::Firefox, "firefox"),
+    fn named_browsers_keep_their_cookie_args_and_in_app_sources_add_none() {
+        for (source, browser) in [
+            (CookieSource::Chrome, "chrome"),
+            (CookieSource::Edge, "edge"),
+            (CookieSource::Brave, "brave"),
+            (CookieSource::Firefox, "firefox"),
         ] {
-            let resolved_default = Browser::from_prog_id(progid).unwrap().source();
-            assert_eq!(resolved_default, source);
-            for selected in [&source, &resolved_default] {
-                let mut command = Command::new("synthetic-yt-dlp");
-                command.args(browser_cookie_args(selected));
-                assert_eq!(
-                    command.get_args().collect::<Vec<_>>(),
-                    ["--cookies-from-browser", browser]
-                );
-                #[cfg(windows)]
-                assert!(!selected.uses_connector());
-            }
+            let mut command = Command::new("synthetic-yt-dlp");
+            command.args(browser_cookie_args(&source));
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["--cookies-from-browser", browser]
+            );
         }
         for source in [
+            CookieSource::DefaultBrowser,
             CookieSource::ConnectedBrowser,
             CookieSource::File(PathBuf::new()),
             CookieSource::None,
@@ -634,19 +563,10 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            assert!(!CookieSource::default().uses_connector());
-            assert!(CookieSource::ConnectedBrowser.uses_connector());
-            for source in [
-                CookieSource::DefaultBrowser,
-                CookieSource::Chrome,
-                CookieSource::Edge,
-                CookieSource::Firefox,
-                CookieSource::Brave,
-                CookieSource::File(PathBuf::new()),
-                CookieSource::None,
-            ] {
-                assert!(!source.uses_connector());
-            }
+            let error = text::playback(&PlaybackError::Cookies(
+                CookieSourceError::SessionUnavailable,
+            ));
+            assert!(error.starts_with("Not signed in to YouTube"));
         }
     }
 

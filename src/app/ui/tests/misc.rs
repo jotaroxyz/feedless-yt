@@ -324,7 +324,6 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
             error: Some("previous feed error".into()),
             ..Default::default()
         };
-        completed_setup(&mut app);
         if startup_read {
             app.restore_preferences(&ctx);
         } else {
@@ -335,7 +334,6 @@ fn preference_errors_survive_successful_feed_events_before_alert_paint() {
         } else {
             Theme::LightTeal
         };
-        completed_setup(&mut app);
         let preference_error = app.preference_error.clone().unwrap();
         assert!(preference_error.contains(if startup_read {
             "Could not read theme preferences"
@@ -395,7 +393,6 @@ fn successful_preference_operations_clear_only_their_own_error() {
         error: Some("unrelated error".into()),
         ..Default::default()
     };
-    completed_setup(&mut app);
     app.set_theme(&ctx, Theme::LightBlue);
     let failure = app.preference_error.clone().unwrap();
     let output = ctx.run(header_input(760.0, vec![]), |ctx| {
@@ -427,7 +424,6 @@ fn successful_preference_operations_clear_only_their_own_error() {
         &Preferences {
             cookies: Default::default(),
             theme: Theme::LightRose,
-            cookie_setup_completed: false,
             volume: None,
             discord_presence: false,
         },

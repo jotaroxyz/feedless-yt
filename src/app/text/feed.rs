@@ -5,6 +5,7 @@ pub(crate) fn feed(error: &FeedError) -> String {
     match error {
         FeedError::OAuthListener => "Could not open a local OAuth callback".into(),
         FeedError::BrowserOpen => "Could not open the system browser".into(),
+        FeedError::SignInCancelled => "Google sign-in cancelled".into(),
         FeedError::SignInTimeout => "Google sign-in timed out".into(),
         FeedError::SignInStateMismatch => "Google sign-in state did not match".into(),
         FeedError::SignInRejected { message } => message

@@ -8,7 +8,10 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -36,7 +39,16 @@ impl Session {
 #[derive(Debug)]
 struct CallbackRejected;
 
-pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String), FeedError> {
+pub(crate) struct PendingLogin {
+    listener: TcpListener,
+    state: String,
+    verifier: String,
+    redirect_uri: String,
+}
+
+pub(crate) fn begin_login(
+    client_config: &OAuthClient,
+) -> Result<(PendingLogin, String), FeedError> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| FeedError::OAuthListener)?;
     let port = listener.local_addr()?.port();
     let state: String = rand::thread_rng()
@@ -62,64 +74,92 @@ pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    webbrowser::open(auth.as_str()).map_err(|_| FeedError::BrowserOpen)?;
-    listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let callback = loop {
-        if Instant::now() >= deadline {
-            return Err(FeedError::SignInTimeout);
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let Ok(request) = read_callback(&mut stream) else {
-                    continue;
-                };
-                let Ok(callback) = parse_callback(&request) else {
-                    let _ =
-                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-                    continue;
-                };
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nYou can return to Feedless.",
-                );
-                break callback;
+    Ok((
+        PendingLogin {
+            listener,
+            state,
+            verifier,
+            redirect_uri,
+        },
+        auth.into(),
+    ))
+}
+
+impl PendingLogin {
+    pub(crate) fn wait(
+        self,
+        client_config: &OAuthClient,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(Session, String), FeedError> {
+        let listener = self.listener;
+        listener.set_nonblocking(true)?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let callback = loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(FeedError::SignInCancelled);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
+            if Instant::now() >= deadline {
+                return Err(FeedError::SignInTimeout);
             }
-            Err(error) => return Err(error.into()),
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    let Ok(request) = read_callback(&mut stream) else {
+                        continue;
+                    };
+                    let Ok(callback) = parse_callback(&request) else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                        continue;
+                    };
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nYou can return to Feedless.",
+                    );
+                    break callback;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        if callback.state.as_deref() != Some(self.state.as_str()) {
+            return Err(FeedError::SignInStateMismatch);
         }
-    };
-    if callback.state.as_deref() != Some(state.as_str()) {
-        return Err(FeedError::SignInStateMismatch);
+        let code = callback.code.ok_or(FeedError::SignInRejected {
+            message: callback.error,
+        })?;
+        let token =
+            crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthToken)?
+                .post("https://oauth2.googleapis.com/token")
+                .form(&[
+                    ("client_id", client_config.client_id.as_str()),
+                    ("client_secret", client_config.client_secret.as_str()),
+                    ("code", code.as_str()),
+                    ("code_verifier", self.verifier.as_str()),
+                    ("redirect_uri", self.redirect_uri.as_str()),
+                    ("grant_type", "authorization_code"),
+                ])
+                .send()?
+                .error_for_status()?
+                .json::<TokenResponse>()?;
+        let access_token = token.access_token;
+        let session = Session::new(token.refresh_token.unwrap_or_default());
+        *session
+            .access_token
+            .lock()
+            .map_err(|_| FeedError::TokenCache)? = Some((
+            access_token.clone(),
+            Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
+        ));
+        Ok((session, access_token))
     }
-    let code = callback.code.ok_or(FeedError::SignInRejected {
-        message: callback.error,
-    })?;
-    let token = crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthToken)?
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("client_id", client_config.client_id.as_str()),
-            ("client_secret", client_config.client_secret.as_str()),
-            ("code", code.as_str()),
-            ("code_verifier", verifier.as_str()),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()?
-        .error_for_status()?
-        .json::<TokenResponse>()?;
-    let access_token = token.access_token;
-    let session = Session::new(token.refresh_token.unwrap_or_default());
-    *session
-        .access_token
-        .lock()
-        .map_err(|_| FeedError::TokenCache)? = Some((
-        access_token.clone(),
-        Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
-    ));
-    Ok((session, access_token))
+}
+
+pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String), FeedError> {
+    let (pending, url) = begin_login(client_config)?;
+    webbrowser::open(&url).map_err(|_| FeedError::BrowserOpen)?;
+    pending.wait(client_config, None)
 }
 
 fn read_callback(stream: &mut TcpStream) -> Result<String, CallbackRejected> {
@@ -239,9 +279,12 @@ pub(crate) fn revoke_token(token: &str) -> Result<(), FeedError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_callback, session_access, OAuthClient, Session};
+    use super::{begin_login, parse_callback, session_access, FeedError, OAuthClient, Session};
     use reqwest::blocking::Client;
-    use std::{time::Duration, time::Instant};
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn oauth_access_token_is_reused_until_near_expiry() {
@@ -268,5 +311,25 @@ mod tests {
         assert_eq!(callback.state.as_deref(), Some("abc"));
         assert_eq!(callback.code.as_deref(), Some("xyz"));
         assert!(parse_callback("GET /favicon.ico HTTP/1.1").is_err());
+    }
+
+    #[test]
+    fn pending_login_builds_a_pkce_loopback_request_and_cancels() {
+        let config = OAuthClient {
+            client_id: "synthetic-client".into(),
+            client_secret: "unused-secret".into(),
+        };
+        let (pending, url) = begin_login(&config).unwrap();
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains("client_id=synthetic-client"));
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("access_type=offline"));
+        assert!(url.contains("prompt=consent"));
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(
+            pending.wait(&config, Some(&cancel)),
+            Err(FeedError::SignInCancelled)
+        ));
     }
 }

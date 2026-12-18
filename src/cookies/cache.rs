@@ -15,7 +15,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    cookies::{bridge, netscape},
+    cookies::netscape,
     platform::private::{protect_directory, random_token},
 };
 
@@ -23,7 +23,7 @@ const FILE_NAME: &str = "youtube-cookies.dpapi";
 const MAGIC: &[u8; 8] = b"FYTCOOK1";
 const MAX_AGE: u64 = 7 * 24 * 60 * 60;
 const CLOCK_SKEW: u64 = 5 * 60;
-const COOKIE_LIMIT: usize = 512 * 1024;
+pub(crate) const COOKIE_LIMIT: usize = 512 * 1024;
 const PLAINTEXT_LIMIT: usize = COOKIE_LIMIT + 16;
 const CIPHERTEXT_LIMIT: usize = PLAINTEXT_LIMIT + 64 * 1024;
 
@@ -35,7 +35,7 @@ fn now() -> u64 {
 }
 
 pub(crate) fn session_path() -> Option<PathBuf> {
-    Some(bridge::connector_directory().ok()?.join(FILE_NAME))
+    Some(super::session::directory().ok()?.join(FILE_NAME))
 }
 
 fn validate_cookies(bytes: &[u8], now: u64) -> bool {
@@ -153,6 +153,7 @@ pub(crate) fn has_valid(path: &Path, cancel: Option<&AtomicBool>) -> bool {
     load(path, cancel).is_some()
 }
 
+#[cfg(test)]
 pub(crate) fn forget(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),

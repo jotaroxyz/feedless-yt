@@ -16,9 +16,9 @@ one domain ever produced it.
   `proxy/server.rs`, `tracks.rs`) and `From` conversions keep `?` usable.
 - `app::text` matches the outer domain and delegates to a helper per inner enum, so a
   new cookie, proxy, or track failure stays local to its module.
-- `CommandError` stays platform-level; connector setup keeps its own user-facing
-  `Exited` message in `text::cookie`, while generic command failures read as
-  "Windows system command failed".
+- `CommandError` stays platform-level; playback helper failures map through
+  `text::playback::command`, and the in-app session keeps its own user-facing
+  failures in `text::cookies::cookie_failure`.
 
 ## Consequences
 

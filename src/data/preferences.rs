@@ -17,19 +17,11 @@ pub(crate) enum CookieSource {
     None,
 }
 
-#[cfg(windows)]
-impl CookieSource {
-    pub(crate) fn uses_connector(&self) -> bool {
-        matches!(self, Self::ConnectedBrowser)
-    }
-}
-
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) cookies: CookieSource,
-    pub(crate) cookie_setup_completed: bool,
     pub(crate) volume: Option<u8>,
     pub(crate) discord_presence: bool,
 }
@@ -49,7 +41,7 @@ mod tests {
     fn persisted_shape_and_defaults_are_stable() {
         assert_eq!(
             serde_json::to_string(&Preferences::default()).unwrap(),
-            r#"{"theme":"dark-violet","cookies":"DefaultBrowser","cookie_setup_completed":false,"volume":null,"discord_presence":false}"#
+            r#"{"theme":"dark-violet","cookies":"DefaultBrowser","volume":null,"discord_presence":false}"#
         );
         let partial: Preferences = serde_json::from_str(r#"{"theme":"light-rose"}"#).unwrap();
         assert_eq!(partial.theme, Theme::LightRose);

@@ -1,4 +1,4 @@
-# live OAuth, connector, native playback, and Discord presence are signed off
+# live OAuth, the in-app YouTube session, native playback, and Discord presence are signed off
 # manually against VERIFICATION.md; CI cannot cover them.
 name: Release
 

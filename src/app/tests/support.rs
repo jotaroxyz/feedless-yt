@@ -83,9 +83,5 @@ pub(super) fn synthetic_services() -> Services {
     Services {
         subscription_worker: Some(Arc::new(synthetic_subscription_failure)),
         login_worker: Some(Arc::new(synthetic_login_failure)),
-        #[cfg(windows)]
-        cookie_checker: None,
-        #[cfg(windows)]
-        cookie_refresher: None,
     }
 }

@@ -113,8 +113,6 @@ pub(crate) enum CommandError {
     Wait,
     UnreadableOutput,
     UnreadableErrors,
-    SystemTools,
-    Exited,
 }
 
 pub(crate) struct Output {
@@ -232,45 +230,6 @@ pub(crate) fn capture(
         stderr,
         success,
     })
-}
-
-#[cfg(windows)]
-pub(crate) fn system_command(name: &str) -> Result<Command, CommandError> {
-    let root = std::env::var_os("SystemRoot").ok_or(CommandError::SystemTools)?;
-    let path = std::path::PathBuf::from(root).join("System32").join(name);
-    Ok(Command::new(path))
-}
-
-#[cfg(windows)]
-fn checked_output(
-    command: &mut Command,
-    cancel: &AtomicBool,
-    stdout_limit: usize,
-) -> Result<Output, CommandError> {
-    let output = capture(command, cancel, Duration::from_secs(5), stdout_limit, 8192)?;
-    if output.success {
-        Ok(output)
-    } else {
-        Err(CommandError::Exited)
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn run_system_command(
-    command: &mut Command,
-    cancel: &AtomicBool,
-) -> Result<(), CommandError> {
-    checked_output(command, cancel, 8192).map(|_| ())
-}
-
-#[cfg(windows)]
-pub(crate) fn run_system_command_captured(
-    command: &mut Command,
-    cancel: &AtomicBool,
-    stdout_limit: usize,
-) -> Result<String, CommandError> {
-    let output = checked_output(command, cancel, stdout_limit)?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(windows)]

@@ -12,8 +12,7 @@ code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
 | [0003](0003-player-ipc-protocol.md) | trusted page, wire format, fullscreen sync |
 | [0004](0004-playback-reports-and-persistence.md) | player event queue, autosave, progress anchors |
 | [0005](0005-media-tracks-and-proxy.md) | track selection, 403 retries, proxy threading |
-| [0006](0006-remembered-cookie-session.md) | DPAPI session cache, live fallback and retry |
-| [0007](0007-connector-protocol-and-limits.md) | native messaging limits, host duties, late replies |
+| [0006](0006-remembered-cookie-session.md) | DPAPI session cache, probe and fallback rules |
 | [0008](0008-discord-presence-publishing.md) | activity types, dots, priority change, timestamps |
 | [0009](0009-egui-passes-and-tests.md) | egui pass model and the rendering test harness |
 | [0010](0010-persisted-data-and-secrets.md) | serde compatibility, config precedence, private dirs |
@@ -24,6 +23,7 @@ code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
 | [0015](0015-windows-subprocess-tree-containment.md) | subprocess job objects and their assignment window |
 | [0016](0016-app-state-and-feature-layering.md) | `Page`/`Workspace`/`Work` ownership and platform capabilities |
 | [0017](0017-nested-playback-errors.md) | nested playback error domains and the text mapping |
+| [0018](0018-in-app-youtube-session.md) | WebView2 sign-in popup chrome, cookie snapshot, one-sign-in login |
 
 adding a comment must mean adding a record here; durable rules belong in the
 nearest `AGENTS.md` instead.

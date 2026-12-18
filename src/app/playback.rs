@@ -16,6 +16,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 
+pub(super) enum StreamFailure {
+    #[cfg(windows)]
+    SessionRequired(String),
+    Failed(String),
+}
+
 impl FeedlessApp {
     pub(super) fn playing(&self) -> Option<&Video> {
         self.playback
@@ -115,7 +121,14 @@ impl FeedlessApp {
                 },
                 flag,
             )
-            .map_err(|error| text::playback(&error));
+            .map_err(|error| {
+                let message = text::playback(&error);
+                #[cfg(windows)]
+                if error.session_required() {
+                    return StreamFailure::SessionRequired(message);
+                }
+                StreamFailure::Failed(message)
+            });
             let _ = tx.send(result);
         });
     }
@@ -211,7 +224,11 @@ impl FeedlessApp {
     pub(super) fn poll_playback(&mut self, ctx: &egui::Context) {
         let resolved = self.playback.as_mut().and_then(|state| {
             state.job.as_mut().and_then(|job| {
-                job.take_reply(|| Err("Playback helper stopped. Retry playback.".into()))
+                job.take_reply(|| {
+                    Err(StreamFailure::Failed(
+                        "Playback helper stopped. Retry playback.".into(),
+                    ))
+                })
             })
         });
         if let Some(result) = resolved {
@@ -225,7 +242,12 @@ impl FeedlessApp {
                         state.media = Some(media);
                     }
                 }
-                Err(error) => self.set_status(Status::Error, error),
+                Err(StreamFailure::Failed(error)) => self.set_status(Status::Error, error),
+                #[cfg(windows)]
+                Err(StreamFailure::SessionRequired(error)) => {
+                    self.set_status(Status::Error, error);
+                    self.request_playback_session(ctx);
+                }
             }
         }
         #[cfg(windows)]

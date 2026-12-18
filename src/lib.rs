@@ -9,8 +9,3 @@ pub(crate) mod playback;
 pub fn init_logging() {
     platform::logging::init();
 }
-
-#[cfg(windows)]
-pub fn cookie_bridge_startup() -> Option<anyhow::Result<()>> {
-    cookies::bridge::startup()
-}

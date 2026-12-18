@@ -1,5 +1,3 @@
-#[cfg(windows)]
-pub(in crate::app::ui) use super::super::super::Services;
 pub(in crate::app::ui) use super::super::super::{
     ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Page, PlaybackState, Work,
     Workspace, HEADER_HEIGHT,
@@ -22,8 +20,6 @@ pub(in crate::app::ui) use crate::platform::storage::{
 };
 pub(in crate::app::ui) use chrono::{DateTime, Utc};
 pub(in crate::app::ui) use eframe::egui::{self, Color32, Stroke, Vec2};
-#[cfg(windows)]
-pub(in crate::app::ui) use std::sync::Arc;
 pub(in crate::app::ui) use std::{
     collections::HashSet, fs, path::PathBuf, sync::atomic::Ordering, sync::mpsc,
 };
@@ -292,13 +288,6 @@ pub(in crate::app::ui) fn settings_app(ctx: &egui::Context, count: usize) -> Fee
         page: Page::Feed,
         ..Default::default()
     };
-    #[cfg(windows)]
-    {
-        app.services.cookie_checker = Some(Arc::new(|_| {
-            Err(crate::cookies::bridge::Failure::Disconnected)
-        }));
-        app.preferences.cookie_setup_completed = true;
-    }
     app.open_settings(ctx);
     app
 }
@@ -309,16 +298,12 @@ pub(in crate::app::ui) fn apply_theme(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| style.animation_time = 0.0);
 }
 
-pub(in crate::app::ui) fn completed_setup(app: &mut FeedlessApp) {
-    app.preferences.cookie_setup_completed = true;
-}
-
 pub(in crate::app::ui) fn signed_in(app: &mut FeedlessApp) {
     app.workspace.session = Some(crate::feed::auth::Session::new("synthetic-session".into()));
 }
 
 pub(in crate::app::ui) fn scrolling_app(count: usize) -> FeedlessApp {
-    let mut app = FeedlessApp {
+    let app = FeedlessApp {
         workspace: Workspace {
             selected_channels: HashSet::from(["channel-a".into()]),
             videos: (0..count)
@@ -333,7 +318,6 @@ pub(in crate::app::ui) fn scrolling_app(count: usize) -> FeedlessApp {
         page: Page::Feed,
         ..Default::default()
     };
-    completed_setup(&mut app);
     app
 }
 

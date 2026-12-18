@@ -1,17 +1,17 @@
-#[cfg(windows)]
-use super::super::CookieStatus;
 use super::super::FeedlessApp;
+#[cfg(windows)]
+use super::super::{CookieStatus, SessionKind};
 #[cfg(windows)]
 use super::icons::{cookie_refresh_button, cookie_status_indicator};
 #[cfg(windows)]
 use super::settings::settings_window_frame;
 use super::widgets::section_group_title;
 #[cfg(windows)]
-use super::widgets::{animated_button, section_title, status_alerts};
+use super::widgets::{animated_button, section_title};
 #[cfg(not(windows))]
 use crate::data::preferences::CookieSource;
 #[cfg(windows)]
-use crate::design::tokens::{SPACE_MD, SPACE_SM, SPACE_XS};
+use crate::design::tokens::{SPACE_SM, SPACE_XS};
 use eframe::egui;
 
 #[cfg(not(windows))]
@@ -30,117 +30,65 @@ pub(in crate::app::ui) fn cookie_label(source: &CookieSource) -> &'static str {
 
 impl FeedlessApp {
     #[cfg(windows)]
-    pub(crate) fn cookie_setup_popup(&mut self, ctx: &egui::Context) {
-        if !self.cookie_popup_open() {
+    pub(crate) fn session_popup(&mut self, ctx: &egui::Context) {
+        let Some(session) = self.cookies.session.as_ref() else {
+            return;
+        };
+        if !session.kind.is_visible() {
             return;
         }
-        if self.cookies.status == CookieStatus::Unknown {
-            self.start_cookie_check(ctx, false);
-        }
+        let kind = session.kind;
+        let (heading, hint) = match kind {
+            SessionKind::Login => (
+                "Sign in with Google",
+                "Complete sign-in in the browser window to load your feed and YouTube playback.",
+            ),
+            SessionKind::Connect => (
+                "Sign in to YouTube",
+                "Complete sign-in in the browser window to enable playback.",
+            ),
+            _ => return,
+        };
         let screen = ctx.screen_rect();
-        let width = (screen.width() - 48.0).clamp(1.0, 560.0);
+        let width = (screen.width() - 48.0).clamp(1.0, 440.0);
+        let level = super::super::popup::ModalLevel::over(self.settings_visible());
         let frame = settings_window_frame(&ctx.style());
+        let mut cancel = false;
         super::super::popup::show_modal(
             ctx,
             super::super::popup::ModalSpec {
-                window_id: egui::Id::new("cookie_setup_popup"),
-                backdrop_id: egui::Id::new("cookie_setup_backdrop"),
-                title: "Connect your browser",
-                level: super::super::popup::ModalLevel::over(self.settings_visible()),
+                window_id: egui::Id::new("session_popup"),
+                backdrop_id: egui::Id::new("session_backdrop"),
+                title: heading,
+                level,
                 opacity: 1.0,
                 frame,
                 width,
             },
             |ui| {
-                status_alerts(ui, self);
-                ui.label(section_title("Connect your browser"));
-                ui.add_space(SPACE_SM);
-                ui.add(
-                    egui::Label::new(
-                        "Feedless plays videos with the YouTube session signed in to your browser. Connect that browser once; Feedless only reads its YouTube cookies when you play a video and never asks for your password.",
-                    )
-                    .wrap(),
-                );
-                ui.add_space(SPACE_SM);
-                for step in [
-                    "1. Click Connect browser below. Feedless registers its connector and opens the extension folder and your browser's extensions page.",
-                    "2. In that browser, open edge://extensions (Edge), chrome://extensions (Chrome), or brave://extensions (Brave), enable Developer mode, click Load unpacked, and select the opened extension folder.",
-                    "3. Sign in to YouTube in that browser profile, if you aren't signed in already.",
-                    "4. Click Check connection. When it reports Connected, you can continue.",
-                ] {
-                    ui.add(egui::Label::new(step).wrap());
-                    ui.add_space(SPACE_XS);
-                }
+                ui.label(section_title(heading));
                 ui.add_space(SPACE_XS);
-                cookie_status_indicator(
-                    ui,
-                    self.cookies.status,
-                    self.cookies.check_error.as_deref(),
-                );
-                ui.add_space(SPACE_MD);
-                let mut complete = false;
-                let mut close = false;
-                ui.horizontal(|ui| {
-                    let connecting = self.cookies.setup.is_some();
-                    let connect = ui
-                        .add_enabled_ui(!connecting, |ui| {
-                            animated_button(
-                                ui,
-                                egui::Button::new(if connecting {
-                                    "Connecting…"
-                                } else {
-                                    "Connect browser…"
-                                }),
-                            )
-                        })
-                        .inner;
-                    if connect.clicked() {
-                        self.connect_browser(ctx);
-                    }
-                    let checking = self.cookies.check.is_some();
-                    let check = ui
-                        .add_enabled_ui(!checking, |ui| {
-                            animated_button(
-                                ui,
-                                egui::Button::new(if checking {
-                                    "Checking…"
-                                } else {
-                                    "Check connection"
-                                }),
-                            )
-                        })
-                        .inner;
-                    if check.clicked() {
-                        self.reload_cookie_status(ctx);
-                    }
-                    if self.cookies.popup_forced
-                        && self.preferences.cookie_setup_completed
-                        && animated_button(ui, egui::Button::new("Close")).clicked()
-                    {
-                        close = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let next = ui
-                            .add_enabled_ui(
-                                matches!(
-                                    self.cookies.status,
-                                    CookieStatus::Connected | CookieStatus::SavedSession
-                                ),
-                                |ui| animated_button(ui, egui::Button::new("Continue")),
-                            )
-                            .inner;
-                        if next.clicked() {
-                            complete = true;
-                        }
-                    });
-                });
-                if complete {
-                    self.complete_cookie_setup();
-                } else if close {
-                    self.cookies.popup_forced = false;
+                ui.add(egui::Label::new(hint).wrap());
+                if let Some(error) = self
+                    .cookies
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.error.as_deref())
+                {
+                    ui.add_space(SPACE_XS);
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                ui.add_space(SPACE_SM);
+                ui.horizontal(|ui| {
+                    if animated_button(ui, egui::Button::new("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
             },
         );
+        if cancel {
+            self.cancel_session(ctx);
+        }
     }
 
     pub(in crate::app::ui) fn cookie_settings(&mut self, ui: &mut egui::Ui) {
@@ -157,17 +105,16 @@ impl FeedlessApp {
                 self.reload_cookie_status(ui.ctx());
             }
             cookie_status_indicator(ui, self.cookies.status, self.cookies.check_error.as_deref());
-            let reconnect = ui
-                .add_enabled_ui(self.cookies.setup.is_none(), |ui| {
-                    animated_button(ui, egui::Button::new("Re-connect browser"))
+            let connect = ui
+                .add_enabled_ui(self.cookies.session.is_none(), |ui| {
+                    animated_button(ui, egui::Button::new("Sign in to YouTube"))
                 })
                 .inner;
-            if reconnect.gained_focus() {
-                reconnect.scroll_to_me(None);
+            if connect.gained_focus() {
+                connect.scroll_to_me(None);
             }
-            if reconnect.clicked() {
-                self.cookies.popup_forced = true;
-                self.reload_cookie_status(ui.ctx());
+            if connect.clicked() {
+                self.start_connect(ui.ctx());
             }
         }
         #[cfg(not(windows))]

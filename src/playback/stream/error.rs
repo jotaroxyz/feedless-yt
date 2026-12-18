@@ -1,4 +1,3 @@
-use crate::cookies::bridge;
 use crate::platform::private::ProtectError;
 use crate::platform::process::CommandError;
 
@@ -23,10 +22,10 @@ pub(crate) enum ExtractionError {
 pub(crate) enum CookieSourceError {
     #[cfg(not(windows))]
     ConnectedBrowserUnsupported,
-    DefaultBrowserUnidentified,
     #[cfg(not(windows))]
     DefaultBrowserUnsupportedPlatform,
-    DefaultBrowserUnsupported,
+    #[cfg(windows)]
+    SessionUnavailable,
     Protect(ProtectError),
     AppDataDirectory,
     PrivateDirectoryCreate,
@@ -42,7 +41,6 @@ pub(crate) enum CookieSourceError {
     FileCreate,
     #[cfg(windows)]
     FileWrite,
-    Connector(bridge::Failure),
 }
 
 #[derive(Debug)]
@@ -80,12 +78,6 @@ impl From<CommandError> for PlaybackError {
     }
 }
 
-impl From<bridge::Failure> for PlaybackError {
-    fn from(failure: bridge::Failure) -> Self {
-        Self::Cookies(CookieSourceError::Connector(failure))
-    }
-}
-
 impl From<ProtectError> for PlaybackError {
     fn from(error: ProtectError) -> Self {
         Self::Cookies(CookieSourceError::Protect(error))
@@ -95,6 +87,13 @@ impl From<ProtectError> for PlaybackError {
 impl From<crate::data::model::InvalidVideoId> for PlaybackError {
     fn from(_: crate::data::model::InvalidVideoId) -> Self {
         Self::VideoId
+    }
+}
+
+impl PlaybackError {
+    #[cfg(windows)]
+    pub(crate) fn session_required(&self) -> bool {
+        matches!(self, Self::Cookies(CookieSourceError::SessionUnavailable))
     }
 }
 
@@ -125,12 +124,6 @@ impl From<ProxyError> for PlaybackError {
 impl From<TrackError> for PlaybackError {
     fn from(error: TrackError) -> Self {
         Self::Tracks(error)
-    }
-}
-
-impl From<bridge::Failure> for CookieSourceError {
-    fn from(failure: bridge::Failure) -> Self {
-        Self::Connector(failure)
     }
 }
 

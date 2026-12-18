@@ -269,7 +269,9 @@ impl FeedlessApp {
             (ctx.screen_rect().height() - 24.0 - margins.y).clamp(1.0, SETTINGS_MAX_HEIGHT);
         let id = egui::Id::new("settings_popup");
         #[cfg(windows)]
-        let inert = !self.settings_open || self.cookie_popup_open();
+        let inert = !self.settings_open;
+        #[cfg(windows)]
+        let inert = inert || self.session_visible();
         #[cfg(not(windows))]
         let inert = !self.settings_open;
         super::super::popup::show_modal(

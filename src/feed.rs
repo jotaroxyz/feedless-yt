@@ -6,6 +6,7 @@ pub(crate) mod youtube;
 pub(crate) enum FeedError {
     OAuthListener,
     BrowserOpen,
+    SignInCancelled,
     SignInTimeout,
     SignInStateMismatch,
     SignInRejected { message: Option<String> },

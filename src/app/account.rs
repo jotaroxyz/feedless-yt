@@ -35,6 +35,12 @@ impl FeedlessApp {
     ) {
         self.work.end();
         let refresh = self.work.take_feed_refresh();
+        #[cfg(windows)]
+        let sign_in = self
+            .cookies
+            .session
+            .as_ref()
+            .is_some_and(|session| session.kind == super::SessionKind::Login);
         match result {
             Ok((session, access_token)) => {
                 self.reset_account();
@@ -46,10 +52,20 @@ impl FeedlessApp {
                 logging::info("Connected to YouTube. Loading subscriptions…");
                 self.error = None;
                 self.persist_cache();
+                #[cfg(windows)]
+                if sign_in {
+                    self.cookies.login = None;
+                    self.session_navigate(crate::cookies::session::HOME);
+                }
                 self.load_profile(ctx);
                 self.load_subscriptions_with_access(access_token, ctx);
             }
             Err(message) => {
+                #[cfg(windows)]
+                if sign_in {
+                    self.cookies.session = None;
+                    self.cookies.login = None;
+                }
                 self.set_status(Status::Error, message);
                 if refresh {
                     self.load_feed(ctx);
@@ -230,6 +246,25 @@ impl FeedlessApp {
         let tx = self.work.begin(ActiveJob::Login);
         self.error = None;
         self.work.clear_feed_refresh();
+        #[cfg(windows)]
+        if self.services.login_worker.is_none() {
+            self.set_status(Status::Notice, "Opening Google sign-in…");
+            match crate::feed::auth::begin_login(&client) {
+                Ok((pending, url)) => {
+                    let cancel = super::CancelToken::new();
+                    let flag = cancel.shared();
+                    self.cookies.login = Some(cancel);
+                    self.begin_session(super::SessionKind::Login, url, None);
+                    spawn_login_web(ctx, client, pending, tx, flag);
+                }
+                Err(error) => {
+                    self.work.end();
+                    self.notice = None;
+                    self.set_status(Status::Error, text::feed(&error));
+                }
+            }
+            return;
+        }
         self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
         match &self.services.login_worker {
             Some(worker) => worker(client, tx),
@@ -307,8 +342,6 @@ impl FeedlessApp {
             ctx,
             refresh,
             self.state_path.clone().unwrap_or_default(),
-            #[cfg(windows)]
-            self.session_path.clone(),
             tx,
         );
     }
@@ -323,6 +356,33 @@ impl FeedlessApp {
             self.cookies = super::CookieState::default();
         }
     }
+}
+
+#[cfg(windows)]
+fn spawn_login_web(
+    ctx: &egui::Context,
+    client: OAuthClient,
+    pending: crate::feed::auth::PendingLogin,
+    tx: Sender<Event>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    spawn_worker(ctx, move || {
+        let result = pending
+            .wait(&client, Some(&cancel))
+            .map_err(|error| text::feed(&error))
+            .and_then(|(session, access_token)| {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(text::feed(&crate::feed::FeedError::SignInCancelled));
+                }
+                save_credentials(&Credentials {
+                    client,
+                    refresh_token: session.refresh_token.clone(),
+                })
+                .map_err(|error| text::storage(&error))?;
+                Ok((session, access_token))
+            });
+        let _ = tx.send(Event::LoggedIn(result));
+    });
 }
 
 fn spawn_login(ctx: &egui::Context, client: OAuthClient, tx: Sender<Event>) {
@@ -415,7 +475,6 @@ fn spawn_logout(
     ctx: &egui::Context,
     refresh_token: Option<String>,
     state_path: PathBuf,
-    #[cfg(windows)] session_path: Option<PathBuf>,
     tx: Sender<Event>,
 ) {
     spawn_worker(ctx, move || {
@@ -425,9 +484,7 @@ fn spawn_logout(
             || {
                 clear_local_data(&state_path)?;
                 #[cfg(windows)]
-                if let Some(path) = session_path.as_deref() {
-                    crate::cookies::cache::forget(path)?;
-                }
+                crate::cookies::session::forget()?;
                 Ok(())
             },
             delete_credentials,

@@ -93,7 +93,7 @@ impl FeedlessApp {
     pub(super) fn modal_visible(&self) -> bool {
         #[cfg(windows)]
         {
-            self.settings_visible() || self.cookie_popup_open()
+            self.settings_visible() || self.session_visible()
         }
         #[cfg(not(windows))]
         {
@@ -114,9 +114,8 @@ impl FeedlessApp {
         if self.settings_visible() {
             rects.extend(area_rect(egui::Id::new("settings_popup")));
         }
-        #[cfg(windows)]
-        if self.cookie_popup_open() {
-            rects.extend(area_rect(egui::Id::new("cookie_setup_popup")));
+        if self.session_visible() {
+            rects.extend(area_rect(egui::Id::new("session_popup")));
         }
         if self.profile_open {
             rects.extend(self.profile_popup_rect.map(|rect| rect.expand(8.0)));
@@ -143,14 +142,8 @@ mod tests {
     }
 
     #[test]
-    fn modal_visibility_covers_settings_and_the_cookie_popup() {
+    fn modal_visibility_covers_settings_and_the_sign_in_popup() {
         let mut app = FeedlessApp::default();
-        #[cfg(windows)]
-        {
-            app.preferences.cookie_setup_completed = true;
-            app.workspace.session =
-                Some(crate::feed::auth::Session::new("synthetic-session".into()));
-        }
         assert!(!app.modal_visible());
         assert!(!app.popup_visible());
         app.settings_open = true;
@@ -165,8 +158,14 @@ mod tests {
         #[cfg(windows)]
         {
             app.profile_open = false;
-            app.cookies.popup_forced = true;
+            app.cookies.session = Some(super::super::SessionState::new(
+                super::super::SessionKind::Connect,
+                "about:blank",
+                None,
+            ));
             assert!(app.modal_visible());
+            app.cookies.session.as_mut().unwrap().kind = super::super::SessionKind::Refresh;
+            assert!(!app.modal_visible());
         }
     }
 }

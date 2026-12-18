@@ -45,10 +45,7 @@ fn f5_waits_until_settings_finish_closing() {
     let mut app = FeedlessApp {
         page: Page::Feed,
         settings_open: true,
-        preferences: Preferences {
-            cookie_setup_completed: true,
-            ..Default::default()
-        },
+        preferences: Preferences::default(),
         ..Default::default()
     };
     assert!(!feed_shortcuts_enabled(app.page, app.popup_visible()));

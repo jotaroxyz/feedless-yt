@@ -17,13 +17,11 @@ use crate::{
 };
 
 use super::{check_cancel, CookieSourceError, PlaybackError};
-#[cfg(windows)]
-use crate::platform::logging;
 
 pub(super) fn cookie_source_label(source: &CookieSource) -> &'static str {
     match source {
         CookieSource::DefaultBrowser => "the default browser",
-        CookieSource::ConnectedBrowser => "the connected browser",
+        CookieSource::ConnectedBrowser => "the in-app YouTube session",
         CookieSource::Chrome => "Chrome cookies",
         CookieSource::Edge => "Edge cookies",
         CookieSource::Firefox => "Firefox cookies",
@@ -31,53 +29,6 @@ pub(super) fn cookie_source_label(source: &CookieSource) -> &'static str {
         CookieSource::File(_) => "the selected cookie file",
         CookieSource::None => "no cookies",
     }
-}
-
-#[cfg(windows)]
-pub(super) fn live_connector_cookies(
-    cancel: &AtomicBool,
-    fresh_connector_cookies: &mut Option<Vec<u8>>,
-) -> crate::cookies::bridge::BridgeResult<Vec<u8>> {
-    let bytes = crate::cookies::bridge::snapshot_result(cancel)?;
-    *fresh_connector_cookies = Some(bytes.clone());
-    Ok(bytes)
-}
-
-#[cfg(windows)]
-pub(super) fn connector_cookies(
-    cancel: &AtomicBool,
-    session_path: Option<&Path>,
-    fresh_connector_cookies: &mut Option<Vec<u8>>,
-) -> Result<(Vec<u8>, bool), PlaybackError> {
-    let cached = || session_path.and_then(|path| crate::cookies::cache::load(path, Some(cancel)));
-    if let Some(bytes) = cached() {
-        logging::debug("using the remembered browser session for cookies");
-        return Ok((bytes, true));
-    }
-    logging::debug("no remembered browser session; asking the connector for cookies");
-    match live_connector_cookies(cancel, fresh_connector_cookies) {
-        Ok(bytes) => Ok((bytes, false)),
-        Err(failure) if failure.cache_fallback_allowed() => {
-            logging::debug(format!(
-                "connector unavailable ({failure:?}); retrying with the remembered browser session"
-            ));
-            match cached() {
-                Some(bytes) => Ok((bytes, true)),
-                None => Err(failure.into()),
-            }
-        }
-        Err(failure) => Err(failure.into()),
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn default_browser(cancel: &AtomicBool) -> Result<CookieSource, PlaybackError> {
-    use crate::platform::browser::DetectionError;
-    crate::platform::browser::default_source(cancel).map_err(|error| match error {
-        DetectionError::Unidentified => CookieSourceError::DefaultBrowserUnidentified.into(),
-        DetectionError::Unsupported => CookieSourceError::DefaultBrowserUnsupported.into(),
-        DetectionError::Command(error) => error.into(),
-    })
 }
 
 #[cfg(not(windows))]

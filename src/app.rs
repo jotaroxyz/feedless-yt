@@ -98,29 +98,16 @@ type SubscriptionWorker =
 
 type LoginWorker = Arc<dyn Fn(OAuthClient, Sender<Event>) + Send + Sync>;
 
-#[cfg(windows)]
-type CookieChecker =
-    Arc<dyn Fn(&AtomicBool) -> Result<Vec<u8>, crate::cookies::bridge::Failure> + Send + Sync>;
-
-#[cfg(windows)]
-type CookieRefresher = Arc<
-    dyn Fn(&AtomicBool) -> Result<Option<Vec<u8>>, crate::cookies::bridge::Failure> + Send + Sync,
->;
-
 #[derive(Default)]
 struct Services {
     subscription_worker: Option<SubscriptionWorker>,
     login_worker: Option<LoginWorker>,
-    #[cfg(windows)]
-    cookie_checker: Option<CookieChecker>,
-    #[cfg(windows)]
-    cookie_refresher: Option<CookieRefresher>,
 }
 
 #[derive(Default)]
 struct PlaybackState {
     video: Option<Video>,
-    job: Option<Job<Result<stream::Media, String>>>,
+    job: Option<Job<Result<stream::Media, playback::StreamFailure>>>,
     media: Option<stream::Media>,
     subscriber_count: Option<u64>,
     fullscreen: bool,
@@ -147,9 +134,6 @@ impl Drop for PlaybackState {
 }
 
 #[cfg(windows)]
-type CookieSetup = Job<Result<String, String>>;
-
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CookieStatus {
     #[default]
@@ -161,27 +145,60 @@ enum CookieStatus {
 }
 
 #[cfg(windows)]
+type CookieCheck = Job<Result<(), crate::cookies::session::SnapshotError>>;
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CookieConnection {
-    Connected,
-    SavedSession,
+enum SessionKind {
+    Login,
+    Connect,
+    Refresh,
+    Playback,
 }
 
 #[cfg(windows)]
-type CookieCheck = Job<Result<CookieConnection, crate::cookies::bridge::Failure>>;
+impl SessionKind {
+    fn is_visible(self) -> bool {
+        matches!(self, Self::Login | Self::Connect)
+    }
+}
 
 #[cfg(windows)]
-type CookieRefresh = Job<()>;
+struct SessionState {
+    kind: SessionKind,
+    url: String,
+    view: Option<crate::cookies::session::View>,
+    cookies_pending: bool,
+    requested_at: Option<Instant>,
+    error: Option<String>,
+    store: Option<Job<Result<(), crate::cookies::session::SnapshotError>>>,
+    pending_video: Option<Video>,
+}
+
+#[cfg(windows)]
+impl SessionState {
+    fn new(kind: SessionKind, url: impl Into<String>, pending_video: Option<Video>) -> Self {
+        Self {
+            kind,
+            url: url.into(),
+            view: None,
+            cookies_pending: false,
+            requested_at: None,
+            error: None,
+            store: None,
+            pending_video,
+        }
+    }
+}
 
 #[cfg(windows)]
 #[derive(Default)]
 struct CookieState {
     status: CookieStatus,
     check_error: Option<String>,
-    popup_forced: bool,
-    setup: Option<CookieSetup>,
     check: Option<CookieCheck>,
-    refresh: Option<CookieRefresh>,
+    session: Option<SessionState>,
+    login: Option<CancelToken>,
 }
 
 enum PresenceAppId {
@@ -328,8 +345,11 @@ impl FeedlessApp {
             app.load_feed(&cc.egui_ctx);
         }
         #[cfg(windows)]
-        if app.preferences.cookies.uses_connector() {
-            app.start_cookie_refresh(&cc.egui_ctx);
+        if app.workspace.session.is_some()
+            && app.preferences.cookies == crate::data::preferences::CookieSource::ConnectedBrowser
+            && app.has_session_profile()
+        {
+            app.reload_cookie_status(&cc.egui_ctx);
         }
         app.presence.last_input_at = Some(Instant::now());
         app.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -402,7 +422,8 @@ impl eframe::App for FeedlessApp {
         #[cfg(windows)]
         {
             self.flush_playback_progress();
-            self.cookies.setup = None;
+            self.cookies.session = None;
+            self.cookies.login = None;
         }
         if let Some(state) = &mut self.playback {
             if let Some(job) = state.job.take() {
@@ -421,11 +442,9 @@ impl eframe::App for FeedlessApp {
         self.poll_persistence();
         self.poll_events(ctx);
         #[cfg(windows)]
-        self.poll_cookie_setup();
-        #[cfg(windows)]
         self.poll_cookie_check();
         #[cfg(windows)]
-        self.poll_cookie_refresh();
+        self.poll_session(ctx);
         self.poll_playback(ctx);
         self.images.poll(ctx);
         self.settings_animation(ctx);
@@ -456,13 +475,15 @@ impl eframe::App for FeedlessApp {
             self.central_panel(ctx);
             self.settings_popup(ctx);
             #[cfg(windows)]
-            self.cookie_setup_popup(ctx);
+            self.session_popup(ctx);
         }
         #[cfg(windows)]
         self.sync_player(ctx, _frame);
+        #[cfg(windows)]
+        self.sync_session(ctx, _frame);
         self.sync_presence(ctx);
         #[cfg(windows)]
-        if self.cookies.check.is_some() {
+        if self.cookies.check.is_some() || self.cookies.session.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         if self.busy() || self.playback_work() {
