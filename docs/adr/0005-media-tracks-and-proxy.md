@@ -27,6 +27,10 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   visionos client returns urls without `n` that googlevideo serves only up to 1 MiB
   before 403, so excluding it keeps extraction on playable formats; `mweb` provides a
   playable 360p combined fallback when the tv client is challenged.
+- when a cookie-bearing extraction falls back to combined-only formats, retry once
+  without cookies and keep the guest result if it restores a separate audio stream:
+  rotated account cookies push the tv client into the challenge path while guest
+  extraction still returns the adaptive tracks.
 - proxy worker threads enter the tokio runtime context, because dropped
   reqwest/hyper responses spawn cleanup (notably HTTP/2 stream resets) that panics
   outside a reactor.

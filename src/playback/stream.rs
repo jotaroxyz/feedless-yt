@@ -105,7 +105,7 @@ pub(crate) fn resolve(
     };
     logging::debug("extracting video metadata with yt-dlp");
     let info = extract_info(id, &plan, &cancel)?;
-    let tracks = select_playback_tracks(&info)?;
+    let (info, tracks) = extract_tracks(id, info, &plan, &cancel)?;
     serve(
         plan,
         info,
@@ -213,14 +213,42 @@ struct TrackSet {
     audio: Option<Stream>,
 }
 
-fn select_playback_tracks(info: &VideoInfo) -> Result<TrackSet, PlaybackError> {
+fn selected_tracks(info: &VideoInfo) -> Result<TrackSet, PlaybackError> {
     let (videos, audio) = select_tracks(info)?;
+    Ok(TrackSet { videos, audio })
+}
+
+fn needs_cookie_free_retry(source: &CookieSource, tracks: &TrackSet) -> bool {
+    *source != CookieSource::None && tracks.audio.is_none()
+}
+
+fn extract_tracks(
+    id: &str,
+    info: VideoInfo,
+    plan: &CookiePlan,
+    cancel: &AtomicBool,
+) -> Result<(VideoInfo, TrackSet), PlaybackError> {
+    let tracks = selected_tracks(&info)?;
+    let (info, tracks) = if needs_cookie_free_retry(&plan.source, &tracks) {
+        logging::debug("stored cookies yielded only combined formats; retrying without cookies");
+        let directory = plan.directory.as_ref().map(|dir| dir.0.as_path());
+        match extract_video_info(id, &CookieSource::None, None, directory, cancel) {
+            Ok(guest) => match selected_tracks(&guest) {
+                Ok(guest_tracks) if guest_tracks.audio.is_some() => (guest, guest_tracks),
+                _ => (info, tracks),
+            },
+            Err(PlaybackError::Cancelled) => return Err(PlaybackError::Cancelled),
+            Err(_) => (info, tracks),
+        }
+    } else {
+        (info, tracks)
+    };
     logging::debug(format!(
         "selected {} video track(s) and {} audio stream(s)",
-        videos.len(),
-        usize::from(audio.is_some())
+        tracks.videos.len(),
+        usize::from(tracks.audio.is_some())
     ));
-    Ok(TrackSet { videos, audio })
+    Ok((info, tracks))
 }
 
 fn serve(
@@ -568,6 +596,41 @@ mod tests {
             ));
             assert!(error.starts_with("Not signed in to YouTube"));
         }
+    }
+
+    #[test]
+    fn combined_only_cookie_extraction_retries_without_cookies() {
+        let tracks = |audio: bool| TrackSet {
+            videos: vec![VideoTrack {
+                stream: Stream {
+                    url: Url::parse("https://v.googlevideo.com/synthetic").unwrap(),
+                    headers: HeaderMap::new(),
+                },
+                label: "360p".to_owned(),
+                width: 640,
+                height: 360,
+            }],
+            audio: audio.then(|| Stream {
+                url: Url::parse("https://v.googlevideo.com/audio").unwrap(),
+                headers: HeaderMap::new(),
+            }),
+        };
+        assert!(needs_cookie_free_retry(
+            &CookieSource::ConnectedBrowser,
+            &tracks(false)
+        ));
+        assert!(needs_cookie_free_retry(
+            &CookieSource::Chrome,
+            &tracks(false)
+        ));
+        assert!(!needs_cookie_free_retry(
+            &CookieSource::None,
+            &tracks(false)
+        ));
+        assert!(!needs_cookie_free_retry(
+            &CookieSource::ConnectedBrowser,
+            &tracks(true)
+        ));
     }
 
     #[test]
