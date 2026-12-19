@@ -50,10 +50,7 @@ impl FeedlessApp {
                         "feed refresh failed for {} selected channel(s); keeping the previous feed",
                         selected.len()
                     ));
-                    self.set_status(
-                        Status::Notice,
-                        "Couldn't refresh any channel. Showing the videos already loaded.",
-                    );
+                    self.notice = None;
                 } else {
                     merge_video_metadata(
                         &mut feed.videos,

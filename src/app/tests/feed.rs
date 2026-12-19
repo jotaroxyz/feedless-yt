@@ -208,6 +208,7 @@ fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
             feed: Some(owner),
             ..Default::default()
         },
+        notice: Some("previous notice".into()),
         ..Default::default()
     };
     tx.send(Event::Feed {
@@ -224,10 +225,7 @@ fn failed_feed_keeps_cached_videos_and_stale_metadata_is_ignored() {
     .unwrap();
     app.poll_events(&egui::Context::default());
     assert_eq!(app.workspace.videos[0].title, "previous");
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Couldn't refresh any channel. Showing the videos already loaded.")
-    );
+    assert!(app.notice.is_none());
 
     merge_video_metadata(
         &mut app.workspace.videos,
