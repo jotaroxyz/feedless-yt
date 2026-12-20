@@ -12,28 +12,41 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
+  validate:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
       - name: Check release secrets are present
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
-        shell: pwsh
         run: |
-          $missing = @()
-          if (-not $env:GOOGLE_CLIENT_ID) { $missing += 'GOOGLE_CLIENT_ID' }
-          if (-not $env:GOOGLE_CLIENT_SECRET) { $missing += 'GOOGLE_CLIENT_SECRET' }
-          if (-not $env:DISCORD_APP_ID) { $missing += 'DISCORD_APP_ID' }
-          if ($missing.Count -gt 0) {
-            Write-Error ("Missing required secrets: " + ($missing -join ', '))
+          missing=()
+          [ -n "$GOOGLE_CLIENT_ID" ] || missing+=('GOOGLE_CLIENT_ID')
+          [ -n "$GOOGLE_CLIENT_SECRET" ] || missing+=('GOOGLE_CLIENT_SECRET')
+          [ -n "$DISCORD_APP_ID" ] || missing+=('DISCORD_APP_ID')
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required secrets: ${missing[*]}"
             exit 1
-          }
+          fi
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
+            exit 1
+          fi
+
+  windows-release:
+    runs-on: windows-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
       - name: Build release
         env:
           FEEDLESS_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -76,24 +89,91 @@ jobs:
           }
           & $iscc "/DDistDir=$dist" "/DAppVersion=$version" 'installer/feedless.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item 'installer/Output/*.exe' $dist
       - name: Publish GitHub release
+        id: publish
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $assets = @('dist/feedless-yt.exe', 'dist/WebView2Loader.dll') + @(Get-ChildItem 'installer/Output/*.exe' | ForEach-Object FullName)
+          $setup = Get-ChildItem 'dist/FeedlessSetup-*.exe' | ForEach-Object FullName
+          if (-not $setup) { Write-Error 'FeedlessSetup installer was not produced'; exit 1 }
           if (gh release view $tag 2>$null) {
-            gh release upload $tag @assets --clobber
+            gh release upload $tag @setup --clobber
           } else {
-            gh release create $tag @assets --title "Feedless $tag" --generate-notes --verify-tag
+            gh release create $tag @setup --title "Feedless $tag" --generate-notes --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $notes = gh release view $tag --json body --jq .body
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<RELEASE_NOTES_EOF"
+          if ($notes) { Add-Content -Path $env:GITHUB_OUTPUT -Value ($notes -join "`n") }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "RELEASE_NOTES_EOF"
+      - name: Notify Discord
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          DISCORD_RELEASE_HOOK: ${{ secrets.DISCORD_RELEASE_HOOK }}
+          DISCORD_ROLE_ID: ${{ secrets.DISCORD_ROLE_ID }}
+          RELEASE_NOTES: ${{ steps.publish.outputs.notes }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          if (-not $env:DISCORD_RELEASE_HOOK) {
+            Write-Host "DISCORD_RELEASE_HOOK is not set; skipping Discord notification."
+            exit 0
+          }
+          $tag = $env:GITHUB_REF_NAME
+          $repo = "${{ github.repository }}"
+          $releaseUrl = "https://github.com/$repo/releases/tag/$tag"
+          $mention = ""
+          $parse = @()
+          if ($env:DISCORD_ROLE_ID -match '^\d{17,20}$') {
+            $mention = "<@&$($env:DISCORD_ROLE_ID)> "
+            $parse = @('roles')
+          }
+          $releaseNotes = ""
+          if ($env:RELEASE_NOTES) { $releaseNotes = $env:RELEASE_NOTES.Trim() }
+          if ($releaseNotes.Length -gt 4096) { $releaseNotes = $releaseNotes.Substring(0, 4093) + '...' }
+          $actor = $env:GITHUB_ACTOR
+          if (-not $actor) { $actor = $repo.Split('/')[0] }
+          $actorUrl = "https://github.com/$actor"
+          $githubLogoUrl = 'https://avatars.githubusercontent.com/u/9919?v=4'
+          try {
+            $githubUser = Invoke-RestMethod -Uri 'https://api.github.com/users/github' `
+              -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'discord-notify' }
+            if ($githubUser.avatar_url) { $githubLogoUrl = $githubUser.avatar_url }
+          } catch {
+            Write-Host "Could not fetch the GitHub avatar; using the fallback URL."
+          }
+          $embed = [ordered]@{
+            title = "[$repo] New release published: $tag"
+            url = $releaseUrl
+            color = 1842204
+            author = @{ name = $actor; url = $actorUrl; icon_url = "$actorUrl.png" }
+            fields = @()
+          }
+          if ($releaseNotes) { $embed.description = $releaseNotes }
+          $payload = [ordered]@{
+            username = "GitHub / $($repo.Split('/')[1])"
+            avatar_url = $githubLogoUrl
+            embeds = @($embed)
+            allowed_mentions = @{ parse = $parse }
+          }
+          if ($mention) { $payload.content = $mention }
+          $json = $payload | ConvertTo-Json -Depth 5 -Compress
+          try {
+            Invoke-RestMethod -Method Post -Uri $env:DISCORD_RELEASE_HOOK `
+              -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) `
+              -ContentType 'application/json' | Out-Null
+            Write-Host "Discord notification sent."
+          } catch {
+            Write-Warning "Could not send the Discord notification: $($_.Exception.Message)"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: feedless-dist
           path: |
             dist/feedless-yt.exe
             dist/WebView2Loader.dll
-            installer/Output/*.exe
+            dist/FeedlessSetup-*.exe

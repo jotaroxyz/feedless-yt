@@ -4,7 +4,7 @@
 
 ## Ownership
 
-- [feedless.iss](feedless.iss) owns installer setup, file/icon/run entries; the release workflow (`.github/workflows/release.yml`) owns staging `dist/` and invoking Inno Setup. secrets are embedded in the exe at build time; no config/secret files are shipped.
+- [feedless.iss](feedless.iss) owns installer setup, file/icon/run entries; the release workflow (`.github/workflows/release.yml`) owns staging `dist/`, invoking Inno Setup, copying the installer into `dist/`, and publishing only the setup installer on tags. secrets are embedded in the exe at build time; no config/secret files are shipped.
 
 ## Local Contracts
 
@@ -20,7 +20,7 @@
 
 ## Verification
 
-- the release workflow's ISCC compile is the check (it installs Inno Setup 6 via Chocolatey when ISCC is absent, and on `v*` tags publishes the exe, dll, and installer to the GitHub release); locally, stage `dist/` and run ISCC from a local Inno Setup 6 install.
+- the release workflow's ISCC compile is the check (it installs Inno Setup 6 via Chocolatey when ISCC is absent, and on `v*` tags publishes only the `FeedlessSetup-<version>.exe` installer to the GitHub release; the staged exe and dll are workflow artifacts, not release assets); locally, stage `dist/` and run ISCC from a local Inno Setup 6 install.
 
 ## Child DOX Index
 
