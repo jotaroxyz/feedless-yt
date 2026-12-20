@@ -98,7 +98,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $setup = Get-ChildItem 'dist/FeedlessSetup-*.exe' | ForEach-Object FullName
+          $setup = @(Get-ChildItem 'dist/FeedlessSetup-*.exe' | ForEach-Object FullName)
           if (-not $setup) { Write-Error 'FeedlessSetup installer was not produced'; exit 1 }
           if (gh release view $tag 2>$null) {
             gh release upload $tag @setup --clobber
