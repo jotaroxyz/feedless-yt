@@ -86,11 +86,12 @@ cargo run
 ```
 
 build-time values come from environment variables or the package-root `.env`;
-`build.rs` embeds them into the binary. Windows release builds use
-`x86_64-pc-windows-gnu`:
+`build.rs` embeds them into the binary. Windows release builds use the
+`x86_64-pc-windows-gnu` host toolchain:
 
 ```sh
-cargo build --release --locked --target x86_64-pc-windows-gnu
+rustup toolchain install stable-x86_64-pc-windows-gnu
+cargo +stable-x86_64-pc-windows-gnu build --release --locked
 ```
 
 the GNU toolchain needs MinGW-w64 (`x86_64-w64-mingw32-gcc` and `windres`) on
