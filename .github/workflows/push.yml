@@ -4,6 +4,8 @@ name: Push
 
 on:
   push:
+    branches:
+      - '**'
 
 permissions: {}
 
@@ -24,7 +26,7 @@ jobs:
           $event = Get-Content -Raw $env:GITHUB_EVENT_PATH | ConvertFrom-Json
           $repo = $event.repository.full_name
           $repoName = $repo.Split('/')[1]
-          $branch = $event.ref -replace '^refs/(heads|tags)/', ''
+          $branch = $event.ref -replace '^refs/heads/', ''
           $pusher = $event.pusher.name
           if (-not $pusher) { $pusher = $repo.Split('/')[0] }
           $pusherUrl = "https://github.com/$pusher"
@@ -32,7 +34,6 @@ jobs:
           $declared = 0
           if ($null -ne $event.size) { $declared = [int]$event.size }
           $count = [Math]::Max($declared, $commits.Count)
-          $isTag = $event.ref -like 'refs/tags/*'
           $url = $event.compare
           if (-not $url) { $url = "https://github.com/$repo/commits/$branch" }
 
@@ -51,7 +52,6 @@ jobs:
           $noun = "commits"
           if ($count -eq 1) { $noun = "commit" }
           $title = "[$repo] $count new $noun pushed to $branch"
-          if ($isTag) { $title = "[$repo] Tag $branch pushed" }
 
           $githubLogoUrl = 'https://avatars.githubusercontent.com/u/9919?v=4'
           try {
