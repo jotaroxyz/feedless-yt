@@ -1,0 +1,78 @@
+name: Push
+
+# Optional Discord ping: secret DISCORD_COMMIT_HOOK.
+
+on:
+  push:
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Notify Discord
+        shell: pwsh
+        env:
+          DISCORD_COMMIT_HOOK: ${{ secrets.DISCORD_COMMIT_HOOK }}
+        run: |
+          if (-not $env:DISCORD_COMMIT_HOOK) {
+            Write-Host "Brak sekretu DISCORD_COMMIT_HOOK; pomijam powiadomienie Discord."
+            exit 0
+          }
+          $event = Get-Content -Raw $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+          $repo = $event.repository.full_name
+          $repoName = $repo.Split('/')[1]
+          $branch = $event.ref -replace '^refs/(heads|tags)/', ''
+          $pusher = $event.pusher.name
+          if (-not $pusher) { $pusher = $repo.Split('/')[0] }
+          $pusherUrl = "https://github.com/$pusher"
+          $commits = @($event.commits)
+          $count = $commits.Count
+          $url = $event.compare
+          if (-not $url) { $url = "https://github.com/$repo/commits/$branch" }
+
+          $lines = @()
+          foreach ($commit in $commits) {
+            $sha = $commit.id.Substring(0, 7)
+            $message = ($commit.message -split "`n")[0].Trim()
+            $lines += "[``$sha``]($($commit.url)) $message - $($commit.author.name)"
+          }
+          $description = $lines -join "`n"
+          if ($description.Length -gt 4096) { $description = $description.Substring(0, 4093) + '...' }
+
+          $noun = "commits"
+          if ($count -eq 1) { $noun = "commit" }
+
+          $githubLogoUrl = 'https://avatars.githubusercontent.com/u/9919?v=4'
+          try {
+            $githubUser = Invoke-RestMethod -Uri 'https://api.github.com/users/github' `
+              -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'discord-notify' }
+            if ($githubUser.avatar_url) { $githubLogoUrl = $githubUser.avatar_url }
+          } catch {
+            Write-Host "Nie udało się pobrać logo GitHub; używam adresu awaryjnego."
+          }
+
+          $embed = [ordered]@{
+            title = "[$repo] $count new $noun pushed to $branch"
+            url = $url
+            color = 1842204
+            author = @{ name = $pusher; url = $pusherUrl; icon_url = "$pusherUrl.png" }
+            description = $description
+          }
+          $payload = [ordered]@{
+            username = "GitHub / $repoName"
+            avatar_url = $githubLogoUrl
+            embeds = @($embed)
+            allowed_mentions = @{ parse = @() }
+          }
+          $json = $payload | ConvertTo-Json -Depth 5 -Compress
+          try {
+            Invoke-RestMethod -Method Post -Uri $env:DISCORD_COMMIT_HOOK `
+              -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) `
+              -ContentType 'application/json' | Out-Null
+            Write-Host "Powiadomienie Discord wysłane."
+          } catch {
+            Write-Warning "Nie udało się wysłać powiadomienia Discord: $($_.Exception.Message)"
+          }
