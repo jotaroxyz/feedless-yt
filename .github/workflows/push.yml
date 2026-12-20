@@ -29,7 +29,10 @@ jobs:
           if (-not $pusher) { $pusher = $repo.Split('/')[0] }
           $pusherUrl = "https://github.com/$pusher"
           $commits = @($event.commits)
-          $count = $commits.Count
+          $declared = 0
+          if ($null -ne $event.size) { $declared = [int]$event.size }
+          $count = [Math]::Max($declared, $commits.Count)
+          $isTag = $event.ref -like 'refs/tags/*'
           $url = $event.compare
           if (-not $url) { $url = "https://github.com/$repo/commits/$branch" }
 
@@ -39,11 +42,16 @@ jobs:
             $message = ($commit.message -split "`n")[0].Trim()
             $lines += "[``$sha``]($($commit.url)) $message - $($commit.author.name)"
           }
+          if ($count -gt $commits.Count) {
+            $lines += "... and $($count - $commits.Count) more commit(s)"
+          }
           $description = $lines -join "`n"
           if ($description.Length -gt 4096) { $description = $description.Substring(0, 4093) + '...' }
 
           $noun = "commits"
           if ($count -eq 1) { $noun = "commit" }
+          $title = "[$repo] $count new $noun pushed to $branch"
+          if ($isTag) { $title = "[$repo] Tag $branch pushed" }
 
           $githubLogoUrl = 'https://avatars.githubusercontent.com/u/9919?v=4'
           try {
@@ -55,7 +63,7 @@ jobs:
           }
 
           $embed = [ordered]@{
-            title = "[$repo] $count new $noun pushed to $branch"
+            title = $title
             url = $url
             color = 1842204
             author = @{ name = $pusher; url = $pusherUrl; icon_url = "$pusherUrl.png" }
