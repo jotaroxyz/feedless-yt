@@ -82,7 +82,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Guidance
 
 - native Rust `eframe`/`egui` desktop YouTube feed for selected subscribed channels; runtime contracts belong to [src/AGENTS.md](src/AGENTS.md).
-- root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, `.gitignore`, `.github/workflows/`, and [VERIFICATION.md](VERIFICATION.md); original logo sources (`logo*.svg`) and raster regeneration belong to [assets/AGENTS.md](assets/AGENTS.md).
+- root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, `.gitignore`, `README.md`, `LICENSE`, `.github/workflows/`, and [VERIFICATION.md](VERIFICATION.md); original logo sources (`logo*.svg`) and raster regeneration belong to [assets/AGENTS.md](assets/AGENTS.md).
 - use stable Rust; the current tested target is `x86_64-pc-windows-gnu`. start with `cargo run`.
 - repository checks: `cargo fmt --check`, `cargo test --locked`, `node --test src/playback/player.test.cjs`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`; [.github/workflows/ci.yml](.github/workflows/ci.yml) runs them on `windows-latest` (with the `x86_64-pc-windows-gnu` release build) plus `cargo check` on `ubuntu-latest` for every push and pull request.
 - [.github/workflows/release.yml](.github/workflows/release.yml) validates required secrets and (on tags) that the `v*` tag matches the `Cargo.toml` version, builds the Windows GNU exe/`WebView2Loader.dll`/installer, publishes only the `FeedlessSetup-<version>.exe` setup installer on tags, and uploads the staged files as workflow artifacts; `workflow_dispatch` never publishes; the tag path can post a release announcement to Discord via the optional `DISCORD_RELEASE_HOOK` and `DISCORD_ROLE_ID` secrets.
