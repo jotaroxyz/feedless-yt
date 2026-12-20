@@ -69,7 +69,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item 'target/release/feedless-yt.exe' $dist
           $dll = Get-ChildItem -Recurse -Path 'target' -Filter 'WebView2Loader.dll' |
-            Where-Object { $_.FullName -match 'webview2-com-sys-.*[/\\]out[/\\]x64[/\\]WebView2Loader\.dll$' } |
+            Where-Object { $_.FullName -match 'webview2-com-sys[/\\-].*[/\\]out[/\\]x64[/\\]WebView2Loader\.dll$' } |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $dll) { Write-Error 'WebView2Loader.dll (x64) not found in build output'; exit 1 }
           Copy-Item $dll.FullName $dist
