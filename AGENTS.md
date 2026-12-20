@@ -84,7 +84,7 @@ When the user requests a durable behavior change, record it here or in the relev
 - native Rust `eframe`/`egui` desktop YouTube feed for selected subscribed channels; runtime contracts belong to [src/AGENTS.md](src/AGENTS.md).
 - root owns `Cargo.toml`, `Cargo.lock`, `build.rs`, `.gitignore`, `.github/workflows/`, and [VERIFICATION.md](VERIFICATION.md); original logo sources (`logo*.svg`) and raster regeneration belong to [assets/AGENTS.md](assets/AGENTS.md).
 - use stable Rust; the current tested target is `x86_64-pc-windows-gnu`. start with `cargo run`.
-- repository checks: `cargo fmt --check`, `cargo test --locked`, `node --test src/playback/player.test.cjs`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`; [.github/workflows/ci.yml](.github/workflows/ci.yml) runs them on `windows-latest` for every push and pull request.
+- repository checks: `cargo fmt --check`, `cargo test --locked`, `node --test src/playback/player.test.cjs`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --release --locked`; [.github/workflows/ci.yml](.github/workflows/ci.yml) runs them on `windows-latest` (with the `x86_64-pc-windows-gnu` release build) plus `cargo check` on `ubuntu-latest` for every push and pull request.
 - live OAuth, the in-app YouTube sign-in session, native playback, the saved session, logout cleanup, and Discord presence are manual: sign each release off against [VERIFICATION.md](VERIFICATION.md) and record the result there.
 - never commit credentials, OAuth configuration, or account data; use synthetic fixtures.
 - live OAuth requires a user-owned Google desktop OAuth client, enabled YouTube Data API v3, and consent configuration.
