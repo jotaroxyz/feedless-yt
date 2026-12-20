@@ -80,7 +80,7 @@ fn validate_secrets(secrets: &BTreeMap<String, String>) {
     }
 }
 
-fn version_resource_params() -> [String; 2] {
+fn write_version_header() -> std::path::PathBuf {
     let numeric: Vec<String> = [
         "CARGO_PKG_VERSION_MAJOR",
         "CARGO_PKG_VERSION_MINOR",
@@ -90,10 +90,16 @@ fn version_resource_params() -> [String; 2] {
     .map(|key| std::env::var(key).expect("cargo sets package version components"))
     .collect();
     let text = std::env::var("CARGO_PKG_VERSION").expect("cargo sets package version");
-    [
-        format!("FEEDLESS_VERSION={},0", numeric.join(",")),
-        format!("FEEDLESS_VERSION_TEXT=\"{text}\""),
-    ]
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    std::fs::write(
+        out_dir.join("version.h"),
+        format!(
+            "#define FEEDLESS_VERSION {},0\n#define FEEDLESS_VERSION_TEXT \"{text}\"\n",
+            numeric.join(",")
+        ),
+    )
+    .expect("write Windows version header");
+    out_dir
 }
 
 fn main() {
@@ -111,8 +117,12 @@ fn main() {
         println!("cargo:rustc-env={key}={value}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile("assets/icon.rc", version_resource_params())
-            .manifest_required()
-            .expect("compile Windows icon resources");
+        let out_dir = write_version_header();
+        embed_resource::compile(
+            "assets/icon.rc",
+            embed_resource::ParamsIncludeDirs([out_dir]),
+        )
+        .manifest_required()
+        .expect("compile Windows icon resources");
     }
 }
