@@ -128,10 +128,12 @@ native playback, logout cleanup, and Discord presence are manual checks against
 
 update the version in `Cargo.toml`, commit, then push a matching `v<version>` tag.
 the release workflow validates the tag and required secrets
-(`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `DISCORD_APP_ID`), builds the Windows
-installer and publishes `FeedlessSetup-<version>.exe` to the GitHub release.
-`workflow_dispatch` builds and uploads the staged files as artifacts without
-publishing.
+(`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `DISCORD_APP_ID`, `RELEASE_TOKEN`),
+builds the Windows installer, and publishes `FeedlessSetup-<version>.exe` with a
+changelog generated from the commits since the previous tag. `RELEASE_TOKEN` is a
+PAT owned by `jotaroxyz` with Contents: Read and write so the release is authored by
+`jotaroxyz`. `workflow_dispatch` builds and uploads the staged files as artifacts
+without publishing.
 
 ## documentation
 

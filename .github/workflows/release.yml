@@ -21,11 +21,13 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           missing=()
           [ -n "$GOOGLE_CLIENT_ID" ] || missing+=('GOOGLE_CLIENT_ID')
           [ -n "$GOOGLE_CLIENT_SECRET" ] || missing+=('GOOGLE_CLIENT_SECRET')
           [ -n "$DISCORD_APP_ID" ] || missing+=('DISCORD_APP_ID')
+          [ -n "$RELEASE_TOKEN" ] || missing+=('RELEASE_TOKEN')
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::Missing required secrets: ${missing[*]}"
             exit 1
@@ -44,6 +46,8 @@ jobs:
     needs: validate
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-gnu
@@ -94,21 +98,32 @@ jobs:
         id: publish
         if: startsWith(github.ref, 'refs/tags/')
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
           $setup = @(Get-ChildItem 'dist/FeedlessSetup-*.exe' | ForEach-Object FullName)
           if (-not $setup) { Write-Error 'FeedlessSetup installer was not produced'; exit 1 }
+          $previous = git describe --tags --abbrev=0 --exclude $tag 2>$null
+          if ($LASTEXITCODE -eq 0 -and $previous) {
+            $changes = (git log "$previous..HEAD" --no-merges --pretty=format:"- %s (%h)") -join "`n"
+            $compare = "https://github.com/${{ github.repository }}/compare/$previous...$tag"
+          } else {
+            $changes = (git log --no-merges --pretty=format:"- %s (%h)") -join "`n"
+            $compare = "https://github.com/${{ github.repository }}/commits/$tag"
+          }
+          $notes = "Installer: FeedlessSetup-$version.exe.`n`n## Changes`n$changes`n`n**Full history**: $compare"
           if (gh release view $tag 2>$null) {
             gh release upload $tag @setup --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --notes $notes
           } else {
-            gh release create $tag @setup --title "Feedless $tag" --generate-notes --verify-tag
+            gh release create $tag @setup --title "Feedless $tag" --notes $notes --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $notes = gh release view $tag --json body --jq .body
           Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<RELEASE_NOTES_EOF"
-          if ($notes) { Add-Content -Path $env:GITHUB_OUTPUT -Value ($notes -join "`n") }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes
           Add-Content -Path $env:GITHUB_OUTPUT -Value "RELEASE_NOTES_EOF"
       - name: Notify Discord
         if: startsWith(github.ref, 'refs/tags/')
