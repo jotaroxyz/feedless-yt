@@ -12,14 +12,14 @@ them in-app on Windows.
 - videos-only feed from selected subscribed channels (shorts and live streams are
   excluded at the source)
 - subscription picker in Settings, loaded from your signed-in YouTube account
-- watch history (last 20 videos) with per-video resume progress
+- watch history (last 20 videos) with per-video resume progress, a Clear history action, and pruning when a selected channel is removed
 - ten themes: five dark and five light
-- native player on Windows with quality selection, volume persistence, fullscreen,
-  custom controls, and inline playback progress
+- native player on Windows with quality and audio-track selection (original track by default), manual-caption subtitles, playback speed, volume persistence, fullscreen, custom controls, and inline playback progress
 - one Google sign-in covers both the feed and the YouTube playback session: on
   Windows it opens a small in-app WebView2 sign-in popup with a live address bar;
   on Linux it opens the system browser, and videos open in the default browser
 - optional Discord Rich Presence (off by default)
+- optional usage time limit with a reminder to turn off the app
 - local-first app data; state files and logs never contain credentials or cookies
 
 ## platform support
@@ -103,8 +103,8 @@ the GNU toolchain needs MinGW-w64 (`x86_64-w64-mingw32-gcc` and `windres`) on
 - Linux: `~/.local/share/jotaroxyz/feedless-yt` (or `$XDG_DATA_HOME`)
 
 `state.json` holds watch history and progress, `preferences.json` holds theme,
-volume, cookie source, and the Discord switch, and `logs/` holds seven days of
-session logs restricted to the current user. credentials live in Windows Credential
+volume, cookie source, the Discord switch, and the usage time limit, and `logs/` holds
+seven days of session logs restricted to the current user. credentials live in Windows Credential
 Manager; Windows playback cookies additionally live in a DPAPI-protected cache and
 the app-owned WebView2 profile. logging out clears all local data and saved
 credentials.

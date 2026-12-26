@@ -1,3 +1,6 @@
+use super::super::time_limit::{
+    DEFAULT_TIME_LIMIT_MINUTES, MAX_TIME_LIMIT_MINUTES, MIN_TIME_LIMIT_MINUTES,
+};
 use super::super::FeedlessApp;
 use super::icons::settings_close_button;
 use super::widgets::{
@@ -28,6 +31,7 @@ const SETTINGS_LIST_MAX_HEIGHT: f32 = 240.0;
 const SETTINGS_LIST_MIN_HEIGHT: f32 = 48.0;
 const SETTINGS_HEADING_HEIGHT: f32 = 32.0;
 const SETTINGS_TITLE_WIDTH: f32 = 64.0;
+const TIME_LIMIT_FIELD_WIDTH: f32 = 64.0;
 
 pub(in crate::app::ui) fn settings_window_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::window(style).inner_margin(style.spacing.window_margin * 3.0)
@@ -182,9 +186,15 @@ pub(in crate::app::ui) fn theme_swatch(
     }
 }
 
-pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(SWITCH_WIDTH, SWITCH_HEIGHT));
-    let id = egui::Id::new("discord_presence_switch");
+pub(in crate::app::ui) fn compact_toggle(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    enabled: bool,
+    label: &str,
+) -> egui::Response {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(SWITCH_WIDTH, SWITCH_HEIGHT), egui::Sense::hover());
+    let id = egui::Id::new(id);
     let response = ui
         .interact(rect, id, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -192,12 +202,7 @@ pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> e
         response.scroll_to_me(None);
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Checkbox,
-            ui.is_enabled(),
-            enabled,
-            "Discord Rich Presence",
-        )
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), enabled, label)
     });
     if !ui.is_rect_visible(rect) {
         return response;
@@ -235,7 +240,16 @@ pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> e
             Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
         );
     }
-    response.on_hover_text("Discord Rich Presence")
+    response.on_hover_text(label)
+}
+
+pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    compact_toggle(
+        ui,
+        "discord_presence_switch",
+        enabled,
+        "Discord Rich Presence",
+    )
 }
 
 impl FeedlessApp {
@@ -268,12 +282,9 @@ impl FeedlessApp {
         let max_height =
             (ctx.screen_rect().height() - 24.0 - margins.y).clamp(1.0, SETTINGS_MAX_HEIGHT);
         let id = egui::Id::new("settings_popup");
-        #[cfg(windows)]
-        let inert = !self.settings_open;
+        let inert = !self.settings_open || self.time_limit.reminder_open;
         #[cfg(windows)]
         let inert = inert || self.session_visible();
-        #[cfg(not(windows))]
-        let inert = !self.settings_open;
         super::super::popup::show_modal(
             ctx,
             super::super::popup::ModalSpec {
@@ -456,6 +467,41 @@ impl FeedlessApp {
                                         )
                                             .weak(),
                                     );
+                                }
+                                ui.add_space(SPACE_MD);
+                                let enabled = self.preferences.time_limit_minutes.is_some();
+                                ui.horizontal(|ui| {
+                                    ui.label(section_group_title("Time limit"));
+                                    if compact_toggle(ui, "time_limit_switch", enabled, "Time limit")
+                                        .clicked()
+                                    {
+                                        self.set_time_limit(if enabled {
+                                            None
+                                        } else {
+                                            Some(DEFAULT_TIME_LIMIT_MINUTES)
+                                        });
+                                    }
+                                });
+                                if let Some(limit) = self.preferences.time_limit_minutes {
+                                    let mut minutes = limit;
+                                    ui.horizontal(|ui| {
+                                        ui.label("Remind after");
+                                        let changed = ui
+                                            .add_sized(
+                                                Vec2::new(TIME_LIMIT_FIELD_WIDTH, SWITCH_HEIGHT),
+                                                egui::DragValue::new(&mut minutes)
+                                                    .range(
+                                                        MIN_TIME_LIMIT_MINUTES
+                                                            ..=MAX_TIME_LIMIT_MINUTES,
+                                                    )
+                                                    .speed(1.0),
+                                            )
+                                            .changed();
+                                        ui.label("min");
+                                        if changed {
+                                            self.set_time_limit(Some(minutes));
+                                        }
+                                    });
                                 }
                             });
                             ui.add_space(SPACE_MD);

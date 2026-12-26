@@ -2,7 +2,7 @@ use super::layout::centered;
 use super::motion::{hover_amount, hover_visuals};
 use crate::app::format::initials;
 use crate::app::FeedlessApp;
-use crate::design::tokens::{FONT_TITLE, RADIUS_MD, SPACE_XS};
+use crate::design::tokens::{FONT_SMALL, FONT_TITLE, RADIUS_MD, SPACE_MD, SPACE_XS};
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
 pub(in crate::app::ui) fn animated_button(
@@ -81,6 +81,81 @@ pub(in crate::app::ui) fn primary_button(ui: &mut egui::Ui, label: &str) -> bool
 
 pub(in crate::app::ui) fn secondary_button(ui: &mut egui::Ui, label: &str) -> bool {
     animated_button(ui, egui::Button::new(label)).clicked()
+}
+
+pub(in crate::app::ui) fn history_heading_row(
+    ui: &mut egui::Ui,
+    heading: std::sync::Arc<egui::Galley>,
+) -> bool {
+    let heading_size = heading.size();
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), heading_size.y));
+    if ui.is_rect_visible(row) {
+        ui.painter()
+            .galley(row.min, heading, ui.visuals().text_color());
+    }
+    let text_color = ui.visuals().widgets.inactive.text_color();
+    let button_text = ui.painter().layout_no_wrap(
+        "Clear history".into(),
+        egui::FontId::proportional(FONT_SMALL),
+        text_color,
+    );
+    let button_size = Vec2::new(
+        button_text.size().x + 2.0 * SPACE_MD,
+        button_text.size().y + 2.0 * SPACE_XS,
+    );
+    let button_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            row.right() - button_size.x,
+            row.center().y - button_size.y / 2.0,
+        ),
+        button_size,
+    );
+    let response = ui.interact(
+        button_rect,
+        egui::Id::new("clear_watch_history"),
+        if ui.is_enabled() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Clear watch history",
+        )
+    });
+    if response.hovered() && ui.is_enabled() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(button_rect) {
+        let widgets = &ui.visuals().widgets;
+        let amount = hover_amount(ui, response.id, response.hovered());
+        let (fill, stroke) = if response.has_focus() {
+            (
+                widgets.hovered.weak_bg_fill,
+                Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
+            )
+        } else if response.is_pointer_button_down_on() {
+            (widgets.active.weak_bg_fill, Stroke::NONE)
+        } else {
+            (
+                egui::Color32::TRANSPARENT.lerp_to_gamma(widgets.hovered.weak_bg_fill, amount),
+                Stroke::NONE,
+            )
+        };
+        if fill != egui::Color32::TRANSPARENT || stroke != Stroke::NONE {
+            ui.painter()
+                .rect(button_rect, widgets.hovered.rounding, fill, stroke);
+        }
+        ui.painter().galley(
+            button_rect.center() - button_text.size() / 2.0,
+            button_text,
+            text_color,
+        );
+    }
+    response.clicked()
 }
 
 pub(in crate::app::ui) fn show_all_history_button(

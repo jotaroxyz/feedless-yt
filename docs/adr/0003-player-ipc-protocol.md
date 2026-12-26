@@ -47,4 +47,8 @@ served by the app.
 - a rapid second quality switch inherits the first switch's intent instead of
   sampling the aborted load's transient paused state. the separate audio track is
   frozen during the video reload and realigned when the new track seeks; a failed
-  load rolls back to the previous track.
+  load rolls back to the previous track. audio switching follows the same rollback
+  rule, and playback speed is reapplied on both elements after any track load.
+- quality, audio, subtitle, and speed controls share one menu; the audio, quality,
+  and subtitle buttons hide when there is no choice. subtitle tracks are created as
+  `<track>` elements and are enabled through their TextTrack mode.

@@ -25,7 +25,11 @@ palette or style changes do not desynchronize them.
   keeps 16:9 and the title/channel reserve includes a retry button when shown.
 - the history shelf holds cards only, without a scrollbar; overflow puts a Show-all
   button in the last visible slot. the feed reserves that row and both headings, the
-  full-page history only its own heading.
+  full-page history only its own heading. Watch history headings place a compact
+  right-aligned Clear history control inside the heading row without moving cards.
+- settings toggles use a fixed 44x24 interaction footprint rather than the full
+  column width; the right column stacks the Discord switch and the Time limit switch
+  with its minutes field.
 - the watched bar keeps the thumbnail radius at its bottom corners; the bottom-right
   corner is square only while the bar is partial.
 - card text heights round wrapped rows up, because egui rounds a single-row galley to

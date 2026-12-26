@@ -16,6 +16,15 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   (tracks are best-first, so the first fit wins); if every track exceeds it, the
   lowest; unknown monitor or unknown dimensions fall back to the best track. the
   short side of a portrait track is its width.
+- audio formats are grouped by language; descriptive tracks are excluded, the
+  original track (preference 10 or an original format note) wins its language and
+  sorts first, and the remaining languages sort by normalized label. every language
+  track is served with the original as the default (`audio`, then `audioN`); labels
+  fall back to the language code when a format note only carries quality words.
+- subtitles come only from yt-dlp's manual `subtitles` entries (vtt with direct
+  https URLs), never `automatic_captions`. the proxy fetches them without cookies,
+  bounded and cancellable, and serves `text/vtt`; missing manual captions hide the
+  subtitle control.
 - a 403 is retried once immediately and once more after a six-second
   cancellation-aware cooldown: long streams draw throttling 403s under concurrent
   range requests, the immediate retry covers transient ones, the delayed retry the

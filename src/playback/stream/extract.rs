@@ -132,6 +132,8 @@ pub(super) struct VideoInfo {
     pub(super) channel_follower_count: Option<u64>,
     #[serde(default)]
     pub(super) http_headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) subtitles: Option<std::collections::BTreeMap<String, Vec<SubtitleFormat>>>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +150,16 @@ pub(super) struct Format {
     pub(super) tbr: Option<f64>,
     pub(super) abr: Option<f64>,
     pub(super) has_drm: Option<bool>,
+    pub(super) language: Option<String>,
+    pub(super) language_preference: Option<i64>,
+    pub(super) format_note: Option<String>,
     #[serde(default)]
     pub(super) http_headers: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct SubtitleFormat {
+    pub(super) url: Option<String>,
+    pub(super) ext: Option<String>,
+    pub(super) name: Option<String>,
 }

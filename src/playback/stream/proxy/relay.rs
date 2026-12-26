@@ -1,11 +1,14 @@
 use std::{
+    future::Future,
     io::{self, Cursor, Read, Write},
     net::TcpStream,
+    time::Duration,
 };
 
 use tiny_http::{HTTPVersion, Response, StatusCode};
 
-use super::super::tracks::{allowed_url, Stream};
+use super::super::tracks::{allowed_url, Stream, Subtitle};
+use super::super::SUBTITLE_LIMIT;
 use super::policy::{
     header, local_reply, request_failure_kind, send_upstream, send_upstream_forbidden_retry,
     upstream_headers, Request,
@@ -152,6 +155,106 @@ impl Read for CancelReader<'_> {
             *remaining -= count as u64;
         }
         Ok(count)
+    }
+}
+
+enum SubtitleFailure {
+    Cancelled,
+    Failed,
+}
+
+async fn await_or_stop<T>(state: &State, future: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(future);
+    loop {
+        if state.stopped() {
+            return None;
+        }
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(25), &mut future).await {
+            return Some(result);
+        }
+    }
+}
+
+async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, SubtitleFailure> {
+    let response = await_or_stop(
+        state,
+        state.subtitle_client.get(subtitle.url.clone()).send(),
+    )
+    .await
+    .ok_or(SubtitleFailure::Cancelled)?
+    .map_err(|error| {
+        logging::debug(format!(
+            "playback subtitle upstream request failed: {}",
+            request_failure_kind(&error)
+        ));
+        SubtitleFailure::Failed
+    })?;
+    if response.status() != reqwest::StatusCode::OK {
+        logging::debug(format!(
+            "playback subtitle upstream rejected: status {}",
+            response.status().as_u16()
+        ));
+        return Err(SubtitleFailure::Failed);
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > SUBTITLE_LIMIT as u64)
+    {
+        logging::debug("playback subtitle upstream exceeded size limit");
+        return Err(SubtitleFailure::Failed);
+    }
+    let mut response = response;
+    let mut body = Vec::new();
+    loop {
+        let chunk = await_or_stop(state, response.chunk())
+            .await
+            .ok_or(SubtitleFailure::Cancelled)?;
+        match chunk {
+            Ok(Some(chunk)) => {
+                if body.len().saturating_add(chunk.len()) > SUBTITLE_LIMIT {
+                    logging::debug("playback subtitle upstream exceeded size limit");
+                    return Err(SubtitleFailure::Failed);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(error) => {
+                logging::debug(format!(
+                    "playback subtitle upstream stream failed: {}",
+                    request_failure_kind(&error)
+                ));
+                return Err(SubtitleFailure::Failed);
+            }
+        }
+    }
+    Ok(body)
+}
+
+pub(super) fn proxy_subtitle(
+    socket: &mut TcpStream,
+    state: &State,
+    subtitle: &Subtitle,
+    request: &Request,
+) -> io::Result<()> {
+    if state.stopped() {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    match state.runtime.block_on(fetch_subtitle(state, subtitle)) {
+        Ok(body) => {
+            local_reply(socket, 200, "text/vtt; charset=utf-8", &body, request.head);
+            Ok(())
+        }
+        Err(SubtitleFailure::Cancelled) => Err(io::ErrorKind::ConnectionAborted.into()),
+        Err(SubtitleFailure::Failed) => {
+            local_reply(
+                socket,
+                502,
+                "text/plain",
+                b"Playback subtitles unavailable",
+                request.head,
+            );
+            Ok(())
+        }
     }
 }
 

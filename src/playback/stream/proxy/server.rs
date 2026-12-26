@@ -13,19 +13,21 @@ use reqwest::Client;
 
 use crate::platform::private::random_token;
 
-use super::super::tracks::{default_quality_index, Stream, VideoTrack};
+use super::super::tracks::{default_quality_index, AudioTrack, Subtitle, TrackSet, VideoTrack};
 use super::super::{check_cancel, MediaOptions, PlaybackError, ProxyError, HEADER_LIMIT, WORKERS};
 use super::policy::{local_reply, parse_request, Request};
-use super::relay::proxy;
+use super::relay::{proxy, proxy_subtitle};
 
 pub(crate) struct State {
     pub(super) listener: TcpListener,
     pub(crate) host: String,
     pub(crate) token: String,
     pub(super) client: Client,
+    pub(super) subtitle_client: Client,
     pub(super) runtime: tokio::runtime::Runtime,
     pub(super) videos: Vec<VideoTrack>,
-    pub(super) audio: Option<Stream>,
+    pub(super) audio: Vec<AudioTrack>,
+    pub(super) subtitles: Vec<Subtitle>,
     pub(super) start_seconds: u64,
     pub(super) background: String,
     pub(super) volume_percent: u8,
@@ -57,14 +59,19 @@ pub(crate) struct Server {
 impl Server {
     pub(crate) fn new(
         client: Client,
-        videos: Vec<VideoTrack>,
-        audio: Option<Stream>,
+        subtitle_client: Client,
+        tracks: TrackSet,
         start_seconds: u64,
         background: String,
         media: MediaOptions,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, PlaybackError> {
         check_cancel(&cancel)?;
+        let TrackSet {
+            videos,
+            audio,
+            subtitles,
+        } = tracks;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -85,9 +92,11 @@ impl Server {
             host,
             token: random_token(),
             client,
+            subtitle_client,
             runtime,
             videos,
             audio,
+            subtitles,
             start_seconds,
             background,
             volume_percent: media.volume_percent,
@@ -212,7 +221,7 @@ fn read_request(socket: &mut TcpStream, state: &State) -> std::result::Result<Re
     }
 }
 
-fn video_index(rest: &str) -> Option<usize> {
+fn route_index(rest: &str) -> Option<usize> {
     if rest.is_empty() {
         return Some(0);
     }
@@ -261,13 +270,42 @@ fn serve(socket: &mut TcpStream, state: &State) {
                 })
             })
             .collect();
+        let audio_tracks: Vec<_> = state
+            .audio
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                serde_json::json!({
+                    "label": track.label,
+                    "source": if index == 0 {
+                        "audio".to_owned()
+                    } else {
+                        format!("audio{index}")
+                    },
+                })
+            })
+            .collect();
+        let subtitles: Vec<_> = state
+            .subtitles
+            .iter()
+            .enumerate()
+            .map(|(index, subtitle)| {
+                serde_json::json!({
+                    "label": subtitle.label,
+                    "srclang": subtitle.srclang,
+                    "source": format!("subtitle{index}"),
+                })
+            })
+            .collect();
         let body = serde_json::json!({
-            "audio": state.audio.is_some(),
+            "audio": !state.audio.is_empty(),
+            "audioTracks": audio_tracks,
             "startSeconds": state.start_seconds,
             "background": state.background,
             "volume": f64::from(state.volume_percent) / 100.0,
             "defaultQuality": state.default_quality,
             "qualities": qualities,
+            "subtitles": subtitles,
         })
         .to_string();
         local_reply(
@@ -279,16 +317,37 @@ fn serve(socket: &mut TcpStream, state: &State) {
         );
     } else {
         let video_path = format!("{base}video");
-        let stream = if request.path == format!("{base}audio") {
-            state.audio.as_ref()
+        let audio_path = format!("{base}audio");
+        let subtitle_path = format!("{base}subtitle");
+        let media_subtitle_path = format!("{base}media/subtitle");
+        let stream = if let Some(rest) = request.path.strip_prefix(&audio_path) {
+            route_index(rest).and_then(|index| state.audio.get(index).map(|track| &track.stream))
         } else if let Some(rest) = request.path.strip_prefix(&video_path) {
-            video_index(rest).and_then(|index| state.videos.get(index).map(|track| &track.stream))
+            route_index(rest).and_then(|index| state.videos.get(index).map(|track| &track.stream))
         } else {
             None
         };
+        let subtitle_rest = request
+            .path
+            .strip_prefix(&subtitle_path)
+            .or_else(|| request.path.strip_prefix(&media_subtitle_path));
         if let Some(stream) = stream {
             if proxy(socket, state, stream, &request).is_err() {
                 let _ = socket.shutdown(Shutdown::Both);
+            }
+        } else if let Some(rest) = subtitle_rest {
+            if let Some(subtitle) = route_index(rest).and_then(|index| state.subtitles.get(index)) {
+                if proxy_subtitle(socket, state, subtitle, &request).is_err() {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
+            } else {
+                local_reply(
+                    socket,
+                    404,
+                    "text/plain",
+                    b"Playback route not found",
+                    request.head,
+                );
             }
         } else {
             local_reply(

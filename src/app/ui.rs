@@ -6,6 +6,7 @@ mod icons;
 mod login;
 mod player;
 mod settings;
+mod time_limit;
 mod widgets;
 
 #[cfg(test)]

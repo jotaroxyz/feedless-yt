@@ -351,6 +351,7 @@ impl FeedlessApp {
         self.preference_error = None;
         apply_theme(ctx, self.preferences.theme);
         self.clear_presence();
+        self.reset_time_limit();
         #[cfg(windows)]
         {
             self.cookies = super::CookieState::default();

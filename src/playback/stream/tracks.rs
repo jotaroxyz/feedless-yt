@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{PlaybackError, TrackError};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
@@ -16,6 +18,25 @@ pub(super) struct VideoTrack {
     pub(super) width: u32,
     pub(super) height: u32,
 }
+
+pub(super) struct AudioTrack {
+    pub(super) stream: Stream,
+    pub(super) label: String,
+}
+
+pub(super) struct Subtitle {
+    pub(super) url: Url,
+    pub(super) label: String,
+    pub(super) srclang: String,
+}
+
+pub(super) struct TrackSet {
+    pub(super) videos: Vec<VideoTrack>,
+    pub(super) audio: Vec<AudioTrack>,
+    pub(super) subtitles: Vec<Subtitle>,
+}
+
+pub(super) type SelectedTracks = (Vec<VideoTrack>, Vec<AudioTrack>, Vec<Subtitle>);
 
 pub(super) fn default_quality_index(tracks: &[VideoTrack], monitor: Option<(u32, u32)>) -> usize {
     let Some((width, height)) = monitor.filter(|&(width, height)| width > 0 && height > 0) else {
@@ -177,9 +198,191 @@ fn build_tracks(formats: Vec<&Format>, info: &VideoInfo) -> Result<Vec<VideoTrac
     Ok(tracks)
 }
 
-pub(super) fn select_tracks(
-    info: &VideoInfo,
-) -> Result<(Vec<VideoTrack>, Option<Stream>), PlaybackError> {
+fn descriptive(format: &Format) -> bool {
+    format
+        .language_preference
+        .is_some_and(|preference| preference <= -10)
+}
+
+fn note_has_original(note: &str) -> bool {
+    note.split(|character: char| !character.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("original"))
+}
+
+fn original(format: &Format) -> bool {
+    format
+        .language_preference
+        .is_some_and(|preference| preference >= 10)
+        || format
+            .format_note
+            .as_deref()
+            .and_then(|note| note.split(',').next())
+            .is_some_and(note_has_original)
+}
+
+fn replace_ascii_case_insensitive(text: &str, needle: &str, replacement: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut result = String::new();
+    let mut start = 0;
+    while let Some(offset) = lower[start..].find(needle) {
+        let index = start + offset;
+        result.push_str(&text[start..index]);
+        result.push_str(replacement);
+        start = index + needle.len();
+    }
+    result.push_str(&text[start..]);
+    result
+}
+
+fn audio_label(format: &Format, is_original: bool) -> String {
+    let first = format
+        .format_note
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mut cleaned = replace_ascii_case_insensitive(first, "(default)", "");
+    cleaned = replace_ascii_case_insensitive(&cleaned, "(original)", "");
+    let mut label = cleaned
+        .split_whitespace()
+        .filter(|word| {
+            !word
+                .trim_matches(|character: char| !character.is_alphanumeric())
+                .eq_ignore_ascii_case("original")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    label = replace_ascii_case_insensitive(&label, " - dubbed-auto", " (auto-dubbed)");
+    label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    label = label
+        .trim_matches(|character: char| {
+            character.is_whitespace() || matches!(character, '-' | '–' | '—' | ',' | '|' | '/')
+        })
+        .to_owned();
+    let quality_only = label.is_empty()
+        || matches!(
+            label.to_ascii_lowercase().as_str(),
+            "low" | "medium" | "high" | "tiny" | "small" | "large"
+        );
+    if quality_only {
+        label = format
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+            .unwrap_or("Audio")
+            .to_owned();
+    }
+    if is_original {
+        label.push_str(" (Original)");
+    }
+    label
+}
+
+fn audio_rank(format: &Format) -> (u8, u64, u64) {
+    (
+        u8::from(original(format)),
+        rank_number(format.abr),
+        rank_number(format.tbr),
+    )
+}
+
+fn select_audio(info: &VideoInfo) -> Result<Vec<AudioTrack>, PlaybackError> {
+    let mut selected: BTreeMap<String, &Format> = BTreeMap::new();
+    for format in info.formats.iter().filter(|format| {
+        direct(format) && absent(&format.vcodec) && audio_codec(format) && !descriptive(format)
+    }) {
+        let key = format
+            .language
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match selected.get(&key) {
+            Some(current) if audio_rank(format) > audio_rank(current) => {
+                selected.insert(key, format);
+            }
+            Some(_) => {}
+            None => {
+                selected.insert(key, format);
+            }
+        }
+    }
+    let mut tracks = selected
+        .into_values()
+        .map(|format| {
+            let is_original = original(format);
+            Ok((
+                is_original,
+                AudioTrack {
+                    stream: make_stream(format, info)?,
+                    label: audio_label(format, is_original),
+                },
+            ))
+        })
+        .collect::<Result<Vec<_>, PlaybackError>>()?;
+    tracks.sort_by(|(left_original, left), (right_original, right)| {
+        (!*left_original, &left.label).cmp(&(!*right_original, &right.label))
+    });
+    Ok(tracks.into_iter().map(|(_, track)| track).collect())
+}
+
+pub(super) fn allowed_subtitle_url(url: &Url) -> bool {
+    https_origin(url) && url.host_str().is_some()
+}
+
+fn select_subtitles(info: &VideoInfo) -> Vec<Subtitle> {
+    let mut subtitles = Vec::new();
+    let mut seen = BTreeSet::new();
+    let Some(languages) = &info.subtitles else {
+        return subtitles;
+    };
+    for (language, entries) in languages {
+        let language = language.trim();
+        if language.is_empty() || seen.contains(&language.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(entry) = entries.iter().find(|entry| {
+            entry.ext.as_deref() == Some("vtt")
+                && entry
+                    .url
+                    .as_deref()
+                    .and_then(|url| Url::parse(url).ok())
+                    .is_some_and(|url| allowed_subtitle_url(&url))
+        }) else {
+            continue;
+        };
+        seen.insert(language.to_ascii_lowercase());
+        let url = entry
+            .url
+            .as_deref()
+            .and_then(|url| Url::parse(url).ok())
+            .expect("validated subtitle url");
+        let label = entry
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(language)
+            .to_owned();
+        subtitles.push(Subtitle {
+            url,
+            label,
+            srclang: language.to_owned(),
+        });
+    }
+    subtitles.sort_by(|left, right| {
+        left.label
+            .to_ascii_lowercase()
+            .cmp(&right.label.to_ascii_lowercase())
+            .then_with(|| left.srclang.cmp(&right.srclang))
+    });
+    subtitles
+}
+
+pub(super) fn select_tracks(info: &VideoInfo) -> Result<SelectedTracks, PlaybackError> {
     if info.is_live == Some(true)
         || matches!(
             info.live_status.as_deref(),
@@ -188,22 +391,16 @@ pub(super) fn select_tracks(
     {
         return Err(PlaybackError::Tracks(TrackError::Live));
     }
-    let audio = info
-        .formats
-        .iter()
-        .filter(|format| direct(format) && absent(&format.vcodec) && audio_codec(format))
-        .max_by_key(|format| [rank_number(format.abr), rank_number(format.tbr)]);
-    if let Some(audio) = audio {
+    let subtitles = select_subtitles(info);
+    let audio = select_audio(info)?;
+    if !audio.is_empty() {
         let separate: Vec<&Format> = info
             .formats
             .iter()
             .filter(|format| direct(format) && video_codec(format) && absent(&format.acodec))
             .collect();
         if !separate.is_empty() {
-            return Ok((
-                build_tracks(separate, info)?,
-                Some(make_stream(audio, info)?),
-            ));
+            return Ok((build_tracks(separate, info)?, audio, subtitles));
         }
     }
     let combined: Vec<&Format> = info
@@ -212,15 +409,18 @@ pub(super) fn select_tracks(
         .filter(|format| direct(format) && video_codec(format) && audio_codec(format))
         .collect();
     if !combined.is_empty() {
-        return Ok((build_tracks(combined, info)?, None));
+        return Ok((build_tracks(combined, info)?, Vec::new(), subtitles));
     }
     Err(PlaybackError::Tracks(TrackError::NoSupported))
 }
 
 #[cfg(test)]
-pub(super) fn select_streams(info: &VideoInfo) -> Result<(Stream, Option<Stream>), PlaybackError> {
-    let (mut videos, audio) = select_tracks(info)?;
-    Ok((videos.remove(0).stream, audio))
+pub(super) fn select_streams(info: &VideoInfo) -> Result<(Stream, Vec<Stream>), PlaybackError> {
+    let (mut videos, audio, _) = select_tracks(info)?;
+    Ok((
+        videos.remove(0).stream,
+        audio.into_iter().map(|track| track.stream).collect(),
+    ))
 }
 
 fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream, PlaybackError> {

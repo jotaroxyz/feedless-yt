@@ -426,6 +426,7 @@ fn successful_preference_operations_clear_only_their_own_error() {
             theme: Theme::LightRose,
             volume: None,
             discord_presence: false,
+            time_limit_minutes: None,
         },
     )
     .unwrap();

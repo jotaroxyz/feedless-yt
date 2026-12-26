@@ -36,13 +36,15 @@ use cookies::parse_cookies;
 use cookies::{cookie_source_label, load_cookies, read_cookie_file, PrivateDirectory};
 use extract::{extract_video_info, VideoInfo};
 use proxy::Server;
-use tracks::{allowed_url, select_tracks, Stream, VideoTrack};
+use tracks::{allowed_subtitle_url, allowed_url, select_tracks, TrackSet};
 
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const ERROR_LIMIT: usize = 64 * 1024;
 const HEADER_LIMIT: usize = 16 * 1024;
+pub(super) const SUBTITLE_LIMIT: usize = 2 * 1024 * 1024;
 const WORKERS: usize = 4;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+const SUBTITLE_TIMEOUT: Duration = Duration::from_secs(20);
 const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
 
 pub(crate) struct Media {
@@ -208,18 +210,17 @@ fn extract_info(
     extract_once(id, plan, cancel)
 }
 
-struct TrackSet {
-    videos: Vec<VideoTrack>,
-    audio: Option<Stream>,
-}
-
 fn selected_tracks(info: &VideoInfo) -> Result<TrackSet, PlaybackError> {
-    let (videos, audio) = select_tracks(info)?;
-    Ok(TrackSet { videos, audio })
+    let (videos, audio, subtitles) = select_tracks(info)?;
+    Ok(TrackSet {
+        videos,
+        audio,
+        subtitles,
+    })
 }
 
 fn needs_cookie_free_retry(source: &CookieSource, tracks: &TrackSet) -> bool {
-    *source != CookieSource::None && tracks.audio.is_none()
+    *source != CookieSource::None && tracks.audio.is_empty()
 }
 
 fn extract_tracks(
@@ -234,7 +235,7 @@ fn extract_tracks(
         let directory = plan.directory.as_ref().map(|dir| dir.0.as_path());
         match extract_video_info(id, &CookieSource::None, None, directory, cancel) {
             Ok(guest) => match selected_tracks(&guest) {
-                Ok(guest_tracks) if guest_tracks.audio.is_some() => (guest, guest_tracks),
+                Ok(guest_tracks) if !guest_tracks.audio.is_empty() => (guest, guest_tracks),
                 _ => (info, tracks),
             },
             Err(PlaybackError::Cancelled) => return Err(PlaybackError::Cancelled),
@@ -244,9 +245,10 @@ fn extract_tracks(
         (info, tracks)
     };
     logging::debug(format!(
-        "selected {} video track(s) and {} audio stream(s)",
+        "selected {} video track(s), {} audio track(s), and {} subtitle track(s)",
         tracks.videos.len(),
-        usize::from(tracks.audio.is_some())
+        tracks.audio.len(),
+        tracks.subtitles.len()
     ));
     Ok((info, tracks))
 }
@@ -272,14 +274,15 @@ fn serve(
     }
     drop(directory);
     let client = playback_http_client(jar)?;
+    let subtitle_client = subtitle_http_client()?;
     let background = format!(
         "#{:02x}{:02x}{:02x}",
         background.0, background.1, background.2
     );
     let server = Server::new(
         client,
-        tracks.videos,
-        tracks.audio,
+        subtitle_client,
+        tracks,
         start_seconds,
         background,
         MediaOptions {
@@ -306,6 +309,22 @@ fn playback_http_client(jar: Arc<Jar>) -> Result<Client, PlaybackError> {
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 || !allowed_url(attempt.url()) {
                 attempt.error("Playback redirect rejected")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|_| PlaybackError::Proxy(ProxyError::Networking))
+}
+
+fn subtitle_http_client() -> Result<Client, PlaybackError> {
+    Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .timeout(SUBTITLE_TIMEOUT)
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || !allowed_subtitle_url(attempt.url()) {
+                attempt.error("Playback subtitle redirect rejected")
             } else {
                 attempt.follow()
             }
@@ -359,7 +378,8 @@ mod tests {
         .unwrap();
         let (video, audio) = select_streams(&info).unwrap();
         assert_eq!(video.url.path(), "/high");
-        assert_eq!(audio.unwrap().url.path(), "/audio");
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].url.path(), "/audio");
         let info: VideoInfo = serde_json::from_value(json!({"formats":[
             format(1080,"vp9","none","https://v.googlevideo.com/silent"),
             format(720,"vp9","opus","https://v.googlevideo.com/combined")
@@ -367,7 +387,7 @@ mod tests {
         .unwrap();
         let (video, audio) = select_streams(&info).unwrap();
         assert_eq!(video.url.path(), "/combined");
-        assert!(audio.is_none());
+        assert!(audio.is_empty());
     }
 
     #[test]
@@ -392,13 +412,148 @@ mod tests {
             format(0,"none","opus","https://v.googlevideo.com/audio")
         ]}))
         .unwrap();
-        let (tracks, audio) = select_tracks(&info).unwrap();
-        assert!(audio.is_some());
+        let (tracks, audio, subtitles) = select_tracks(&info).unwrap();
+        assert_eq!(audio.len(), 1);
+        assert!(subtitles.is_empty());
         let labels: Vec<_> = tracks.iter().map(|track| track.label.as_str()).collect();
         assert_eq!(labels, ["1080p60", "1080p", "720p", "360p"]);
         assert_eq!(tracks[2].stream.url.path(), "/avc720");
         let (best, _) = select_streams(&info).unwrap();
         assert_eq!(best.url.path(), "/vp91080p60");
+    }
+
+    #[test]
+    fn audio_tracks_dedupe_by_language_keep_original_first_and_normalize_labels() {
+        let mut original = format(0, "none", "opus", "https://v.googlevideo.com/original");
+        original["language"] = json!("en");
+        original["language_preference"] = json!(10);
+        original["format_note"] = json!("English (US) original (default), medium");
+        original["abr"] = json!(64);
+        let mut english_alt = format(0, "none", "opus", "https://v.googlevideo.com/english-alt");
+        english_alt["language"] = json!("en");
+        english_alt["language_preference"] = json!(-1);
+        english_alt["format_note"] = json!("English - dubbed-auto, medium");
+        english_alt["abr"] = json!(256);
+        let mut hindi = format(0, "none", "opus", "https://v.googlevideo.com/hindi");
+        hindi["language"] = json!("hi");
+        hindi["language_preference"] = json!(-1);
+        hindi["format_note"] = json!("Hindi, medium");
+        hindi["abr"] = json!(128);
+        let mut hindi_low = format(0, "none", "opus", "https://v.googlevideo.com/hindi-low");
+        hindi_low["language"] = json!("hi");
+        hindi_low["language_preference"] = json!(-1);
+        hindi_low["format_note"] = json!("Hindi, low");
+        hindi_low["abr"] = json!(48);
+        let mut marathi = format(0, "none", "opus", "https://v.googlevideo.com/marathi");
+        marathi["language"] = json!("mr");
+        marathi["language_preference"] = json!(-1);
+        marathi["format_note"] = json!("मराठी - dubbed-auto");
+        marathi["abr"] = json!(96);
+        let mut french = format(0, "none", "opus", "https://v.googlevideo.com/french");
+        french["language"] = json!("fr");
+        french["format_note"] = json!("Français - original (original)");
+        let mut descriptive = format(0, "none", "opus", "https://v.googlevideo.com/descriptive");
+        descriptive["language"] = json!("en");
+        descriptive["language_preference"] = json!(-10);
+        descriptive["format_note"] = json!("English (US) descriptive, medium");
+        descriptive["abr"] = json!(999);
+        let info: VideoInfo = serde_json::from_value(json!({"formats":[
+            format(1080, "vp9", "none", "https://v.googlevideo.com/video"),
+            hindi_low,
+            hindi,
+            marathi,
+            french,
+            descriptive,
+            english_alt,
+            original
+        ]}))
+        .unwrap();
+        let (_, audio, _) = select_tracks(&info).unwrap();
+        let labels: Vec<_> = audio.iter().map(|track| track.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "English (US) (Original)",
+                "Français (Original)",
+                "Hindi",
+                "मराठी (auto-dubbed)"
+            ]
+        );
+        assert_eq!(audio[0].stream.url.path(), "/original");
+        assert_eq!(audio[1].stream.url.path(), "/french");
+        assert_eq!(audio[2].stream.url.path(), "/hindi");
+        assert_eq!(audio[3].stream.url.path(), "/marathi");
+        let mut fallback = format(0, "none", "opus", "https://v.googlevideo.com/fallback");
+        fallback["language"] = json!("de");
+        fallback["language_preference"] = json!(10);
+        fallback["format_note"] = json!("medium");
+        let info: VideoInfo = serde_json::from_value(json!({
+            "formats":[
+                format(720, "vp9", "none", "https://v.googlevideo.com/video"),
+                fallback
+            ]
+        }))
+        .unwrap();
+        let (_, audio, _) = select_tracks(&info).unwrap();
+        assert_eq!(audio[0].label, "de (Original)");
+    }
+
+    #[test]
+    fn manual_subtitles_are_filtered_deduped_and_sorted() {
+        let info: VideoInfo = serde_json::from_value(json!({
+            "formats":[format(720, "vp9", "opus", "https://v.googlevideo.com/x")],
+            "automatic_captions": {
+                "en": [{"ext":"vtt", "url":"https://www.youtube.com/auto.vtt", "name":"Auto"}]
+            },
+            "subtitles": {
+                "hi": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=hi", "name":"Hindi"}],
+                "en": [
+                    {"ext":"srv3", "url":"https://www.youtube.com/api/timedtext?lang=en&fmt=srv3"},
+                    {"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=en", "name":"   "},
+                    {"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=en&later=1", "name":"Later"}
+                ],
+                "fr": [{"ext":"vtt", "url":"http://www.youtube.com/api/timedtext?lang=fr"}],
+                "de": [{"ext":"vtt", "url":"https://user@www.youtube.com/api/timedtext?lang=de"}],
+                "es": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=es", "name":"Spanish"}]
+            }
+        }))
+        .unwrap();
+        let (_, _, subtitles) = select_tracks(&info).unwrap();
+        let entries: Vec<_> = subtitles
+            .iter()
+            .map(|subtitle| {
+                (
+                    subtitle.label.as_str(),
+                    subtitle.srclang.as_str(),
+                    subtitle.url.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("en", "en", "https://www.youtube.com/api/timedtext?lang=en"),
+                (
+                    "Hindi",
+                    "hi",
+                    "https://www.youtube.com/api/timedtext?lang=hi"
+                ),
+                (
+                    "Spanish",
+                    "es",
+                    "https://www.youtube.com/api/timedtext?lang=es"
+                ),
+            ]
+        );
+        let info: VideoInfo = serde_json::from_value(json!({
+            "formats":[format(720, "vp9", "opus", "https://v.googlevideo.com/x")],
+            "automatic_captions": {
+                "en": [{"ext":"vtt", "url":"https://www.youtube.com/auto.vtt", "name":"Auto"}]
+            }
+        }))
+        .unwrap();
+        let (_, _, subtitles) = select_tracks(&info).unwrap();
+        assert!(subtitles.is_empty());
     }
 
     #[test]
@@ -610,10 +765,17 @@ mod tests {
                 width: 640,
                 height: 360,
             }],
-            audio: audio.then(|| Stream {
-                url: Url::parse("https://v.googlevideo.com/audio").unwrap(),
-                headers: HeaderMap::new(),
-            }),
+            audio: audio
+                .then(|| AudioTrack {
+                    stream: Stream {
+                        url: Url::parse("https://v.googlevideo.com/audio").unwrap(),
+                        headers: HeaderMap::new(),
+                    },
+                    label: "English (Original)".to_owned(),
+                })
+                .into_iter()
+                .collect(),
+            subtitles: Vec::new(),
         };
         assert!(needs_cookie_free_retry(
             &CookieSource::ConnectedBrowser,

@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(windows)]
+use crate::app::SessionKind;
+use std::time::{Duration, Instant};
 
 #[test]
 fn settings_modal_keeps_feed_visible_and_blocks_background_input() {
@@ -116,6 +119,7 @@ fn settings_discord_toggle_in_right_column_flips_and_persists_preference() {
     assert!(has_text(&output, "Discord Rich Presence"));
     let available = header_text(&output, "Available channels · click to add");
     let toggle = settings_discord_toggle(&ctx);
+    assert_eq!(toggle.rect.size(), Vec2::new(44.0, 24.0));
     assert!(toggle.rect.center().x > size.x / 2.0);
     assert!(toggle.rect.left() >= available.pos.x - 1.0);
     assert!(toggle.rect.top() > available.pos.y);
@@ -127,6 +131,7 @@ fn settings_discord_toggle_in_right_column_flips_and_persists_preference() {
             .unwrap()
             .discord_presence
     );
+    settings_frame(&ctx, &mut app, size, vec![]);
     settings_click(&ctx, &mut app, settings_discord_toggle(&ctx).rect.center());
     assert!(!app.preferences.discord_presence);
     assert!(
@@ -141,6 +146,276 @@ fn settings_discord_toggle_in_right_column_flips_and_persists_preference() {
     if preferences.exists() {
         fs::remove_file(preferences).unwrap();
     }
+}
+
+#[test]
+fn settings_time_limit_toggle_defaults_to_30_edits_minutes_and_persists() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = Vec2::new(1100.0, 760.0);
+    let directory = synthetic_path("time-limit-settings").with_extension("");
+    let mut app = settings_app(&ctx, 2);
+    app.state_path = Some(directory.join("state.json"));
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(has_text(&output, "Time limit"));
+    assert!(!has_text(&output, "Remind after"));
+    let toggle = control(&ctx, egui::Id::new("time_limit_switch"));
+    assert_eq!(toggle.rect.size(), Vec2::new(44.0, 24.0));
+    assert_eq!(app.preferences.time_limit_minutes, None);
+    settings_click(&ctx, &mut app, toggle.rect.center());
+    assert_eq!(app.preferences.time_limit_minutes, Some(30));
+    assert_eq!(
+        load_preferences(&app.state_path)
+            .unwrap()
+            .time_limit_minutes,
+        Some(30)
+    );
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(has_text(&output, "Remind after"));
+    assert!(has_text(&output, "min"));
+    let value = header_text(&output, "30");
+    let center = value.pos + value.galley.rect.center().to_vec2();
+    let moved = center + Vec2::new(15.0, 0.0);
+    for events in [
+        vec![egui::Event::PointerMoved(center)],
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        vec![egui::Event::PointerMoved(moved)],
+        vec![
+            egui::Event::PointerMoved(moved),
+            egui::Event::PointerButton {
+                pos: moved,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    ] {
+        settings_frame(&ctx, &mut app, size, events);
+    }
+    let minutes = app.preferences.time_limit_minutes.unwrap();
+    assert_ne!(minutes, 30);
+    assert!((1..=1440).contains(&minutes));
+    assert_eq!(
+        load_preferences(&app.state_path)
+            .unwrap()
+            .time_limit_minutes,
+        Some(minutes)
+    );
+    let toggle = control(&ctx, egui::Id::new("time_limit_switch"));
+    settings_click(&ctx, &mut app, toggle.rect.center());
+    assert_eq!(app.preferences.time_limit_minutes, None);
+    assert_eq!(
+        load_preferences(&app.state_path)
+            .unwrap()
+            .time_limit_minutes,
+        None
+    );
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(!has_text(&output, "Remind after"));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+fn reminder_frame(
+    ctx: &egui::Context,
+    app: &mut FeedlessApp,
+    size: Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(ctx.input(|input| input.time) + 1.0 / 60.0),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            app.poll_time_limit(ctx);
+            app.header(ctx);
+            app.central_panel(ctx);
+            app.settings_popup(ctx);
+            #[cfg(windows)]
+            app.session_popup(ctx);
+            app.time_limit_popup(ctx);
+        },
+    )
+}
+
+fn reminder_click(
+    ctx: &egui::Context,
+    app: &mut FeedlessApp,
+    size: Vec2,
+    output: &egui::FullOutput,
+    label: &str,
+) -> egui::FullOutput {
+    let text = header_text(output, label);
+    let point = text.pos + text.galley.rect.center().to_vec2();
+    for _ in 0..4 {
+        reminder_frame(ctx, app, size, vec![egui::Event::PointerMoved(point)]);
+    }
+    let mut clicked = None;
+    for pressed in [true, false] {
+        clicked = Some(reminder_frame(
+            ctx,
+            app,
+            size,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+    }
+    clicked.unwrap()
+}
+
+#[test]
+fn time_limit_reminder_renders_and_buttons_respond() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = Vec2::new(1100.0, 760.0);
+    let mut app = FeedlessApp {
+        page: Page::Feed,
+        ..Default::default()
+    };
+    let directory = synthetic_path("time-limit-reminder").with_extension("");
+    app.state_path = Some(directory.join("state.json"));
+    app.set_time_limit(Some(30));
+    app.time_limit.started_at = Some(Instant::now() - Duration::from_secs(31 * 60));
+    let mut output = None;
+    for _ in 0..25 {
+        output = Some(reminder_frame(&ctx, &mut app, size, vec![]));
+    }
+    let output = output.unwrap();
+    assert!(app.time_limit.reminder_open);
+    assert!(has_text(&output, "Time's up"));
+    assert!(has_text(
+        &output,
+        "You've reached your time limit. Turn off the app."
+    ));
+    assert!(has_text(&output, "Close app"));
+    assert!(has_text(&output, "Dismiss"));
+    assert!(app.modal_visible() && app.popup_visible());
+    let popup = egui::containers::AreaState::load(&ctx, egui::Id::new("time_limit_popup"))
+        .unwrap()
+        .rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(popup));
+    let closed = reminder_click(&ctx, &mut app, size, &output, "Close app");
+    assert!(app.time_limit.reminder_open);
+    assert!(closed.viewport_output.values().any(|viewport| viewport
+        .commands
+        .iter()
+        .any(|command| matches!(command, egui::ViewportCommand::Close))));
+    let output = reminder_frame(&ctx, &mut app, size, vec![]);
+    let _ = reminder_click(&ctx, &mut app, size, &output, "Dismiss");
+    assert!(!app.time_limit.reminder_open);
+    assert!(app.time_limit.reminded);
+    assert!(!app.modal_visible());
+    let after = reminder_frame(&ctx, &mut app, size, vec![]);
+    assert!(!has_text(&after, "Time's up"));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn time_limit_reminder_opens_over_settings_and_disables_it() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = Vec2::new(1100.0, 760.0);
+    let mut app = settings_app(&ctx, 2);
+    app.time_limit.reminder_open = true;
+    let mut output = None;
+    for _ in 0..25 {
+        output = Some(reminder_frame(&ctx, &mut app, size, vec![]));
+    }
+    let output = output.unwrap();
+    assert!(app.settings_open && app.settings_visible());
+    assert!(app.time_limit.reminder_open);
+    assert!(has_text(&output, "Settings"));
+    assert!(has_text(&output, "Time's up"));
+    assert!(
+        !control(&ctx, egui::Id::new("time_limit_switch")).enabled(),
+        "settings controls are inert while the reminder is open"
+    );
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let backdrops: Vec<_> = output
+        .shapes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, shape)| match &shape.shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == Color32::from_black_alpha(184) && rect.rect == screen =>
+            {
+                Some(index)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(backdrops.len(), 2);
+    let settings_title = output
+        .shapes
+        .iter()
+        .position(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Settings")
+        })
+        .unwrap();
+    let reminder_title = output
+        .shapes
+        .iter()
+        .position(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Time's up")
+        })
+        .unwrap();
+    assert!(settings_title < backdrops[1]);
+    assert!(backdrops[1] < reminder_title);
+    let _ = reminder_click(&ctx, &mut app, size, &output, "Dismiss");
+    assert!(!app.time_limit.reminder_open);
+    assert!(app.settings_open && app.modal_visible());
+    for _ in 0..2 {
+        reminder_frame(&ctx, &mut app, size, vec![]);
+    }
+    assert!(control(&ctx, egui::Id::new("time_limit_switch")).enabled());
+}
+
+#[cfg(windows)]
+#[test]
+fn time_limit_reminder_waits_for_visible_sign_in_session() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = Vec2::new(760.0, 560.0);
+    let mut app = FeedlessApp {
+        page: Page::Feed,
+        ..Default::default()
+    };
+    app.time_limit.reminder_open = true;
+    app.begin_session(SessionKind::Connect, crate::cookies::session::HOME, None);
+    let mut output = None;
+    for _ in 0..25 {
+        output = Some(reminder_frame(&ctx, &mut app, size, vec![]));
+    }
+    let output = output.unwrap();
+    assert!(app.session_visible());
+    assert!(app.time_limit.reminder_open);
+    assert!(app.modal_visible());
+    assert!(has_text(&output, "Sign in to YouTube"));
+    assert!(!has_text(&output, "Time's up"));
+    app.cookies.session = None;
+    let mut output = None;
+    for _ in 0..3 {
+        output = Some(reminder_frame(&ctx, &mut app, size, vec![]));
+    }
+    let output = output.unwrap();
+    assert!(has_text(&output, "Time's up"));
 }
 
 #[test]

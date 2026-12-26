@@ -331,10 +331,11 @@ fn preferences_default_missing_unknown_and_round_trip_in_an_isolated_directory()
         assert!(app.error.is_none());
         assert_eq!(load_preferences(&state).unwrap().theme, theme);
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(value.as_object().unwrap().len(), 4);
+        assert_eq!(value.as_object().unwrap().len(), 5);
         assert_eq!(value["cookies"], "DefaultBrowser");
         assert_eq!(value["volume"], serde_json::Value::Null);
         assert_eq!(value["discord_presence"], false);
+        assert_eq!(value["time_limit_minutes"], serde_json::Value::Null);
         assert_eq!(value["theme"], serde_json::to_value(theme).unwrap());
         assert!(!path.with_extension("tmp").exists());
         let mut restored = FeedlessApp {

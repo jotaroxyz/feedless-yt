@@ -4,6 +4,7 @@ mod coordination;
 mod feed;
 mod playback;
 mod support;
+mod time_limit;
 
 use crate::app::{feed_shortcuts_enabled, input_has_activity, ActiveJob, FeedlessApp, Page, Work};
 use crate::data::preferences::Preferences;

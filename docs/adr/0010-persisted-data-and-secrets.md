@@ -12,6 +12,9 @@ come from three places, and private files must not outlive their audience.
   readable. legacy caches without watch history or progress restore as empty; the
   videos-only source takes effect on the next successful refresh, with no migration.
 - watch history is local-only: the data api exposes no account watch history.
+  removing a selected channel prunes that channel's history and progress; the Clear
+  history action empties both and saves immediately.
+- preferences add nullable `time_limit_minutes` (null/absent off) without migration.
 - a finished video restarts instead of resuming at the end; its watched fraction
   stays full.
 - the runtime config file beside the executable is authoritative. only a missing file

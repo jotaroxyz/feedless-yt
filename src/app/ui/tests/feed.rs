@@ -1,4 +1,9 @@
 use super::support::*;
+use std::fs;
+
+fn clear_history_button(ctx: &egui::Context) -> egui::Response {
+    control(ctx, egui::Id::new("clear_watch_history"))
+}
 
 #[test]
 fn empty_watch_history_hides_section_and_progress_bars_use_saved_fraction() {
@@ -171,6 +176,109 @@ fn watch_history_overflow_button_opens_full_page_and_brand_returns() {
         let _ = ctx.run(header_input(760.0, events), |ctx| app.header(ctx));
     }
     assert_eq!(app.page, Page::Feed);
+}
+
+#[test]
+fn watch_history_headings_place_a_compact_right_aligned_clear_button() {
+    for page in [Page::Feed, Page::History] {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(3);
+        let mut video = synthetic_video("watched");
+        video.video_id = "watched-001".into();
+        app.workspace.watch_history = vec![video];
+        app.page = page;
+        let size = Vec2::new(760.0, 624.0);
+        let frame = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let output = &frame.output;
+        let heading = header_text(output, "Watch history");
+        let button = clear_history_button(&ctx);
+        let layout = &frame.layout;
+        assert!(has_text(output, "Clear history"));
+        assert_near(
+            button.rect.right(),
+            layout.content.left() + FEED_PADDING + layout.inner_width,
+        );
+        assert!(button.rect.top() >= heading.pos.y - 0.1);
+        assert!(button.rect.bottom() <= heading.pos.y + heading.galley.size().y + 0.1);
+        assert!(button.rect.height() <= heading.galley.size().y + 0.1);
+        assert_near(
+            button.rect.center().y,
+            heading.pos.y + heading.galley.size().y / 2.0,
+        );
+        if page == Page::Feed {
+            assert!(has_text(output, "For you"));
+        } else {
+            assert!(!has_text(output, "For you"));
+        }
+    }
+}
+
+#[test]
+fn clear_history_buttons_clear_and_persist_watch_history_for_shelf_and_page() {
+    for page in [Page::Feed, Page::History] {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let path = synthetic_path("ui-clear-history");
+        let mut app = scrolling_app(3);
+        let mut video = synthetic_video("watched");
+        video.video_id = "watched-001".into();
+        app.workspace.watch_history = vec![video.clone()];
+        app.workspace.watch_progress.insert(
+            video.video_id.clone(),
+            WatchProgress {
+                video_id: video.video_id.clone(),
+                position_seconds: 25,
+                duration_seconds: Some(100),
+            },
+        );
+        app.state_path = Some(path.clone());
+        app.page = page;
+        let size = Vec2::new(760.0, 624.0);
+        let _ = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let point = clear_history_button(&ctx).rect.center();
+        let mut clicked_output = None;
+        for pressed in [true, false] {
+            let frame = feed_frame(
+                &ctx,
+                &mut app,
+                size,
+                Some(0.0),
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if !pressed {
+                clicked_output = Some(frame.output);
+            }
+        }
+        let output = clicked_output.unwrap();
+        assert!(output.platform_output.events.iter().any(|event| matches!(
+            event,
+            egui::output::OutputEvent::Clicked(info)
+                if info.typ == egui::WidgetType::Button
+                    && info.label.as_deref() == Some("Clear watch history")
+        )));
+        assert!(app.workspace.watch_history.is_empty());
+        assert!(app.workspace.watch_progress.is_empty());
+        let saved = load_state(&Some(path.clone())).unwrap();
+        assert!(saved.watch_history.is_empty());
+        assert!(saved.watch_progress.is_empty());
+        assert_eq!(app.page, page);
+        let after = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        if page == Page::History {
+            assert!(has_text(&after.output, "No videos watched yet."));
+        } else {
+            assert!(!has_text(&after.output, "Watch history"));
+        }
+        fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]

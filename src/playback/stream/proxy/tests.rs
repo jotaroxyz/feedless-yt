@@ -16,11 +16,23 @@ use reqwest::{
 use tiny_http::{HTTPVersion, Response, StatusCode};
 use url::Url;
 
-use super::super::tracks::{Stream, VideoTrack};
+use super::super::tracks::{AudioTrack, Stream, Subtitle, TrackSet, VideoTrack};
 use super::policy::{parse_request, upstream_headers, upstream_range, valid_range, RANGE_CHUNK};
 use super::relay::CancelReader;
 use super::server::Server;
-use crate::playback::stream::{MediaOptions, WORKERS};
+use crate::playback::stream::{MediaOptions, SUBTITLE_LIMIT, WORKERS};
+
+fn subtitle_client() -> Client {
+    Client::builder().no_proxy().build().unwrap()
+}
+
+fn tracks(videos: Vec<VideoTrack>, audio: Vec<AudioTrack>, subtitles: Vec<Subtitle>) -> TrackSet {
+    TrackSet {
+        videos,
+        audio,
+        subtitles,
+    }
+}
 
 fn test_server() -> Server {
     let stream = Stream {
@@ -29,13 +41,17 @@ fn test_server() -> Server {
     };
     Server::new(
         Client::builder().no_proxy().build().unwrap(),
-        vec![VideoTrack {
-            stream,
-            label: "1080p".to_owned(),
-            width: 1920,
-            height: 1080,
-        }],
-        None,
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream,
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            Vec::new(),
+            Vec::new(),
+        ),
         42,
         "#102030".to_owned(),
         MediaOptions {
@@ -176,8 +192,12 @@ fn server_routes_head_and_cancellation_are_bounded() {
     let response = request(&server, &format!("{base}media.json"), "GET");
     assert!(response.starts_with("HTTP/1.1 200"));
     assert!(response.ends_with(
-        "{\"audio\":false,\"background\":\"#102030\",\"defaultQuality\":0,\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42,\"volume\":1.0}"
+        "{\"audio\":false,\"audioTracks\":[],\"background\":\"#102030\",\"defaultQuality\":0,\"qualities\":[{\"label\":\"1080p\",\"source\":\"video\"}],\"startSeconds\":42,\"subtitles\":[],\"volume\":1.0}"
     ));
+    assert!(response
+        .to_ascii_lowercase()
+        .contains("content-security-policy: default-src 'none';"));
+    assert!(response.contains("media-src 'self'"));
     let response = request(&server, &base, "HEAD");
     assert!(response.starts_with("HTTP/1.1 200"));
     assert!(response.ends_with("\r\n\r\n"));
@@ -197,6 +217,286 @@ fn server_routes_head_and_cancellation_are_bounded() {
     let started = Instant::now();
     server.state.cancel.store(true, Ordering::Release);
     drop(server);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn audio_tracks_are_exposed_and_routed_with_original_first() {
+    let address = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let stream = |path: &str| Stream {
+        url: Url::parse(&format!("http://{address}/{path}")).unwrap(),
+        headers: HeaderMap::new(),
+    };
+    let server = Server::new(
+        Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(1))
+            .build()
+            .unwrap(),
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream: stream("video"),
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            vec![
+                AudioTrack {
+                    stream: stream("audio"),
+                    label: "English (Original)".to_owned(),
+                },
+                AudioTrack {
+                    stream: stream("audio1"),
+                    label: "Hindi".to_owned(),
+                },
+            ],
+            Vec::new(),
+        ),
+        0,
+        "#000000".to_owned(),
+        MediaOptions {
+            volume_percent: 100,
+            monitor: None,
+        },
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let base = format!("/{}/", server.state.token);
+    let media = request(&server, &format!("{base}media.json"), "GET");
+    assert!(media.contains(
+        "\"audio\":true,\"audioTracks\":[{\"label\":\"English (Original)\",\"source\":\"audio\"},{\"label\":\"Hindi\",\"source\":\"audio1\"}]"
+    ));
+    assert!(request(&server, &format!("{base}audio"), "HEAD").starts_with("HTTP/1.1 502"));
+    assert!(request(&server, &format!("{base}audio1"), "GET").starts_with("HTTP/1.1 502"));
+    assert!(request(&server, &format!("{base}audio2"), "GET").starts_with("HTTP/1.1 404"));
+}
+
+#[test]
+fn manual_subtitle_routes_fetch_without_cookies_and_support_head() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut buffer = [0; 4096];
+            let count = socket.read(&mut buffer).unwrap();
+            let text = String::from_utf8_lossy(&buffer[..count]).to_string();
+            assert!(!text.to_ascii_lowercase().contains("cookie:"));
+            seen.push(text);
+            let body = b"WEBVTT\n\nhello\n";
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/vtt\r\nSet-Cookie: leaked=synthetic\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+        }
+        seen
+    });
+    let subtitle = Subtitle {
+        url: Url::parse(&format!("http://{address}/captions?secret=synthetic")).unwrap(),
+        label: "English".to_owned(),
+        srclang: "en".to_owned(),
+    };
+    let server = Server::new(
+        Client::builder().no_proxy().build().unwrap(),
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream: Stream {
+                    url: Url::parse("https://v.googlevideo.com/video").unwrap(),
+                    headers: HeaderMap::new(),
+                },
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            Vec::new(),
+            vec![subtitle],
+        ),
+        0,
+        "#000000".to_owned(),
+        MediaOptions {
+            volume_percent: 100,
+            monitor: None,
+        },
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let base = format!("/{}/", server.state.token);
+    let media = request(&server, &format!("{base}media.json"), "GET");
+    assert!(media.contains(
+        "\"subtitles\":[{\"label\":\"English\",\"source\":\"subtitle0\",\"srclang\":\"en\"}]"
+    ));
+    let response = request(&server, &format!("{base}subtitle0"), "GET");
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert!(response
+        .to_ascii_lowercase()
+        .contains("content-type: text/vtt; charset=utf-8\r\n"));
+    assert!(response.contains("Content-Security-Policy:"));
+    assert!(response.contains("media-src 'self'"));
+    assert!(response.ends_with("WEBVTT\n\nhello\n"));
+    assert!(!response.to_ascii_lowercase().contains("set-cookie"));
+    assert!(!response.contains("secret=synthetic"));
+    let head = request(&server, &format!("{base}subtitle0"), "HEAD");
+    assert!(head.starts_with("HTTP/1.1 200"));
+    assert!(head.ends_with("\r\n\r\n"));
+    assert!(!head.contains("WEBVTT"));
+    let seen = upstream.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen
+        .iter()
+        .all(|entry| entry.starts_with("GET /captions?secret=synthetic HTTP/1.1")));
+}
+
+#[test]
+fn subtitle_failures_return_fixed_errors_without_leaking_urls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = thread::spawn(move || {
+        for index in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut buffer = [0; 4096];
+            let _ = socket.read(&mut buffer);
+            if index == 0 {
+                let body = b"secret=synthetic";
+                write!(
+                    socket,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nContent-Type: text/plain\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(body).unwrap();
+            } else {
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/vtt\r\n\r\n",
+                    SUBTITLE_LIMIT + 1
+                )
+                .unwrap();
+            }
+        }
+    });
+    let subtitle = Subtitle {
+        url: Url::parse(&format!("http://{address}/captions?secret=synthetic")).unwrap(),
+        label: "English".to_owned(),
+        srclang: "en".to_owned(),
+    };
+    let server = Server::new(
+        Client::builder().no_proxy().build().unwrap(),
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream: Stream {
+                    url: Url::parse("https://v.googlevideo.com/video").unwrap(),
+                    headers: HeaderMap::new(),
+                },
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            Vec::new(),
+            vec![subtitle],
+        ),
+        0,
+        "#000000".to_owned(),
+        MediaOptions {
+            volume_percent: 100,
+            monitor: None,
+        },
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let base = format!("/{}/", server.state.token);
+    for _ in 0..2 {
+        let response = request(&server, &format!("{base}subtitle0"), "GET");
+        assert!(response.starts_with("HTTP/1.1 502"));
+        assert!(response.ends_with("Playback subtitles unavailable"));
+        assert!(!response.contains("synthetic"));
+    }
+    upstream.join().unwrap();
+}
+
+#[test]
+fn subtitle_fetches_are_cancelled_while_streaming() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let upstream = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buffer = [0; 4096];
+        let _ = socket.read(&mut buffer).unwrap();
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: text/vtt\r\n\r\nWEBVTT",
+            )
+            .unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(2));
+    });
+    let subtitle = Subtitle {
+        url: Url::parse(&format!("http://{address}/captions")).unwrap(),
+        label: "English".to_owned(),
+        srclang: "en".to_owned(),
+    };
+    let server = Server::new(
+        Client::builder().no_proxy().build().unwrap(),
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream: Stream {
+                    url: Url::parse("https://v.googlevideo.com/video").unwrap(),
+                    headers: HeaderMap::new(),
+                },
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            Vec::new(),
+            vec![subtitle],
+        ),
+        0,
+        "#000000".to_owned(),
+        MediaOptions {
+            volume_percent: 100,
+            monitor: None,
+        },
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let base = format!("/{}/", server.state.token);
+    let host = server.state.host.clone();
+    let path = format!("{base}subtitle0");
+    let requester = thread::spawn(move || {
+        let mut socket = TcpStream::connect(&host).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        write!(socket, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut output = String::new();
+        let _ = socket.read_to_string(&mut output);
+    });
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    server.state.cancel.store(true, Ordering::Release);
+    requester.join().unwrap();
+    let _ = release.send(());
+    drop(server);
+    upstream.join().unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
@@ -334,13 +634,17 @@ fn proxy_drops_upstream_responses_without_killing_workers() {
     };
     let server = Server::new(
         Client::builder().no_proxy().build().unwrap(),
-        vec![VideoTrack {
-            stream,
-            label: "1080p".to_owned(),
-            width: 1920,
-            height: 1080,
-        }],
-        None,
+        subtitle_client(),
+        tracks(
+            vec![VideoTrack {
+                stream,
+                label: "1080p".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            Vec::new(),
+            Vec::new(),
+        ),
         0,
         "#000000".to_owned(),
         MediaOptions {

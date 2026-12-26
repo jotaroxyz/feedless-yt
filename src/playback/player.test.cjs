@@ -11,6 +11,7 @@ const { pairedTransport, formatTime, clampVolumePercent, initialQualityIndex } =
 class Media {
     constructor() {
         this.listeners = new Map();
+        this.children = [];
         this.paused = true;
         this.seeking = false;
         this.ended = false;
@@ -21,6 +22,7 @@ class Media {
         this.playbackRate = 1;
         this.plays = 0;
     }
+    appendChild(child) { this.children.push(child); }
     addEventListener(name, handler) {
         if (!this.listeners.has(name)) this.listeners.set(name, []);
         this.listeners.get(name).push(handler);
@@ -58,6 +60,8 @@ class El {
         this.listeners = new Map();
         this.attrs = {};
         this.children = [];
+        this.track = { mode: "disabled" };
+        this.textContent = "";
         this.classes = new Set();
         this.classList = {
             add: className => this.classes.add(className),
@@ -282,9 +286,10 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
     const audio = new Media();
     const events = new Map();
     const els = {};
-    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "menu", "fullscreenBtn", "volume", "volumeBtn", "popupDim"]) {
+    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "audioBtn", "subtitlesBtn", "speedBtn", "menu", "fullscreenBtn", "volume", "volumeBtn", "popupDim"]) {
         els[id] = new El();
     }
+    els.menu.hidden = true;
     const messages = [];
     const page = {
         document: {
@@ -307,6 +312,13 @@ test("page controls seek, switch quality, and forward fullscreen/F5 without relo
                 qualities: [
                     { label: "1080p", source: "video" },
                     { label: "720p", source: "video1" }
+                ],
+                audioTracks: [
+                    { label: "English (Original)", source: "audio" },
+                    { label: "Hindi", source: "audio1" }
+                ],
+                subtitles: [
+                    { label: "English", srclang: "en", source: "subtitle0" }
                 ]
             })
         }),
@@ -516,4 +528,241 @@ test("combined video works without a separate audio track", async () => {
     video.pause();
     await flush();
     assert.deepEqual(messages, []);
+});
+
+function mountPage(media, { fetchError = false } = {}) {
+    const video = new Media();
+    const audio = new Media();
+    const events = new Map();
+    const els = {};
+    for (const id of ["stage", "controls", "toggle", "seek", "time", "quality", "audioBtn", "subtitlesBtn", "speedBtn", "menu", "fullscreenBtn", "volume", "volumeBtn", "popupDim"]) {
+        els[id] = new El();
+    }
+    els.menu.hidden = true;
+    const messages = [];
+    const page = {
+        document: {
+            body: new El(),
+            getElementById: id => ({ video, audio, ...els })[id],
+            createElement: () => new El()
+        },
+        window: {
+            ipc: { postMessage: message => messages.push(message) },
+            addEventListener: (name, handler) => events.set(name, handler)
+        },
+        fetch: async () => {
+            if (fetchError) throw new Error("offline");
+            return { ok: true, json: async () => media };
+        },
+        AbortSignal,
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: () => 1,
+        clearTimeout() {}
+    };
+    vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
+    return { video, audio, els, messages, events, page };
+}
+
+function baseMedia(overrides = {}) {
+    return {
+        audio: true,
+        startSeconds: 0,
+        background: "#000000",
+        volume: 1,
+        defaultQuality: 0,
+        qualities: [
+            { label: "1080p", source: "video" },
+            { label: "720p", source: "video1" }
+        ],
+        audioTracks: [
+            { label: "English (Original)", source: "audio" },
+            { label: "Hindi (auto-dubbed)", source: "audio1" }
+        ],
+        subtitles: [
+            { label: "English", srclang: "en", source: "subtitle0" },
+            { label: "Hindi", srclang: "hi", source: "subtitle1" }
+        ],
+        ...overrides
+    };
+}
+
+test("shared menus switch, close, and hide when not useful", async () => {
+    const { video, els, page, events } = mountPage(baseMedia());
+    await flush();
+    assert.equal(els.quality.hidden, false);
+    assert.equal(els.audioBtn.hidden, false);
+    assert.equal(els.subtitlesBtn.hidden, false);
+    assert.equal(els.speedBtn.hidden, false);
+    assert.equal(els.audioBtn.textContent, "English (Original)");
+    assert.equal(els.speedBtn.textContent, "1x");
+    assert.equal(els.menu.hidden, true);
+    els.quality.emit("click");
+    assert.equal(els.menu.hidden, false);
+    assert.equal(els.quality.attrs["aria-expanded"], "true");
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["1080p", "720p"]);
+    els.quality.emit("click");
+    assert.equal(els.menu.hidden, true);
+    assert.equal(els.quality.attrs["aria-expanded"], "false");
+    els.audioBtn.emit("click");
+    assert.equal(els.audioBtn.attrs["aria-expanded"], "true");
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["English (Original)", "Hindi (auto-dubbed)"]);
+    els.subtitlesBtn.emit("click");
+    assert.equal(els.audioBtn.attrs["aria-expanded"], "false");
+    assert.equal(els.subtitlesBtn.attrs["aria-expanded"], "true");
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["Off", "English", "Hindi"]);
+    let prevented = 0;
+    events.get("keydown")({
+        key: "Escape",
+        preventDefault() { prevented++; }
+    });
+    assert.equal(prevented, 1);
+    assert.equal(els.menu.hidden, true);
+    assert.equal(els.subtitlesBtn.attrs["aria-expanded"], "false");
+    els.audioBtn.emit("click");
+    video.emit("click");
+    assert.equal(els.menu.hidden, true);
+    assert.equal(els.audioBtn.attrs["aria-expanded"], "false");
+    assert.equal(video.paused, true);
+    const minimal = mountPage(baseMedia({
+        qualities: [{ label: "720p", source: "video" }],
+        audioTracks: [{ label: "English (Original)", source: "audio" }],
+        subtitles: []
+    }));
+    await flush();
+    assert.equal(minimal.els.quality.hidden, true);
+    assert.equal(minimal.els.audioBtn.hidden, true);
+    assert.equal(minimal.els.subtitlesBtn.hidden, true);
+    assert.equal(minimal.els.speedBtn.hidden, false);
+});
+
+test("speed applies to both streams and survives quality and audio switches", async () => {
+    const { video, audio, els } = mountPage(baseMedia());
+    await flush();
+    assert.equal(video.src, "video");
+    assert.equal(audio.src, "audio");
+    els.speedBtn.emit("click");
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"]);
+    assert.equal(els.menu.children[2].attrs["aria-current"], "true");
+    els.menu.children[4].emit("click");
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(audio.playbackRate, 1.5);
+    assert.equal(els.speedBtn.textContent, "1.5x");
+    assert.equal(els.menu.hidden, true);
+    assert.equal(els.speedBtn.attrs["aria-expanded"], "false");
+    video.currentTime = 20;
+    els.quality.emit("click");
+    els.menu.children[1].emit("click");
+    assert.equal(video.src, "video1");
+    assert.equal(els.quality.textContent, "720p");
+    video.emit("loadedmetadata");
+    video.emit("seeked");
+    await flush();
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(audio.playbackRate, 1.5);
+    assert.equal(audio.src, "audio");
+    video.currentTime = 33;
+    video.readyState = 4;
+    audio.readyState = 4;
+    video.paused = false;
+    els.audioBtn.emit("click");
+    els.menu.children[1].emit("click");
+    assert.equal(els.audioBtn.textContent, "Hindi (auto-dubbed)");
+    assert.equal(audio.src, "audio1");
+    audio.emit("loadedmetadata");
+    assert.equal(audio.currentTime, 33);
+    assert.equal(audio.playbackRate, 1.5);
+    audio.emit("seeked");
+    await flush();
+    assert.equal(video.src, "video1");
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(audio.playbackRate, 1.5);
+    assert.equal(video.paused, false);
+    assert.equal(audio.paused, false);
+});
+
+test("audio switch errors roll back to the previous track", async () => {
+    const { video, audio, els, messages } = mountPage(baseMedia());
+    await flush();
+    video.currentTime = 15;
+    els.audioBtn.emit("click");
+    els.menu.children[1].emit("click");
+    assert.equal(audio.src, "audio1");
+    audio.emit("error");
+    assert.equal(audio.src, "audio");
+    assert.equal(els.audioBtn.textContent, "English (Original)");
+    audio.currentTime = 0;
+    audio.emit("loadedmetadata");
+    assert.equal(audio.currentTime, 15);
+    await flush();
+    assert.deepEqual(messages.filter(message => message === "feedless:playback-error"), []);
+});
+
+test("manual subtitle tracks start disabled, follow the menu, and survive quality switches", async () => {
+    const { video, els, messages } = mountPage(baseMedia());
+    await flush();
+    assert.equal(video.children.length, 2);
+    const [english, hindi] = video.children;
+    assert.equal(english.kind, "subtitles");
+    assert.equal(english.label, "English");
+    assert.equal(english.srclang, "en");
+    assert.equal(english.src, "subtitle0");
+    assert.equal(english.attrs.kind, "subtitles");
+    assert.equal(english.attrs.src, "subtitle0");
+    assert.equal(english.track.mode, "disabled");
+    assert.equal(hindi.track.mode, "disabled");
+    els.subtitlesBtn.emit("click");
+    assert.deepEqual(els.menu.children.map(item => item.textContent), ["Off", "English", "Hindi"]);
+    assert.equal(els.menu.children[0].attrs["aria-current"], "true");
+    els.menu.children[2].emit("click");
+    assert.equal(english.track.mode, "disabled");
+    assert.equal(hindi.track.mode, "showing");
+    assert.equal(els.menu.hidden, true);
+    assert.equal(els.subtitlesBtn.attrs["aria-expanded"], "false");
+    video.currentTime = 10;
+    els.quality.emit("click");
+    els.menu.children[1].emit("click");
+    video.emit("loadedmetadata");
+    video.emit("seeked");
+    await flush();
+    assert.equal(video.children.length, 2);
+    assert.equal(video.children[0], english);
+    assert.equal(video.children[1], hindi);
+    assert.equal(hindi.track.mode, "showing");
+    assert.equal(english.track.mode, "disabled");
+    els.subtitlesBtn.emit("click");
+    assert.equal(els.menu.children[2].attrs["aria-current"], "true");
+    els.menu.children[1].emit("click");
+    assert.equal(english.track.mode, "showing");
+    assert.equal(hindi.track.mode, "disabled");
+    els.subtitlesBtn.emit("click");
+    els.menu.children[0].emit("click");
+    assert.equal(english.track.mode, "disabled");
+    assert.equal(hindi.track.mode, "disabled");
+    assert.deepEqual(messages.filter(message => message === "feedless:playback-error"), []);
+});
+
+test("media loading failures and invalid tracks are handled without exceptions", async () => {
+    const failed = mountPage(null, { fetchError: true });
+    await flush();
+    assert.deepEqual(failed.messages, ["feedless:playback-error"]);
+    const invalid = mountPage({});
+    await flush();
+    assert.deepEqual(invalid.messages, ["feedless:playback-error"]);
+    const filtered = mountPage(baseMedia({
+        qualities: [{ label: "720p", source: "video" }],
+        audioTracks: [
+            { label: "Bad", source: "../evil" },
+            { label: "Good", source: "audio" }
+        ],
+        subtitles: [
+            { label: "Bad", srclang: "en", source: "subtitle0?url=evil" },
+            { label: "", srclang: "en", source: "subtitle1" }
+        ]
+    }));
+    await flush();
+    assert.equal(filtered.audio.src, "audio");
+    assert.equal(filtered.els.audioBtn.hidden, true);
+    assert.equal(filtered.els.subtitlesBtn.hidden, true);
+    assert.equal(filtered.video.children.length, 0);
 });

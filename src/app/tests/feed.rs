@@ -4,14 +4,14 @@ use crate::app::{
     ActiveJob, CancelToken, Event, FeedlessApp, LogoutOutcome, Page, Work, Workspace,
 };
 use crate::data::model::{
-    merge_video_metadata, same_selection, LocalState, Subscription, VideoMetadata,
+    merge_video_metadata, same_selection, LocalState, Subscription, VideoMetadata, WatchProgress,
 };
 use crate::feed::auth::{OAuthClient, Session};
 use crate::feed::rss;
 use crate::platform::storage::load_state;
 use eframe::egui;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -584,6 +584,114 @@ fn stale_same_selection_feed_and_enrichment_events_are_ignored_after_a_to_b_to_a
     assert_eq!(app.workspace.videos[0].view_count, Some(40));
     assert_eq!(app.error, None);
     assert!(!app.busy());
+}
+
+#[test]
+fn channel_removal_prunes_only_its_watch_history_and_progress_and_persists() {
+    let path = synthetic_path("prune-channel-history");
+    let mut removed = synthetic_video("removed channel video");
+    removed.video_id = "removed-001".into();
+    removed.channel_id = "channel-a".into();
+    let mut kept = synthetic_video("kept channel video");
+    kept.video_id = "kept-001".into();
+    kept.channel_id = "channel-b".into();
+    let mut legacy = synthetic_video("legacy channel video");
+    legacy.video_id = "legacy-001".into();
+    legacy.channel_id.clear();
+    let mut app = FeedlessApp {
+        workspace: Workspace {
+            selected_channels: HashSet::from(["channel-a".into(), "channel-b".into()]),
+            watch_history: vec![removed.clone(), kept.clone(), legacy.clone()],
+            watch_progress: BTreeMap::from([
+                (
+                    removed.video_id.clone(),
+                    WatchProgress {
+                        video_id: removed.video_id.clone(),
+                        position_seconds: 10,
+                        duration_seconds: Some(100),
+                    },
+                ),
+                (
+                    kept.video_id.clone(),
+                    WatchProgress {
+                        video_id: kept.video_id.clone(),
+                        position_seconds: 20,
+                        duration_seconds: Some(100),
+                    },
+                ),
+                (
+                    legacy.video_id.clone(),
+                    WatchProgress {
+                        video_id: legacy.video_id.clone(),
+                        position_seconds: 30,
+                        duration_seconds: Some(100),
+                    },
+                ),
+            ]),
+            ..Default::default()
+        },
+        state_path: Some(path.clone()),
+        ..Default::default()
+    };
+    app.move_settings_channel("channel-a".into(), true);
+    let ids: Vec<_> = app
+        .workspace
+        .watch_history
+        .iter()
+        .map(|video| video.video_id.as_str())
+        .collect();
+    assert_eq!(ids, ["kept-001", "legacy-001"]);
+    assert_eq!(app.workspace.watch_progress.len(), 2);
+    assert!(app.workspace.watch_progress.contains_key("kept-001"));
+    assert!(app.workspace.watch_progress.contains_key("legacy-001"));
+    assert!(!app.workspace.watch_progress.contains_key("removed-001"));
+    let saved = load_state(&Some(path.clone())).unwrap();
+    let saved_ids: Vec<_> = saved
+        .watch_history
+        .iter()
+        .map(|video| video.video_id.as_str())
+        .collect();
+    assert_eq!(saved_ids, ["kept-001", "legacy-001"]);
+    assert_eq!(
+        saved
+            .watch_progress
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["kept-001", "legacy-001"]
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn clearing_watch_history_empties_history_and_progress_and_persists() {
+    let path = synthetic_path("clear-watch-history");
+    let mut video = synthetic_video("watched video");
+    video.video_id = "watched-001".into();
+    let mut app = FeedlessApp {
+        workspace: Workspace {
+            watch_history: vec![video.clone()],
+            watch_progress: BTreeMap::from([(
+                video.video_id.clone(),
+                WatchProgress {
+                    video_id: video.video_id.clone(),
+                    position_seconds: 45,
+                    duration_seconds: Some(100),
+                },
+            )]),
+            ..Default::default()
+        },
+        state_path: Some(path.clone()),
+        ..Default::default()
+    };
+    app.workspace.clear_watch_history();
+    assert!(app.workspace.watch_history.is_empty());
+    assert!(app.workspace.watch_progress.is_empty());
+    app.persist_cache();
+    let saved = load_state(&Some(path.clone())).unwrap();
+    assert!(saved.watch_history.is_empty());
+    assert!(saved.watch_progress.is_empty());
+    fs::remove_file(path).unwrap();
 }
 
 #[test]

@@ -1,7 +1,8 @@
 use super::super::{FeedlessApp, Page};
 use super::card::{feed_card, CARD_GAP, VIDEO_CARD_METRICS};
 use super::widgets::{
-    centered, content_rect, empty_state, section_font, show_all_history_button, with_scroll_hover,
+    centered, content_rect, empty_state, history_heading_row, section_font,
+    show_all_history_button, with_scroll_hover,
 };
 use crate::data::model::Video;
 use crate::design::tokens::{CARD_MIN_WIDTH, FONT_HEADING, SPACE_XL};
@@ -104,9 +105,16 @@ impl FeedlessApp {
             .collect()
     }
 
+    fn clear_watch_history(&mut self, ctx: &egui::Context) {
+        self.workspace.clear_watch_history();
+        self.persist_cache();
+        ctx.request_repaint();
+    }
+
     pub(in crate::app::ui) fn feed_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut clicked = None;
         let mut show_full_history = false;
+        let mut clear_history = false;
         let frame = FeedFrame::begin(ui, ctx);
         let FeedFrame {
             columns,
@@ -199,7 +207,9 @@ impl FeedlessApp {
                             .max_rect(content),
                         |ui| {
                             if has_history {
-                                ui.label(history_heading.clone());
+                                if history_heading_row(ui, history_heading.clone()) {
+                                    clear_history = true;
+                                }
                                 let history_bottom = FEED_PADDING
                                     + history_heading.size().y
                                     + card_height
@@ -323,6 +333,9 @@ impl FeedlessApp {
             self.open_video(&video, ctx);
             ctx.request_repaint();
         }
+        if clear_history {
+            self.clear_watch_history(ctx);
+        }
         if show_full_history {
             self.page = Page::History;
             ctx.request_repaint();
@@ -335,6 +348,7 @@ impl FeedlessApp {
         ctx: &egui::Context,
     ) {
         let mut clicked = None;
+        let mut clear_history = false;
         let frame = FeedFrame::begin(ui, ctx);
         let FeedFrame { columns, width, .. } = frame;
         let history = self.history_videos();
@@ -369,7 +383,9 @@ impl FeedlessApp {
                                 .id_salt("watch_history_content")
                                 .max_rect(content),
                             |ui| {
-                                ui.label(heading.clone());
+                                if history_heading_row(ui, heading.clone()) {
+                                    clear_history = true;
+                                }
                                 ui.spacing_mut().item_spacing.y = FEED_HEADING_GAP;
                                 if history.is_empty() {
                                     ui.add_space(CARD_GAP);
@@ -401,6 +417,9 @@ impl FeedlessApp {
             },
         );
         frame.finish(ui);
+        if clear_history {
+            self.clear_watch_history(ctx);
+        }
         if let Some(video) = clicked {
             self.page = Page::Feed;
             self.open_video(&video, ctx);

@@ -61,4 +61,23 @@ impl Workspace {
             .retain(|id| self.subscriptions.iter().any(|item| &item.channel_id == id));
         self.selected_channels.len() != previous
     }
+
+    pub(super) fn prune_channel_history(&mut self, channel_id: &str) {
+        let mut removed = HashSet::new();
+        self.watch_history.retain(|video| {
+            if video.channel_id == channel_id {
+                removed.insert(video.video_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.watch_progress
+            .retain(|video_id, _| !removed.contains(video_id));
+    }
+
+    pub(super) fn clear_watch_history(&mut self) {
+        self.watch_history.clear();
+        self.watch_progress.clear();
+    }
 }

@@ -140,6 +140,7 @@ impl FeedlessApp {
     pub(super) fn move_settings_channel(&mut self, channel_id: String, selected: bool) {
         if selected {
             self.workspace.selected_channels.remove(&channel_id);
+            self.workspace.prune_channel_history(&channel_id);
         } else {
             self.workspace.selected_channels.insert(channel_id);
         }
