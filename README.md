@@ -121,8 +121,8 @@ cargo build --release --locked
 
 CI runs these on `windows-latest` (with the `x86_64-pc-windows-gnu` release build)
 plus `cargo check` on `ubuntu-latest`. live OAuth, the in-app YouTube session,
-native playback, logout cleanup, and Discord presence are manual checks against
-[VERIFICATION.md](VERIFICATION.md); sign each release off there.
+native playback, logout cleanup, and Discord presence are manual checks against the
+local, gitignored `VERIFICATION.md`; sign each release off there.
 
 ### releases
 
@@ -137,7 +137,6 @@ without publishing.
 
 ## documentation
 
-- [VERIFICATION.md](VERIFICATION.md): manual release sign-off checklist
 - [docs/adr/README.md](docs/adr/README.md): architectural decision records
 - [assets/README.md](assets/README.md): logo sources and regeneration
 - `AGENTS.md` files: contributor contracts per directory

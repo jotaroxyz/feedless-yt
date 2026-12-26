@@ -8,3 +8,5 @@
 *.json
 /google_secret.json
 !Cargo.lock
+
+/VERIFICATION.md
