@@ -12,7 +12,7 @@ use crate::design::images;
 use crate::design::theme::Theme;
 use crate::design::tokens::{
     MOTION_HOVER, MOTION_SETTINGS_FADE, RADIUS_SM, SETTINGS_MAX_HEIGHT, SETTINGS_MAX_WIDTH,
-    SPACE_MD,
+    SPACE_MD, SPACE_SM,
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
@@ -243,13 +243,26 @@ pub(in crate::app::ui) fn compact_toggle(
     response.on_hover_text(label)
 }
 
-pub(in crate::app::ui) fn presence_switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
-    compact_toggle(
+fn switch_row(ui: &mut egui::Ui, id: &'static str, enabled: bool, label: &str) -> egui::Response {
+    let max_text_width = (ui.available_width() - SWITCH_WIDTH - SPACE_SM).max(1.0);
+    let title = egui::WidgetText::from(section_group_title(label)).into_galley(
         ui,
-        "discord_presence_switch",
-        enabled,
-        "Discord Rich Presence",
+        Some(egui::TextWrapMode::Wrap),
+        max_text_width,
+        egui::FontSelection::Default,
+    );
+    let height = title.size().y.max(SWITCH_HEIGHT);
+    let row = Vec2::new(ui.available_width(), height);
+    ui.allocate_ui_with_layout(
+        row,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_SM;
+            ui.label(title);
+            compact_toggle(ui, id, enabled, label)
+        },
     )
+    .inner
 }
 
 impl FeedlessApp {
@@ -455,9 +468,15 @@ impl FeedlessApp {
                                     });
                                 }
                                 let ui = &mut columns[1];
-                                ui.label(section_group_title("Discord Rich Presence"));
                                 let enabled = self.preferences.discord_presence;
-                                if presence_switch(ui, enabled).clicked() {
+                                if switch_row(
+                                    ui,
+                                    "discord_presence_switch",
+                                    enabled,
+                                    "Discord Rich Presence",
+                                )
+                                .clicked()
+                                {
                                     self.set_discord_presence(!enabled);
                                 }
                                 if enabled && self.presence.app_id.is_none() {
@@ -470,18 +489,14 @@ impl FeedlessApp {
                                 }
                                 ui.add_space(SPACE_MD);
                                 let enabled = self.preferences.time_limit_minutes.is_some();
-                                ui.horizontal(|ui| {
-                                    ui.label(section_group_title("Time limit"));
-                                    if compact_toggle(ui, "time_limit_switch", enabled, "Time limit")
-                                        .clicked()
-                                    {
-                                        self.set_time_limit(if enabled {
-                                            None
-                                        } else {
-                                            Some(DEFAULT_TIME_LIMIT_MINUTES)
-                                        });
-                                    }
-                                });
+                                if switch_row(ui, "time_limit_switch", enabled, "Time limit").clicked()
+                                {
+                                    self.set_time_limit(if enabled {
+                                        None
+                                    } else {
+                                        Some(DEFAULT_TIME_LIMIT_MINUTES)
+                                    });
+                                }
                                 if let Some(limit) = self.preferences.time_limit_minutes {
                                     let mut minutes = limit;
                                     ui.horizontal(|ui| {

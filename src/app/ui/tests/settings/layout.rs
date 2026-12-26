@@ -1,4 +1,37 @@
 use super::*;
+use crate::design::tokens::SPACE_SM;
+
+#[test]
+fn settings_switch_rows_anchor_controls_after_titles_and_center_vertically() {
+    for (discord, time_limit) in [(false, false), (true, true)] {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = settings_app(&ctx, 2);
+        app.preferences.discord_presence = discord;
+        app.preferences.time_limit_minutes = time_limit.then_some(30);
+        let output = settings_frame(&ctx, &mut app, Vec2::new(1100.0, 760.0), vec![]);
+        for (label, id) in [
+            (
+                "Discord Rich Presence",
+                egui::Id::new("discord_presence_switch"),
+            ),
+            ("Time limit", egui::Id::new("time_limit_switch")),
+        ] {
+            let title = header_text(&output, label);
+            let toggle = control(&ctx, id);
+            assert!(fully_visible(&toggle));
+            assert_eq!(toggle.rect.size(), Vec2::new(44.0, 24.0));
+            assert_near(
+                toggle.rect.left(),
+                title.pos.x + title.galley.size().x + SPACE_SM,
+            );
+            assert_near(
+                toggle.rect.center().y,
+                title.pos.y + title.galley.rect.center().y,
+            );
+        }
+    }
+}
 
 #[test]
 fn settings_close_is_plain_right_aligned_and_accessible_by_pointer_enter_and_space() {
