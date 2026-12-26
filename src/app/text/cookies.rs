@@ -24,6 +24,6 @@ pub(crate) fn cookie_failure(failure: SnapshotError) -> String {
 pub(super) fn protect(error: &ProtectError) -> String {
     match error {
         ProtectError::Cancelled => "Playback cancelled".into(),
-        ProtectError::Permissions => "Cannot protect the private directory".into(),
+        ProtectError::Permissions { .. } => "Cannot protect the private directory".into(),
     }
 }

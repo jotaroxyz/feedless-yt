@@ -10,6 +10,8 @@ use image::{ImageFormat, ImageReader, Limits};
 use reqwest::blocking::Client;
 use url::Url;
 
+use crate::platform::logging;
+
 const QUEUE_CAPACITY: usize = 16;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
@@ -128,7 +130,7 @@ impl Worker {
     fn new(ctx: egui::Context) -> Self {
         let (jobs, job_rx) = mpsc::sync_channel::<Job>(QUEUE_CAPACITY);
         let (result_tx, results) = mpsc::sync_channel(QUEUE_CAPACITY);
-        let _ = thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("image-cache".to_owned())
             .spawn(move || {
                 let client =
@@ -144,7 +146,13 @@ impl Worker {
                     }
                     ctx.request_repaint();
                 }
-            });
+            })
+        {
+            logging::error(format!(
+                "image cache worker failed stage=spawn {}",
+                logging::io_error(&error)
+            ));
+        }
         Self { jobs, results }
     }
 }

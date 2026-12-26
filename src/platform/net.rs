@@ -1,3 +1,4 @@
+use crate::platform::logging;
 use reqwest::{blocking::Client, redirect::Policy};
 use std::time::Duration;
 
@@ -8,6 +9,18 @@ pub(crate) enum HttpPreset {
     DataApi,
     Feed,
     Images,
+}
+
+impl HttpPreset {
+    fn label(self) -> &'static str {
+        match self {
+            Self::OAuthToken => "oauth_token",
+            Self::OAuthRevoke => "oauth_revoke",
+            Self::DataApi => "data_api",
+            Self::Feed => "feed",
+            Self::Images => "images",
+        }
+    }
 }
 
 pub(crate) fn http_client(preset: HttpPreset) -> reqwest::Result<Client> {
@@ -25,7 +38,50 @@ pub(crate) fn http_client(preset: HttpPreset) -> reqwest::Result<Client> {
     if let Some(policy) = redirect {
         builder = builder.redirect(policy);
     }
-    builder.build()
+    builder.build().inspect_err(|error| {
+        logging::warn(format!(
+            "network client failed preset={} {}",
+            preset.label(),
+            error_detail(error)
+        ));
+    })
+}
+
+pub(crate) fn error_detail(error: &reqwest::Error) -> String {
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_builder() {
+        "builder"
+    } else if error.is_status() {
+        "status"
+    } else {
+        "request"
+    };
+    let mut fields = format!("kind={kind}");
+    if let Some(status) = error.status() {
+        fields.push_str(&format!(" status={}", status.as_u16()));
+    }
+    let mut causes: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let text = logging::sanitize_untrusted(&cause.to_string(), 160);
+        if !text.is_empty() && !causes.contains(&text) {
+            causes.push(text);
+        }
+        source = cause.source();
+    }
+    if !causes.is_empty() {
+        fields.push_str(&format!(" cause={}", causes.join(" <- ").replace(' ', "_")));
+    }
+    fields
 }
 
 fn https_redirects(noun: &'static str) -> Policy {

@@ -11,7 +11,7 @@ use std::{
 
 use reqwest::Client;
 
-use crate::platform::private::random_token;
+use crate::platform::{logging, private::random_token};
 
 use super::super::tracks::{default_quality_index, AudioTrack, Subtitle, TrackSet, VideoTrack};
 use super::super::{check_cancel, MediaOptions, PlaybackError, ProxyError, HEADER_LIMIT, WORKERS};
@@ -47,6 +47,8 @@ impl State {
             for socket in sockets.iter().flatten() {
                 let _ = socket.shutdown(Shutdown::Both);
             }
+        } else {
+            logging::error("playback proxy sockets lock poisoned");
         }
     }
 }
@@ -76,15 +78,36 @@ impl Server {
             .worker_threads(1)
             .enable_all()
             .build()
-            .map_err(|_| PlaybackError::Proxy(ProxyError::Runtime))?;
-        let listener =
-            TcpListener::bind("127.0.0.1:0").map_err(|_| PlaybackError::Proxy(ProxyError::Bind))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| PlaybackError::Proxy(ProxyError::Configure))?;
+            .map_err(|error| {
+                logging::error(format!(
+                    "playback proxy failed stage=runtime {}",
+                    logging::io_error(&error)
+                ));
+                PlaybackError::Proxy(ProxyError::Runtime)
+            })?;
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| {
+            logging::error(format!(
+                "playback proxy failed stage=bind {}",
+                logging::io_error(&error)
+            ));
+            PlaybackError::Proxy(ProxyError::Bind)
+        })?;
+        listener.set_nonblocking(true).map_err(|error| {
+            logging::error(format!(
+                "playback proxy failed stage=nonblocking {}",
+                logging::io_error(&error)
+            ));
+            PlaybackError::Proxy(ProxyError::Configure)
+        })?;
         let host = listener
             .local_addr()
-            .map_err(|_| PlaybackError::Proxy(ProxyError::Address))?
+            .map_err(|error| {
+                logging::error(format!(
+                    "playback proxy failed stage=address {}",
+                    logging::io_error(&error)
+                ));
+                PlaybackError::Proxy(ProxyError::Address)
+            })?
             .to_string();
         let default_quality = default_quality_index(&videos, media.monitor);
         let state = Arc::new(State {
@@ -115,7 +138,13 @@ impl Server {
                 thread::Builder::new()
                     .name(format!("playback-http-{index}"))
                     .spawn(move || worker(state, index))
-                    .map_err(|_| PlaybackError::Proxy(ProxyError::Worker))?,
+                    .map_err(|error| {
+                        logging::error(format!(
+                            "playback proxy failed stage=worker_spawn worker={index} {}",
+                            logging::io_error(&error)
+                        ));
+                        PlaybackError::Proxy(ProxyError::Worker)
+                    })?,
             );
         }
         let state = server.state.clone();
@@ -128,7 +157,13 @@ impl Server {
                     }
                     state.close_sockets();
                 })
-                .map_err(|_| PlaybackError::Proxy(ProxyError::Cancellation))?,
+                .map_err(|error| {
+                    logging::error(format!(
+                        "playback proxy failed stage=cancellation_spawn {}",
+                        logging::io_error(&error)
+                    ));
+                    PlaybackError::Proxy(ProxyError::Cancellation)
+                })?,
         );
         Ok(server)
     }
@@ -136,8 +171,10 @@ impl Server {
     pub(crate) fn shutdown(&mut self) {
         self.state.stop.store(true, Ordering::Release);
         self.state.close_sockets();
-        for handle in self.threads.drain(..) {
-            let _ = handle.join();
+        for (index, handle) in self.threads.drain(..).enumerate() {
+            if handle.join().is_err() {
+                logging::error(format!("playback proxy thread panicked thread={index}"));
+            }
         }
     }
 }
@@ -156,21 +193,34 @@ fn worker(state: Arc<State>, index: usize) {
                 if !address.ip().is_loopback() {
                     continue;
                 }
-                if socket
-                    .set_read_timeout(Some(Duration::from_millis(200)))
-                    .is_err()
-                    || socket
-                        .set_write_timeout(Some(Duration::from_secs(1)))
-                        .is_err()
-                {
+                if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(200))) {
+                    logging::debug(format!(
+                        "playback proxy socket failed stage=read_timeout {}",
+                        logging::io_error(&error)
+                    ));
                     continue;
                 }
-                let Ok(clone) = socket.try_clone() else {
+                if let Err(error) = socket.set_write_timeout(Some(Duration::from_secs(1))) {
+                    logging::debug(format!(
+                        "playback proxy socket failed stage=write_timeout {}",
+                        logging::io_error(&error)
+                    ));
                     continue;
+                }
+                let clone = match socket.try_clone() {
+                    Ok(clone) => clone,
+                    Err(error) => {
+                        logging::debug(format!(
+                            "playback proxy socket failed stage=clone {}",
+                            logging::io_error(&error)
+                        ));
+                        continue;
+                    }
                 };
                 if let Ok(mut sockets) = state.sockets.lock() {
                     sockets[index] = Some(clone);
                 } else {
+                    logging::error("playback proxy sockets lock poisoned");
                     return;
                 }
                 if !state.stopped() {
@@ -184,7 +234,15 @@ fn worker(state: Arc<State>, index: usize) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10))
             }
-            Err(_) => break,
+            Err(error) => {
+                if !state.stopped() {
+                    logging::error(format!(
+                        "playback proxy failed stage=accept {}",
+                        logging::io_error(&error)
+                    ));
+                }
+                break;
+            }
         }
     }
 }
@@ -216,7 +274,13 @@ fn read_request(socket: &mut TcpStream, state: &State) -> std::result::Result<Re
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(_) => return Err(400),
+            Err(error) => {
+                logging::debug(format!(
+                    "playback request failed stage=read {}",
+                    logging::io_error(&error)
+                ));
+                return Err(400);
+            }
         }
     }
 }
@@ -235,6 +299,7 @@ fn serve(socket: &mut TcpStream, state: &State) {
     let request = match read_request(socket, state) {
         Ok(request) => request,
         Err(status) => {
+            logging::debug(format!("playback request rejected status={status}"));
             local_reply(
                 socket,
                 status,

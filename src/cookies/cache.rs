@@ -16,7 +16,10 @@ use windows_sys::Win32::{
 
 use crate::{
     cookies::netscape,
-    platform::private::{protect_directory, random_token},
+    platform::{
+        logging,
+        private::{protect_directory, random_token},
+    },
 };
 
 const FILE_NAME: &str = "youtube-cookies.dpapi";
@@ -118,32 +121,83 @@ pub(crate) fn load(path: &Path, cancel: Option<&AtomicBool>) -> Option<Vec<u8>> 
         return None;
     }
     let directory = path.parent()?;
-    if protect_directory(directory, cancel).is_err() {
+    if let Err(error) = protect_directory(directory, cancel) {
+        if !matches!(error, crate::platform::private::ProtectError::Cancelled) {
+            logging::warn(format!(
+                "cookies cache load failed stage=protect reason={}",
+                error.detail()
+            ));
+        }
         return None;
     }
-    let file = File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            logging::warn(format!(
+                "cookies cache load failed stage=open {}",
+                logging::io_error(&error)
+            ));
+            return None;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            logging::warn(format!(
+                "cookies cache load failed stage=metadata {}",
+                logging::io_error(&error)
+            ));
+            return None;
+        }
+    };
     if !metadata.is_file() || metadata.len() > CIPHERTEXT_LIMIT as u64 {
+        logging::warn(format!(
+            "cookies cache load rejected reason=invalid_metadata size={} limit={CIPHERTEXT_LIMIT}",
+            metadata.len()
+        ));
         let _ = fs::remove_file(path);
         return None;
     }
     let mut ciphertext = Vec::with_capacity(metadata.len() as usize);
-    if file
+    if let Err(error) = file
         .take(CIPHERTEXT_LIMIT as u64 + 1)
         .read_to_end(&mut ciphertext)
-        .is_err()
-        || ciphertext.len() > CIPHERTEXT_LIMIT
-        || cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
     {
+        logging::warn(format!(
+            "cookies cache load failed stage=read {}",
+            logging::io_error(&error)
+        ));
         return None;
     }
-    let Ok(mut plaintext) = dpapi(&ciphertext, false) else {
-        let _ = fs::remove_file(path);
+    if ciphertext.len() > CIPHERTEXT_LIMIT {
+        logging::warn(format!(
+            "cookies cache load rejected reason=size_limit size={} limit={CIPHERTEXT_LIMIT}",
+            ciphertext.len()
+        ));
         return None;
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return None;
+    }
+    let mut plaintext = match dpapi(&ciphertext, false) {
+        Ok(plaintext) => plaintext,
+        Err(error) => {
+            logging::warn(format!(
+                "cookies cache load failed stage=decrypt reason={}",
+                logging::sanitize_untrusted(&error.to_string(), 160)
+            ));
+            let _ = fs::remove_file(path);
+            return None;
+        }
     };
+    let size = plaintext.len();
     let cookies = validate_plaintext(&plaintext, now()).map(<[u8]>::to_vec);
     plaintext.fill(0);
     if cookies.is_none() {
+        logging::debug(format!(
+            "cookies cache rejected reason=invalid_or_expired size={size}"
+        ));
         let _ = fs::remove_file(path);
     }
     cookies
@@ -165,7 +219,11 @@ pub(crate) fn forget(path: &Path) -> std::io::Result<()> {
 pub(crate) fn store(path: &Path, cookies: &[u8], cancel: Option<&AtomicBool>) -> Result<()> {
     let now = now();
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
-    if cancelled() || !validate_cookies(cookies, now) {
+    if cancelled() {
+        bail!("Cannot save an invalid or cancelled browser session");
+    }
+    if !validate_cookies(cookies, now) {
+        logging::warn("cookies cache rejected invalid snapshot");
         bail!("Cannot save an invalid or cancelled browser session");
     }
     let mut plaintext = Vec::with_capacity(16 + cookies.len());
@@ -178,31 +236,53 @@ pub(crate) fn store(path: &Path, cookies: &[u8], cancel: Option<&AtomicBool>) ->
     if cancelled() {
         bail!("Playback cancelled");
     }
-    let directory = path
-        .parent()
-        .ok_or_else(|| anyhow!("Cannot locate the remembered browser session directory"))?;
-    fs::create_dir_all(directory)?;
-    protect_directory(directory, cancel)
-        .map_err(|_| anyhow!("Cannot save the protected browser session"))?;
+    let directory = path.parent().ok_or_else(|| {
+        logging::error("cookies cache save failed stage=directory");
+        anyhow!("Cannot locate the remembered browser session directory")
+    })?;
+    if let Err(error) = fs::create_dir_all(directory) {
+        logging::error(format!(
+            "cookies cache save failed stage=create_dir {}",
+            logging::io_error(&error)
+        ));
+        return Err(error.into());
+    }
+    if let Err(error) = protect_directory(directory, cancel) {
+        if !matches!(error, crate::platform::private::ProtectError::Cancelled) {
+            logging::error(format!(
+                "cookies cache save failed stage=protect reason={}",
+                error.detail()
+            ));
+        }
+        bail!("Cannot save the protected browser session");
+    }
     let temporary = directory.join(format!("session-{}.tmp", random_token()));
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::result::Result<(), (&'static str, std::io::Error)> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temporary)?;
-        file.write_all(&ciphertext)?;
-        file.sync_all()?;
+            .open(&temporary)
+            .map_err(|error| ("create_temp", error))?;
+        file.write_all(&ciphertext)
+            .map_err(|error| ("write", error))?;
+        file.sync_all().map_err(|error| ("sync", error))?;
         drop(file);
         if cancelled() {
             let _ = fs::remove_file(&temporary);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "playback cancelled",
+            return Err((
+                "cancelled",
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "playback cancelled"),
             ));
         }
-        fs::rename(&temporary, path)
+        fs::rename(&temporary, path).map_err(|error| ("rename", error))
     })();
-    if result.is_err() {
+    if let Err((stage, error)) = result {
+        if stage != "cancelled" {
+            logging::error(format!(
+                "cookies cache save failed stage={stage} {}",
+                logging::io_error(&error)
+            ));
+        }
         let _ = fs::remove_file(temporary);
         bail!("Cannot save the protected browser session");
     }

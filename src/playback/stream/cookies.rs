@@ -13,21 +13,24 @@ use url::Url;
 use crate::{
     cookies::netscape,
     data::preferences::CookieSource,
-    platform::private::{protect_directory, random_token},
+    platform::{
+        logging,
+        private::{protect_directory, random_token},
+    },
 };
 
 use super::{check_cancel, CookieSourceError, PlaybackError};
 
 pub(super) fn cookie_source_label(source: &CookieSource) -> &'static str {
     match source {
-        CookieSource::DefaultBrowser => "the default browser",
-        CookieSource::ConnectedBrowser => "the in-app YouTube session",
-        CookieSource::Chrome => "Chrome cookies",
-        CookieSource::Edge => "Edge cookies",
-        CookieSource::Firefox => "Firefox cookies",
-        CookieSource::Brave => "Brave cookies",
-        CookieSource::File(_) => "the selected cookie file",
-        CookieSource::None => "no cookies",
+        CookieSource::DefaultBrowser => "default_browser",
+        CookieSource::ConnectedBrowser => "connected_browser",
+        CookieSource::Chrome => "chrome",
+        CookieSource::Edge => "edge",
+        CookieSource::Firefox => "firefox",
+        CookieSource::Brave => "brave",
+        CookieSource::File(_) => "file",
+        CookieSource::None => "none",
     }
 }
 
@@ -50,22 +53,48 @@ impl PrivateDirectory {
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&path)
-                .map_err(|_| CookieSourceError::PrivateDirectoryCreate)?;
+                .map_err(|error| {
+                    logging::error(format!(
+                        "playback private directory failed stage=create {}",
+                        logging::io_error(&error)
+                    ));
+                    CookieSourceError::PrivateDirectoryCreate
+                })?;
         }
         #[cfg(not(unix))]
-        fs::create_dir(&path).map_err(|_| CookieSourceError::PrivateDirectoryCreate)?;
+        fs::create_dir(&path).map_err(|error| {
+            logging::error(format!(
+                "playback private directory failed stage=create {}",
+                logging::io_error(&error)
+            ));
+            CookieSourceError::PrivateDirectoryCreate
+        })?;
         let directory = Self(path);
-        protect_directory(&directory.0, Some(cancel))?;
+        if let Err(error) = protect_directory(&directory.0, Some(cancel)) {
+            if !matches!(error, crate::platform::private::ProtectError::Cancelled) {
+                logging::error(format!(
+                    "playback private directory failed stage=protect reason={}",
+                    error.detail()
+                ));
+            }
+            return Err(error.into());
+        }
         Ok(directory)
     }
 }
 
 impl Drop for PrivateDirectory {
     fn drop(&mut self) {
-        for _ in 0..3 {
+        for attempt in 0..3 {
             match fs::remove_dir_all(&self.0) {
-                Ok(()) => break,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                Err(error) if attempt == 2 => {
+                    logging::debug(format!(
+                        "playback private directory cleanup failed {}",
+                        logging::io_error(&error)
+                    ));
+                }
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }
@@ -73,25 +102,54 @@ impl Drop for PrivateDirectory {
 }
 
 pub(super) fn read_cookie_file(path: &Path) -> Result<Vec<u8>, CookieSourceError> {
-    let file = File::open(path).map_err(|_| CookieSourceError::FileOpen)?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| CookieSourceError::FileInspect)?;
+    let file = File::open(path).map_err(|error| {
+        logging::warn(format!(
+            "cookie file failed stage=open {}",
+            logging::io_error(&error)
+        ));
+        CookieSourceError::FileOpen
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        logging::warn(format!(
+            "cookie file failed stage=metadata {}",
+            logging::io_error(&error)
+        ));
+        CookieSourceError::FileInspect
+    })?;
     if !metadata.is_file() || metadata.len() > netscape::COOKIE_LIMIT as u64 {
+        logging::warn(format!(
+            "cookie file rejected reason=not_regular_or_too_large size={} limit={}",
+            metadata.len(),
+            netscape::COOKIE_LIMIT
+        ));
         return Err(CookieSourceError::FileNotRegular);
     }
     let mut bytes = Vec::new();
     file.take(netscape::COOKIE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| CookieSourceError::FileRead)?;
+        .map_err(|error| {
+            logging::warn(format!(
+                "cookie file failed stage=read {}",
+                logging::io_error(&error)
+            ));
+            CookieSourceError::FileRead
+        })?;
     if bytes.len() > netscape::COOKIE_LIMIT {
+        logging::warn(format!(
+            "cookie file rejected reason=too_large size={} limit={}",
+            bytes.len(),
+            netscape::COOKIE_LIMIT
+        ));
         return Err(CookieSourceError::FileTooLarge);
     }
     Ok(bytes)
 }
 
 pub(super) fn parse_cookies(bytes: &[u8]) -> Result<Vec<netscape::Row<'_>>, CookieSourceError> {
-    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| CookieSourceError::FileInvalid)
+    netscape::parse(bytes, netscape::Policy::file()).map_err(|_| {
+        logging::warn("cookie file rejected reason=format");
+        CookieSourceError::FileInvalid
+    })
 }
 
 pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), CookieSourceError> {
@@ -120,6 +178,7 @@ pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), CookieSourceEr
                 |byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e),
             )
         }) {
+            logging::warn("cookies rejected reason=value_invalid");
             return Err(CookieSourceError::ValueInvalid);
         }
         let url = Url::parse(&format!(
@@ -127,7 +186,10 @@ pub(super) fn load_cookies(jar: &Jar, bytes: &[u8]) -> Result<(), CookieSourceEr
             if cookie.secure { "https" } else { "http" },
             cookie.domain
         ))
-        .map_err(|_| CookieSourceError::DomainInvalid)?;
+        .map_err(|_| {
+            logging::warn("cookies rejected reason=domain_invalid");
+            CookieSourceError::DomainInvalid
+        })?;
         let mut value = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
         if cookie.subdomains {
             value.push_str(&format!("; Domain={}", cookie.domain));

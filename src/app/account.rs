@@ -49,7 +49,7 @@ impl FeedlessApp {
                 }
                 self.workspace.session = Some(session);
                 self.page = Page::Feed;
-                logging::info("Connected to YouTube. Loading subscriptions…");
+                logging::info("account connected stage=loading_subscriptions");
                 self.error = None;
                 self.persist_cache();
                 #[cfg(windows)]
@@ -131,7 +131,7 @@ impl FeedlessApp {
             Some(message) => self.set_status(Status::Error, message),
             None => {
                 self.error = None;
-                logging::info("Signed out and cleared local app data.");
+                logging::info("account signed_out local_data=cleared");
             }
         }
     }

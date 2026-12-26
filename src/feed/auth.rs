@@ -1,4 +1,5 @@
 use super::FeedError;
+use crate::platform::{logging, net};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rand::{distributions::Alphanumeric, Rng};
 use reqwest::blocking::Client;
@@ -49,8 +50,23 @@ pub(crate) struct PendingLogin {
 pub(crate) fn begin_login(
     client_config: &OAuthClient,
 ) -> Result<(PendingLogin, String), FeedError> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| FeedError::OAuthListener)?;
-    let port = listener.local_addr()?.port();
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| {
+        logging::error(format!(
+            "oauth listener failed stage=bind addr=127.0.0.1 {}",
+            logging::io_error(&error)
+        ));
+        FeedError::OAuthListener
+    })?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| {
+            logging::error(format!(
+                "oauth listener failed stage=address {}",
+                logging::io_error(&error)
+            ));
+            FeedError::Io
+        })?
+        .port();
     let state: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
         .take(32)
@@ -63,7 +79,10 @@ pub(crate) fn begin_login(
         .collect();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth2callback");
-    let mut auth = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?;
+    let mut auth = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").map_err(|error| {
+        logging::error(format!("oauth auth url invalid error={error}"));
+        FeedError::Url
+    })?;
     auth.query_pairs_mut()
         .append_pair("client_id", &client_config.client_id)
         .append_pair("redirect_uri", &redirect_uri)
@@ -92,63 +111,125 @@ impl PendingLogin {
         cancel: Option<&AtomicBool>,
     ) -> Result<(Session, String), FeedError> {
         let listener = self.listener;
-        listener.set_nonblocking(true)?;
+        listener.set_nonblocking(true).map_err(|error| {
+            logging::error(format!(
+                "oauth listener failed stage=nonblocking {}",
+                logging::io_error(&error)
+            ));
+            FeedError::Io
+        })?;
         let deadline = Instant::now() + Duration::from_secs(180);
         let callback = loop {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return Err(FeedError::SignInCancelled);
             }
             if Instant::now() >= deadline {
+                logging::debug("oauth sign-in timed out");
                 return Err(FeedError::SignInTimeout);
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .map_err(|error| {
+                            logging::error(format!(
+                                "oauth listener failed stage=read_timeout {}",
+                                logging::io_error(&error)
+                            ));
+                            FeedError::Io
+                        })?;
                     let Ok(request) = read_callback(&mut stream) else {
                         continue;
                     };
                     let Ok(callback) = parse_callback(&request) else {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                        if let Err(error) =
+                            stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                        {
+                            logging::debug(format!(
+                                "oauth callback write failed status=404 {}",
+                                logging::io_error(&error)
+                            ));
+                        }
                         continue;
                     };
-                    let _ = stream.write_all(
+                    if let Err(error) = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nYou can return to Feedless.",
-                    );
+                    ) {
+                        logging::debug(format!(
+                            "oauth callback write failed status=200 {}",
+                            logging::io_error(&error)
+                        ));
+                    }
                     break callback;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(50));
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    logging::error(format!(
+                        "oauth listener failed stage=accept {}",
+                        logging::io_error(&error)
+                    ));
+                    return Err(FeedError::Io);
+                }
             }
         };
         if callback.state.as_deref() != Some(self.state.as_str()) {
+            logging::warn("oauth callback rejected reason=state_mismatch");
             return Err(FeedError::SignInStateMismatch);
         }
-        let code = callback.code.ok_or(FeedError::SignInRejected {
-            message: callback.error,
-        })?;
-        let token =
-            crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthToken)?
-                .post("https://oauth2.googleapis.com/token")
-                .form(&[
-                    ("client_id", client_config.client_id.as_str()),
-                    ("client_secret", client_config.client_secret.as_str()),
-                    ("code", code.as_str()),
-                    ("code_verifier", self.verifier.as_str()),
-                    ("redirect_uri", self.redirect_uri.as_str()),
-                    ("grant_type", "authorization_code"),
-                ])
-                .send()?
-                .error_for_status()?
-                .json::<TokenResponse>()?;
+        let Some(code) = callback.code else {
+            let error = callback.error;
+            match &error {
+                Some(message) => logging::debug(format!(
+                    "oauth callback rejected reason=provider_error error={}",
+                    logging::sanitize_untrusted(message, 80)
+                )),
+                None => logging::debug("oauth callback rejected reason=missing_code"),
+            }
+            return Err(FeedError::SignInRejected { message: error });
+        };
+        let token = crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthToken)
+            .map_err(|_| FeedError::Request)?
+            .post("https://oauth2.googleapis.com/token")
+            .form(&[
+                ("client_id", client_config.client_id.as_str()),
+                ("client_secret", client_config.client_secret.as_str()),
+                ("code", code.as_str()),
+                ("code_verifier", self.verifier.as_str()),
+                ("redirect_uri", self.redirect_uri.as_str()),
+                ("grant_type", "authorization_code"),
+            ])
+            .send()
+            .map_err(|error| {
+                logging::warn(format!(
+                    "oauth token exchange failed stage=request {}",
+                    net::error_detail(&error)
+                ));
+                FeedError::Request
+            })?
+            .error_for_status()
+            .map_err(|error| {
+                logging::warn(format!(
+                    "oauth token exchange failed stage=status {}",
+                    net::error_detail(&error)
+                ));
+                FeedError::Request
+            })?
+            .json::<TokenResponse>()
+            .map_err(|error| {
+                logging::warn(format!(
+                    "oauth token exchange failed stage=parse {}",
+                    net::error_detail(&error)
+                ));
+                FeedError::Request
+            })?;
         let access_token = token.access_token;
         let session = Session::new(token.refresh_token.unwrap_or_default());
-        *session
-            .access_token
-            .lock()
-            .map_err(|_| FeedError::TokenCache)? = Some((
+        *session.access_token.lock().map_err(|_| {
+            logging::error("oauth token exchange failed stage=cache_lock");
+            FeedError::TokenCache
+        })? = Some((
             access_token.clone(),
             Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
         ));
@@ -158,7 +239,13 @@ impl PendingLogin {
 
 pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String), FeedError> {
     let (pending, url) = begin_login(client_config)?;
-    webbrowser::open(&url).map_err(|_| FeedError::BrowserOpen)?;
+    webbrowser::open(&url).map_err(|error| {
+        logging::error(format!(
+            "oauth browser open failed error={}",
+            logging::sanitize_untrusted(&error.to_string(), 120)
+        ));
+        FeedError::BrowserOpen
+    })?;
     pending.wait(client_config, None)
 }
 
@@ -241,9 +328,30 @@ fn refresh_access_token(
             ("refresh_token", refresh_token),
             ("grant_type", "refresh_token"),
         ])
-        .send()?
-        .error_for_status()?
-        .json::<TokenResponse>()?;
+        .send()
+        .map_err(|error| {
+            logging::warn(format!(
+                "oauth token refresh failed stage=request {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            logging::warn(format!(
+                "oauth token refresh failed stage=status {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?
+        .json::<TokenResponse>()
+        .map_err(|error| {
+            logging::warn(format!(
+                "oauth token refresh failed stage=parse {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?;
     Ok(token)
 }
 
@@ -252,10 +360,10 @@ pub(crate) fn session_access(
     client_config: &OAuthClient,
     session: &Session,
 ) -> Result<String, FeedError> {
-    let mut cached = session
-        .access_token
-        .lock()
-        .map_err(|_| FeedError::TokenCache)?;
+    let mut cached = session.access_token.lock().map_err(|_| {
+        logging::error("oauth token cache failed stage=lock");
+        FeedError::TokenCache
+    })?;
     if let Some((token, expires_at)) = cached.as_ref() {
         if expires_at.saturating_duration_since(Instant::now()) > Duration::from_secs(60) {
             return Ok(token.clone());
@@ -269,11 +377,26 @@ pub(crate) fn session_access(
 }
 
 pub(crate) fn revoke_token(token: &str) -> Result<(), FeedError> {
-    crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthRevoke)?
+    crate::platform::net::http_client(crate::platform::net::HttpPreset::OAuthRevoke)
+        .map_err(|_| FeedError::Request)?
         .post("https://oauth2.googleapis.com/revoke")
         .form(&[("token", token)])
-        .send()?
-        .error_for_status()?;
+        .send()
+        .map_err(|error| {
+            logging::warn(format!(
+                "oauth token revoke failed stage=request {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            logging::warn(format!(
+                "oauth token revoke failed stage=status {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?;
     Ok(())
 }
 

@@ -64,7 +64,7 @@ pub(crate) fn init() {
 
     let session = open_session_file(Local::now().naive_local());
     match session {
-        Some(SessionFile {
+        Ok(SessionFile {
             path,
             file,
             removed,
@@ -75,7 +75,7 @@ pub(crate) fn init() {
                 sink.console = cfg!(debug_assertions);
             }
             if permission_error {
-                warn("could not restrict the log directory to this user: Cannot protect the private directory");
+                warn("log directory protection failed; permissions left unchanged");
             }
             info(format!(
                 "{APP_NAME} {} session log: {}",
@@ -88,11 +88,13 @@ pub(crate) fn init() {
                 ));
             }
         }
-        None => {
+        Err(reason) => {
             if let Ok(mut sink) = sink().lock() {
                 sink.console = cfg!(debug_assertions);
             }
-            warn("log file is unavailable; console logging only");
+            warn(format!(
+                "log file unavailable {reason}; console logging only"
+            ));
         }
     }
 }
@@ -104,9 +106,11 @@ struct SessionFile {
     permission_error: bool,
 }
 
-fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
-    let directory = crate::platform::storage::ensure_app_data_dir()?.join(LOG_DIRECTORY);
-    fs::create_dir_all(&directory).ok()?;
+fn open_session_file(now: NaiveDateTime) -> Result<SessionFile, String> {
+    let directory = crate::platform::storage::ensure_app_data_dir()
+        .ok_or_else(|| "stage=app_data".to_owned())?
+        .join(LOG_DIRECTORY);
+    fs::create_dir_all(&directory).map_err(|error| format!("stage=mkdir {}", io_error(&error)))?;
     let removed = prune(&directory, now);
     let permission_error = restrict(&directory).is_err();
     for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
@@ -117,8 +121,8 @@ fn open_session_file(now: NaiveDateTime) -> Option<SessionFile> {
         .create(true)
         .append(true)
         .open(&path)
-        .ok()?;
-    Some(SessionFile {
+        .map_err(|error| format!("stage=open {}", io_error(&error)))?;
+    Ok(SessionFile {
         path,
         file,
         removed,
@@ -171,6 +175,114 @@ pub(crate) fn warn(message: impl Display) {
 
 pub(crate) fn error(message: impl Display) {
     record(Level::Error, message);
+}
+
+pub(crate) fn io_error(error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => format!("kind={:?} os_code={code}", error.kind()),
+        None => format!(
+            "kind={:?} message={}",
+            error.kind(),
+            sanitize_untrusted(&error.to_string(), 120)
+        ),
+    }
+}
+
+pub(crate) fn json_error(error: &serde_json::Error) -> String {
+    format!(
+        "category={:?} line={} column={}",
+        error.classify(),
+        error.line(),
+        error.column()
+    )
+}
+
+pub(crate) fn sanitize_untrusted(text: &str, limit: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let limit = limit.max(3);
+    let mut output = String::new();
+    let mut chars = 0_usize;
+    let mut truncated = false;
+    let mut redact_next = 0_usize;
+    for (index, word) in cleaned.split_whitespace().enumerate() {
+        let word = if redact_next > 0 {
+            redact_next -= 1;
+            let lower = word.to_ascii_lowercase().trim_end_matches(':').to_owned();
+            if matches!(lower.as_str(), "bearer" | "basic" | "digest") {
+                redact_next = 1;
+            }
+            "<redacted>".to_owned()
+        } else if is_sensitive_header(word) {
+            redact_next = 1;
+            "<redacted>".to_owned()
+        } else {
+            redact_word(word)
+        };
+        if index > 0 {
+            if chars >= limit {
+                truncated = true;
+                break;
+            }
+            output.push(' ');
+            chars += 1;
+        }
+        for character in word.chars() {
+            if chars >= limit {
+                truncated = true;
+                break;
+            }
+            output.push(character);
+            chars += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        output = output.chars().take(limit - 3).collect();
+        output.push_str("...");
+    }
+    output
+}
+
+fn is_sensitive_header(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().trim_end_matches(':'),
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+    )
+}
+
+fn redact_word(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    if lower.contains("://") {
+        return "<url>".into();
+    }
+    if let Some((key, _)) = lower.split_once('=') {
+        if [
+            "cookie",
+            "token",
+            "secret",
+            "password",
+            "authorization",
+            "sapisid",
+            "sid",
+        ]
+        .iter()
+        .any(|needle| key.contains(needle))
+        {
+            return "<redacted>".into();
+        }
+    }
+    word.to_owned()
 }
 
 fn record(level: Level, message: impl Display) {
@@ -231,6 +343,20 @@ mod tests {
         );
         assert_eq!(created_at(path), Some(created));
         assert_eq!(created_at(Path::new("other.log")), None);
+    }
+
+    #[test]
+    fn sanitizer_redacts_urls_and_credentials_and_bounds_output() {
+        let text = "line1\nAuthorization: Bearer secret https://v.googlevideo.com/x?token=abc SID=secret SAPISID=other";
+        let cleaned = sanitize_untrusted(text, 200);
+        assert!(!cleaned.contains("googlevideo"));
+        assert!(!cleaned.contains("secret"));
+        assert!(!cleaned.contains("other"));
+        assert!(!cleaned.contains('\n'));
+        assert!(cleaned.contains("<url>"));
+        assert!(cleaned.contains("<redacted>"));
+        let shortened = sanitize_untrusted("abcdef", 5);
+        assert_eq!(shortened, "ab...");
     }
 
     #[test]

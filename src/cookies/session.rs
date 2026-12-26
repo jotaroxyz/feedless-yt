@@ -28,6 +28,7 @@ use super::{
     auth_window::{AuthWindow, HostWindow},
     cache, netscape,
 };
+use crate::platform::logging;
 
 pub(crate) const HOME: &str = "https://www.youtube.com/";
 const BLANK: &str = "about:blank";
@@ -160,7 +161,13 @@ pub(crate) fn forget() -> std::io::Result<()> {
         match fs::remove_dir_all(&path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if attempt == 19 => return Err(error),
+            Err(error) if attempt == 19 => {
+                logging::warn(format!(
+                    "web session forget failed {}",
+                    logging::io_error(&error)
+                ));
+                return Err(error);
+            }
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     }
@@ -171,8 +178,14 @@ pub(crate) fn serialize(cookies: &[Cookie], now: u64) -> Result<Vec<u8>, Snapsho
     let rows: Vec<_> = cookies.iter().map(row).collect();
     netscape::serialize(&rows, netscape::Policy::snapshot(now, cache::COOKIE_LIMIT)).map_err(
         |error| match error {
-            netscape::Error::Format => SnapshotError::Invalid,
-            netscape::Error::SignInRequired => SnapshotError::SignInRequired,
+            netscape::Error::Format => {
+                logging::debug("web session serialize failed reason=format");
+                SnapshotError::Invalid
+            }
+            netscape::Error::SignInRequired => {
+                logging::debug("web session serialize failed reason=sign_in_required");
+                SnapshotError::SignInRequired
+            }
         },
     )
 }
@@ -220,9 +233,20 @@ pub(crate) fn is_youtube_page(input: &str) -> bool {
 
 fn profile_directory() -> Result<PathBuf, SnapshotError> {
     let path = directory()?;
-    fs::create_dir_all(&path).map_err(|_| SnapshotError::Unavailable)?;
-    crate::platform::private::protect_directory(&path, None)
-        .map_err(|_| SnapshotError::Unavailable)?;
+    if let Err(error) = fs::create_dir_all(&path) {
+        logging::error(format!(
+            "web session profile failed stage=create {}",
+            logging::io_error(&error)
+        ));
+        return Err(SnapshotError::Unavailable);
+    }
+    if let Err(error) = crate::platform::private::protect_directory(&path, None) {
+        logging::error(format!(
+            "web session profile failed stage=protect reason={}",
+            error.detail()
+        ));
+        return Err(SnapshotError::Unavailable);
+    }
     Ok(path)
 }
 
@@ -269,7 +293,13 @@ impl View {
         .with_bounds(bounds)
         .with_visible(false)
         .build_as_child(frame)
-        .map_err(|_| SnapshotError::Unavailable)?;
+        .map_err(|error| {
+            logging::error(format!(
+                "web session view failed stage=child_build error={}",
+                logging::sanitize_untrusted(&error.to_string(), 160)
+            ));
+            SnapshotError::Unavailable
+        })?;
         Ok(Self {
             view,
             toolbar: None,
@@ -291,11 +321,15 @@ impl View {
         style: ViewStyle,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, SnapshotError> {
-        let owner = frame_hwnd(frame).ok_or(SnapshotError::Unavailable)?;
+        let owner = frame_hwnd(frame).ok_or_else(|| {
+            logging::error("web session window failed stage=owner_handle");
+            SnapshotError::Unavailable
+        })?;
         let window = AuthWindow::open(owner, title).ok_or(SnapshotError::Unavailable)?;
         let content: HostWindow = window.content();
         let toolbar_host: HostWindow = window.toolbar();
         if content.0.is_null() || toolbar_host.0.is_null() {
+            logging::error("web session window failed stage=host_handles");
             return Err(SnapshotError::Unavailable);
         }
         let mut context = WebContext::new(Some(profile_directory()?));
@@ -309,7 +343,13 @@ impl View {
         )
         .with_visible(true)
         .build(&content)
-        .map_err(|_| SnapshotError::Unavailable)?;
+        .map_err(|error| {
+            logging::error(format!(
+                "web session view failed stage=window_build error={}",
+                logging::sanitize_untrusted(&error.to_string(), 160)
+            ));
+            SnapshotError::Unavailable
+        })?;
         let environment = view.environment();
         let bar = if style.dark {
             (43, 43, 48)
@@ -349,7 +389,13 @@ impl View {
                 }
             })
             .build(&toolbar_host)
-            .map_err(|_| SnapshotError::Unavailable)?;
+            .map_err(|error| {
+                logging::error(format!(
+                    "web session view failed stage=toolbar_build error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 160)
+                ));
+                SnapshotError::Unavailable
+            })?;
         window.show();
         let _ = view.focus();
         Ok(Self {
@@ -388,7 +434,7 @@ impl View {
         }
         let sender = self.sender.clone();
         let wake = self.wake.clone();
-        let _ = toolbar.evaluate_script_with_callback(
+        if let Err(error) = toolbar.evaluate_script_with_callback(
             "typeof window.feedlessSetUrl === 'function'",
             move |result| {
                 if result.trim() == "true" {
@@ -396,7 +442,12 @@ impl View {
                     wake();
                 }
             },
-        );
+        ) {
+            logging::debug(format!(
+                "web session toolbar failed stage=probe error={}",
+                logging::sanitize_untrusted(&error.to_string(), 160)
+            ));
+        }
     }
 
     pub(crate) fn refresh_chrome(&self) {
@@ -405,18 +456,18 @@ impl View {
 
     pub(crate) fn command(&self, command: ChromeCommand) {
         let webview = self.view.webview();
-        unsafe {
+        let result = unsafe {
             match command {
-                ChromeCommand::Back => {
-                    let _ = webview.GoBack();
-                }
-                ChromeCommand::Forward => {
-                    let _ = webview.GoForward();
-                }
-                ChromeCommand::Reload => {
-                    let _ = webview.Reload();
-                }
+                ChromeCommand::Back => webview.GoBack(),
+                ChromeCommand::Forward => webview.GoForward(),
+                ChromeCommand::Reload => webview.Reload(),
             }
+        };
+        if let Err(error) = result {
+            logging::debug(format!(
+                "web session navigation failed command={command:?} error={}",
+                logging::sanitize_untrusted(&error.to_string(), 120)
+            ));
         }
         self.push_chrome();
     }
@@ -432,15 +483,33 @@ impl View {
         if !ready {
             return;
         }
-        if let Ok(argument) = serde_json::to_string(&url) {
-            let _ = toolbar.evaluate_script(&format!(
-                "window.feedlessSetUrl && window.feedlessSetUrl({argument})"
-            ));
+        match serde_json::to_string(&url) {
+            Ok(argument) => {
+                if let Err(error) = toolbar.evaluate_script(&format!(
+                    "window.feedlessSetUrl && window.feedlessSetUrl({argument})"
+                )) {
+                    logging::debug(format!(
+                        "web session toolbar failed stage=set_url error={}",
+                        logging::sanitize_untrusted(&error.to_string(), 120)
+                    ));
+                }
+            }
+            Err(error) => {
+                logging::debug(format!(
+                    "web session toolbar failed stage=encode_url {}",
+                    logging::json_error(&error)
+                ));
+            }
         }
         let (back, forward) = self.history();
-        let _ = toolbar.evaluate_script(&format!(
+        if let Err(error) = toolbar.evaluate_script(&format!(
             "window.feedlessSetNav && window.feedlessSetNav({back}, {forward})"
-        ));
+        )) {
+            logging::debug(format!(
+                "web session toolbar failed stage=set_nav error={}",
+                logging::sanitize_untrusted(&error.to_string(), 120)
+            ));
+        }
     }
 
     fn history(&self) -> (bool, bool) {
@@ -461,9 +530,13 @@ impl View {
     }
 
     pub(crate) fn load(&self, url: &str) -> Result<(), SnapshotError> {
-        self.view
-            .load_url(url)
-            .map_err(|_| SnapshotError::Unavailable)
+        self.view.load_url(url).map_err(|error| {
+            logging::warn(format!(
+                "web session load failed error={}",
+                logging::sanitize_untrusted(&error.to_string(), 160)
+            ));
+            SnapshotError::Unavailable
+        })
     }
 
     pub(crate) fn fetch_cookies(&self) -> Result<(), SnapshotError> {
@@ -472,7 +545,13 @@ impl View {
             .webview()
             .cast::<ICoreWebView2_2>()
             .and_then(|webview| unsafe { webview.CookieManager() })
-            .map_err(|_| SnapshotError::Unavailable)?;
+            .map_err(|error| {
+                logging::warn(format!(
+                    "web cookies failed stage=manager error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 120)
+                ));
+                SnapshotError::Unavailable
+            })?;
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
@@ -482,8 +561,13 @@ impl View {
             Ok(())
         }));
         let uri: Vec<u16> = COOKIE_URI.encode_utf16().chain(Some(0)).collect();
-        unsafe { manager.GetCookies(PCWSTR::from_raw(uri.as_ptr()), &handler) }
-            .map_err(|_| SnapshotError::Unavailable)
+        unsafe { manager.GetCookies(PCWSTR::from_raw(uri.as_ptr()), &handler) }.map_err(|error| {
+            logging::warn(format!(
+                "web cookies failed stage=get_cookies error={}",
+                logging::sanitize_untrusted(&error.to_string(), 120)
+            ));
+            SnapshotError::Unavailable
+        })
     }
 
     pub(crate) fn events(&self) -> Vec<ViewEvent> {
@@ -536,29 +620,60 @@ fn cookies_from(
     result: windows_core::Result<()>,
     list: Option<ICoreWebView2CookieList>,
 ) -> Result<Vec<Cookie>, SnapshotError> {
-    result.map_err(|_| SnapshotError::Unavailable)?;
-    let list = list.ok_or(SnapshotError::Unavailable)?;
+    result.map_err(|error| {
+        logging::warn(format!(
+            "web cookies failed stage=result error={}",
+            logging::sanitize_untrusted(&error.to_string(), 120)
+        ));
+        SnapshotError::Unavailable
+    })?;
+    let list = list.ok_or_else(|| {
+        logging::warn("web cookies failed stage=list");
+        SnapshotError::Unavailable
+    })?;
     let mut count = 0_u32;
-    unsafe { list.Count(&mut count) }.map_err(|_| SnapshotError::Unavailable)?;
+    unsafe { list.Count(&mut count) }.map_err(|error| {
+        logging::warn(format!(
+            "web cookies failed stage=count error={}",
+            logging::sanitize_untrusted(&error.to_string(), 120)
+        ));
+        SnapshotError::Unavailable
+    })?;
     let mut cookies = Vec::new();
     for index in 0..count {
-        let cookie =
-            unsafe { list.GetValueAtIndex(index) }.map_err(|_| SnapshotError::Unavailable)?;
-        cookies.push(cookie_data(&cookie).ok_or(SnapshotError::Unavailable)?);
+        let cookie = unsafe { list.GetValueAtIndex(index) }.map_err(|error| {
+            logging::warn(format!(
+                "web cookies failed stage=value error={}",
+                logging::sanitize_untrusted(&error.to_string(), 120)
+            ));
+            SnapshotError::Unavailable
+        })?;
+        cookies.push(cookie_data(&cookie).map_err(|reason| {
+            logging::warn(format!("web cookies failed stage=cookie_data {reason}"));
+            SnapshotError::Unavailable
+        })?);
     }
     Ok(cookies)
 }
 
-fn cookie_data(cookie: &ICoreWebView2Cookie) -> Option<Cookie> {
-    let name = text(|value| unsafe { cookie.Name(value) })?;
-    let value = text(|value| unsafe { cookie.Value(value) })?;
-    let domain = text(|value| unsafe { cookie.Domain(value) })?;
-    let path = text(|value| unsafe { cookie.Path(value) })?;
-    let secure = flag(|value| unsafe { cookie.IsSecure(value) })?;
-    let http_only = flag(|value| unsafe { cookie.IsHttpOnly(value) })?;
-    let session = flag(|value| unsafe { cookie.IsSession(value) })?;
+fn cookie_data(cookie: &ICoreWebView2Cookie) -> Result<Cookie, String> {
+    let error = |field: &'static str, error: windows_core::Error| {
+        format!(
+            "field={field} error={}",
+            logging::sanitize_untrusted(&error.to_string(), 100)
+        )
+    };
+    let name = text(|value| unsafe { cookie.Name(value) }).map_err(|e| error("name", e))?;
+    let value = text(|value| unsafe { cookie.Value(value) }).map_err(|e| error("value", e))?;
+    let domain = text(|value| unsafe { cookie.Domain(value) }).map_err(|e| error("domain", e))?;
+    let path = text(|value| unsafe { cookie.Path(value) }).map_err(|e| error("path", e))?;
+    let secure = flag(|value| unsafe { cookie.IsSecure(value) }).map_err(|e| error("secure", e))?;
+    let http_only =
+        flag(|value| unsafe { cookie.IsHttpOnly(value) }).map_err(|e| error("http_only", e))?;
+    let session =
+        flag(|value| unsafe { cookie.IsSession(value) }).map_err(|e| error("session", e))?;
     let mut expires = 0.0_f64;
-    unsafe { cookie.Expires(&mut expires) }.ok()?;
+    unsafe { cookie.Expires(&mut expires) }.map_err(|e| error("expires", e))?;
     let expires = if session {
         0
     } else if expires.is_finite() && expires > 0.0 {
@@ -566,7 +681,7 @@ fn cookie_data(cookie: &ICoreWebView2Cookie) -> Option<Cookie> {
     } else {
         0
     };
-    Some(Cookie {
+    Ok(Cookie {
         domain,
         path,
         name,
@@ -578,16 +693,16 @@ fn cookie_data(cookie: &ICoreWebView2Cookie) -> Option<Cookie> {
     })
 }
 
-fn text(call: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> Option<String> {
+fn text(call: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> windows_core::Result<String> {
     let mut value = PWSTR::null();
-    call(&mut value).ok()?;
-    Some(take_pwstr(value))
+    call(&mut value)?;
+    Ok(take_pwstr(value))
 }
 
-fn flag(call: impl FnOnce(*mut BOOL) -> windows_core::Result<()>) -> Option<bool> {
+fn flag(call: impl FnOnce(*mut BOOL) -> windows_core::Result<()>) -> windows_core::Result<bool> {
     let mut value = BOOL::default();
-    call(&mut value).ok()?;
-    Some(value.as_bool())
+    call(&mut value)?;
+    Ok(value.as_bool())
 }
 
 #[cfg(test)]

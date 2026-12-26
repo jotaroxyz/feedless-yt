@@ -8,7 +8,16 @@ use rand::{distributions::Alphanumeric, Rng};
 #[derive(Debug)]
 pub(crate) enum ProtectError {
     Cancelled,
-    Permissions,
+    Permissions { detail: String },
+}
+
+impl ProtectError {
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self::Cancelled => "cancelled".into(),
+            Self::Permissions { detail } => detail.clone(),
+        }
+    }
 }
 
 pub(crate) fn random_token() -> String {
@@ -26,7 +35,9 @@ pub(crate) fn protect_directory(
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(ProtectError::Cancelled);
     }
-    protect(path).map_err(|_| ProtectError::Permissions)
+    protect(path).map_err(|error| ProtectError::Permissions {
+        detail: crate::platform::logging::io_error(&error),
+    })
 }
 
 #[cfg(unix)]

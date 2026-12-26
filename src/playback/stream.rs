@@ -50,7 +50,6 @@ const FORBIDDEN_RETRY_DELAY: Duration = Duration::from_secs(6);
 pub(crate) struct Media {
     pub page_url: String,
     pub subscriber_count: Option<u64>,
-    pub remembered_session: bool,
     server: Server,
 }
 
@@ -95,17 +94,16 @@ pub(crate) fn resolve(
         other => other.clone(),
     };
     logging::debug(format!(
-        "resolving video {id} with {}",
+        "playback resolve video_id={id} source={}",
         cookie_source_label(&source)
     ));
     let plan = CookiePlan::create(source, &cancel)?;
     #[cfg(windows)]
     let plan = {
-        let mut plan = plan;
         plan.load_initial_cookies(options.session_path.as_deref(), &cancel)?;
         plan
     };
-    logging::debug("extracting video metadata with yt-dlp");
+    logging::debug(format!("playback extract video_id={id} stage=start"));
     let info = extract_info(id, &plan, &cancel)?;
     let (info, tracks) = extract_tracks(id, info, &plan, &cancel)?;
     serve(
@@ -123,7 +121,6 @@ struct CookiePlan {
     source: CookieSource,
     directory: Option<PrivateDirectory>,
     jar_path: Option<PathBuf>,
-    remembered_session: bool,
 }
 
 impl CookiePlan {
@@ -144,13 +141,12 @@ impl CookiePlan {
             source,
             directory,
             jar_path,
-            remembered_session: false,
         })
     }
 
     #[cfg(windows)]
     fn load_initial_cookies(
-        &mut self,
+        &self,
         session_path: Option<&Path>,
         cancel: &AtomicBool,
     ) -> Result<(), PlaybackError> {
@@ -164,10 +160,18 @@ impl CookiePlan {
                 bytes
             }
             CookieSource::ConnectedBrowser => {
-                let session_path = session_path.ok_or(CookieSourceError::SessionUnavailable)?;
+                let session_path = session_path.ok_or_else(|| {
+                    logging::debug(
+                        "playback cookies unavailable source=remembered_session reason=no_path",
+                    );
+                    CookieSourceError::SessionUnavailable
+                })?;
                 let bytes = crate::cookies::cache::load(session_path, Some(cancel))
-                    .ok_or(CookieSourceError::SessionUnavailable)?;
-                self.remembered_session = true;
+                    .ok_or_else(|| {
+                        logging::debug("playback cookies unavailable source=remembered_session reason=cache_rejected");
+                        CookieSourceError::SessionUnavailable
+                    })?;
+                logging::info("playback cookies loaded source=remembered_session");
                 bytes
             }
             _ => b"# Netscape HTTP Cookie File\n".to_vec(),
@@ -183,9 +187,20 @@ fn write_cookie_file(path: &Path, bytes: &[u8]) -> Result<(), CookieSourceError>
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|_| CookieSourceError::FileCreate)?;
-    file.write_all(bytes)
-        .map_err(|_| CookieSourceError::FileWrite)
+        .map_err(|error| {
+            logging::error(format!(
+                "cookie file write failed stage=create {}",
+                logging::io_error(&error)
+            ));
+            CookieSourceError::FileCreate
+        })?;
+    file.write_all(bytes).map_err(|error| {
+        logging::error(format!(
+            "cookie file write failed stage=write {}",
+            logging::io_error(&error)
+        ));
+        CookieSourceError::FileWrite
+    })
 }
 
 fn extract_once(
@@ -231,21 +246,39 @@ fn extract_tracks(
 ) -> Result<(VideoInfo, TrackSet), PlaybackError> {
     let tracks = selected_tracks(&info)?;
     let (info, tracks) = if needs_cookie_free_retry(&plan.source, &tracks) {
-        logging::debug("stored cookies yielded only combined formats; retrying without cookies");
+        logging::debug(format!(
+            "playback extract video_id={id} reason=no_audio_tracks action=retry_guest"
+        ));
         let directory = plan.directory.as_ref().map(|dir| dir.0.as_path());
         match extract_video_info(id, &CookieSource::None, None, directory, cancel) {
             Ok(guest) => match selected_tracks(&guest) {
                 Ok(guest_tracks) if !guest_tracks.audio.is_empty() => (guest, guest_tracks),
-                _ => (info, tracks),
+                Ok(_) => {
+                    logging::debug(format!(
+                        "playback extract video_id={id} reason=guest_no_audio action=keep_original"
+                    ));
+                    (info, tracks)
+                }
+                Err(error) => {
+                    logging::debug(format!(
+                        "playback extract video_id={id} reason=guest_tracks_invalid error={error:?}"
+                    ));
+                    (info, tracks)
+                }
             },
             Err(PlaybackError::Cancelled) => return Err(PlaybackError::Cancelled),
-            Err(_) => (info, tracks),
+            Err(error) => {
+                logging::debug(format!(
+                    "playback extract video_id={id} reason=guest_failed error={error:?}"
+                ));
+                (info, tracks)
+            }
         }
     } else {
         (info, tracks)
     };
     logging::debug(format!(
-        "selected {} video track(s), {} audio track(s), and {} subtitle track(s)",
+        "playback tracks video_id={id} video={} audio={} subtitle={}",
         tracks.videos.len(),
         tracks.audio.len(),
         tracks.subtitles.len()
@@ -265,7 +298,6 @@ fn serve(
     let CookiePlan {
         directory,
         jar_path,
-        remembered_session,
         ..
     } = plan;
     let jar = Arc::new(Jar::default());
@@ -294,7 +326,6 @@ fn serve(
     Ok(Media {
         page_url: format!("http://{}/{}/", server.state.host, server.state.token),
         subscriber_count: info.channel_follower_count,
-        remembered_session,
         server,
     })
 }
@@ -314,7 +345,13 @@ fn playback_http_client(jar: Arc<Jar>) -> Result<Client, PlaybackError> {
             }
         }))
         .build()
-        .map_err(|_| PlaybackError::Proxy(ProxyError::Networking))
+        .map_err(|error| {
+            logging::error(format!(
+                "playback http client failed client=media {}",
+                crate::platform::net::error_detail(&error)
+            ));
+            PlaybackError::Proxy(ProxyError::Networking)
+        })
 }
 
 fn subtitle_http_client() -> Result<Client, PlaybackError> {
@@ -330,7 +367,13 @@ fn subtitle_http_client() -> Result<Client, PlaybackError> {
             }
         }))
         .build()
-        .map_err(|_| PlaybackError::Proxy(ProxyError::Networking))
+        .map_err(|error| {
+            logging::error(format!(
+                "playback http client failed client=subtitle {}",
+                crate::platform::net::error_detail(&error)
+            ));
+            PlaybackError::Proxy(ProxyError::Networking)
+        })
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), PlaybackError> {

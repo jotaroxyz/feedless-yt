@@ -1,13 +1,18 @@
 use super::{ConfigKind, Result, StorageError};
 use crate::data::auth::OAuthClient;
-use crate::platform::app_id;
+use crate::platform::{app_id, logging};
 use serde::Deserialize;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
 pub(super) fn parse_client(input: &str) -> Result<OAuthClient> {
+    parse_client_for(input, None)
+}
+
+fn parse_client_for(input: &str, file: Option<&str>) -> Result<OAuthClient> {
     #[derive(Deserialize)]
     struct File {
         installed: Option<Installed>,
@@ -18,16 +23,35 @@ pub(super) fn parse_client(input: &str) -> Result<OAuthClient> {
         client_id: String,
         client_secret: String,
     }
-    let file: File = serde_json::from_str(input).map_err(|_| StorageError::ClientJson)?;
+    let context = file.unwrap_or("unknown");
+    let file: File = serde_json::from_str(input).map_err(|error| {
+        logging::error(format!(
+            "config invalid file={context} reason=json {}",
+            logging::json_error(&error)
+        ));
+        StorageError::ClientJson
+    })?;
     let value = match (file.installed, file.web) {
         (Some(installed), _) => installed,
-        (None, Some(_)) => return Err(StorageError::ClientWebApplication),
-        (None, None) => return Err(StorageError::ClientMissingBlock),
+        (None, Some(_)) => {
+            logging::error(format!(
+                "config invalid file={context} reason=web_application"
+            ));
+            return Err(StorageError::ClientWebApplication);
+        }
+        (None, None) => {
+            logging::error(format!(
+                "config invalid file={context} reason=missing_block"
+            ));
+            return Err(StorageError::ClientMissingBlock);
+        }
     };
     if value.client_id.contains("YOUR_CLIENT") || value.client_secret.contains("YOUR_CLIENT") {
+        logging::error(format!("config invalid file={context} reason=placeholder"));
         return Err(StorageError::ClientPlaceholder);
     }
     if value.client_id.trim().is_empty() || value.client_secret.trim().is_empty() {
+        logging::error(format!("config invalid file={context} reason=empty"));
         return Err(StorageError::ClientEmpty);
     }
     Ok(OAuthClient {
@@ -74,14 +98,25 @@ fn discover_beside_executable<T>(
     embedded: Option<Result<T>>,
     load: impl Fn(&Path) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
-    let executable = executable().map_err(|source| StorageError::ExecutablePath {
-        kind: file.kind,
-        source,
+    let executable = executable().map_err(|source| {
+        logging::error(format!(
+            "config discovery failed file={} stage=executable {}",
+            file.name,
+            logging::io_error(&source)
+        ));
+        StorageError::ExecutablePath {
+            kind: file.kind,
+            source,
+        }
     })?;
-    let runtime = executable
-        .parent()
-        .ok_or(StorageError::ExecutableDirectory { kind: file.kind })?
-        .join(file.name);
+    let parent = executable.parent().ok_or_else(|| {
+        logging::error(format!(
+            "config discovery failed file={} stage=directory",
+            file.name
+        ));
+        StorageError::ExecutableDirectory { kind: file.kind }
+    })?;
+    let runtime = parent.join(file.name);
     match load(&runtime)? {
         Some(value) => Ok(Some(value)),
         None => match embedded {
@@ -118,13 +153,18 @@ pub(crate) fn load_client(path: &Path) -> Result<Option<OAuthClient>> {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
+            logging::error(format!(
+                "config read failed file={} {}",
+                file_label(path),
+                logging::io_error(&source)
+            ));
             return Err(StorageError::ClientRead {
                 path: path.to_path_buf(),
                 source,
-            })
+            });
         }
     };
-    parse_client(&input)
+    parse_client_for(&input, Some(&file_label(path)))
         .map(Some)
         .map_err(|cause| StorageError::ClientParse {
             path: path.to_path_buf(),
@@ -158,18 +198,36 @@ pub(crate) fn load_discord_app_id(path: &Path) -> Result<Option<String>> {
     let input = match fs::read_to_string(path) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(StorageError::DiscordAppIdRead),
+        Err(error) => {
+            logging::error(format!(
+                "config read failed file={} {}",
+                file_label(path),
+                logging::io_error(&error)
+            ));
+            return Err(StorageError::DiscordAppIdRead);
+        }
     };
-    parse_discord_app_id(&input).map(Some)
+    parse_discord_app_id_for(&input, Some(&file_label(path))).map(Some)
 }
 
 fn validate_discord_app_id(raw: &str) -> Result<String> {
     app_id::validate(raw).ok_or(StorageError::DiscordAppIdInvalid)
 }
 
+#[cfg(test)]
 pub(super) fn parse_discord_app_id(input: &str) -> Result<String> {
-    let value: serde_json::Value =
-        serde_json::from_str(input).map_err(|_| StorageError::DiscordAppIdJson)?;
+    parse_discord_app_id_for(input, None)
+}
+
+fn parse_discord_app_id_for(input: &str, file: Option<&str>) -> Result<String> {
+    let context = file.unwrap_or("unknown");
+    let value: serde_json::Value = serde_json::from_str(input).map_err(|error| {
+        logging::error(format!(
+            "config invalid file={context} reason=json {}",
+            logging::json_error(&error)
+        ));
+        StorageError::DiscordAppIdJson
+    })?;
     let candidate = match &value {
         serde_json::Value::String(text) => Some(text.as_str()),
         serde_json::Value::Object(map) => map
@@ -178,6 +236,23 @@ pub(super) fn parse_discord_app_id(input: &str) -> Result<String> {
             .and_then(|value| value.as_str()),
         _ => None,
     }
-    .ok_or(StorageError::DiscordAppIdMissing)?;
-    validate_discord_app_id(candidate)
+    .ok_or_else(|| {
+        logging::error(format!(
+            "config invalid file={context} reason=missing_app_id"
+        ));
+        StorageError::DiscordAppIdMissing
+    })?;
+    validate_discord_app_id(candidate).inspect_err(|_| {
+        logging::error(format!(
+            "config invalid file={context} reason=invalid_app_id"
+        ));
+    })
+}
+
+fn file_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unknown");
+    logging::sanitize_untrusted(name, 80)
 }

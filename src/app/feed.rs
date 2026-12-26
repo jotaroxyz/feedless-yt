@@ -47,8 +47,9 @@ impl FeedlessApp {
             {
                 if feed.successful_channels == 0 && !selected.is_empty() {
                     logging::debug(format!(
-                        "feed refresh failed for {} selected channel(s); keeping the previous feed",
-                        selected.len()
+                        "feed refresh result=kept_previous channels={} failures={}",
+                        selected.len(),
+                        feed.failed_channels
                     ));
                     self.notice = None;
                 } else {
@@ -122,10 +123,7 @@ impl FeedlessApp {
         let cancel = CancelToken::new();
         let cancellation = cancel.shared();
         let tx = self.work.begin_feed(cancel);
-        logging::debug(format!(
-            "refreshing the feed for {} channel(s)",
-            selected.len()
-        ));
+        logging::debug(format!("feed refresh start channels={}", selected.len()));
         spawn_feed(
             self.workspace.client.clone(),
             self.workspace.session.clone(),
@@ -275,9 +273,10 @@ pub(super) fn run_metadata_operation(
     if videos.is_empty() {
         return Ok(Vec::new());
     }
-    let _guard = gate
-        .lock()
-        .map_err(|_| "metadata operation gate unavailable".to_owned())?;
+    let _guard = gate.lock().map_err(|_| {
+        logging::error("metadata operation failed stage=gate_lock reason=poisoned");
+        "metadata operation gate unavailable".to_owned()
+    })?;
     if cancelled.load(Ordering::Relaxed) {
         return Err("metadata operation cancelled".to_owned());
     }
@@ -293,7 +292,6 @@ pub(super) fn run_metadata_operation(
 }
 
 pub(super) fn data_api_client() -> Result<Client, FeedError> {
-    Ok(crate::platform::net::http_client(
-        crate::platform::net::HttpPreset::DataApi,
-    )?)
+    crate::platform::net::http_client(crate::platform::net::HttpPreset::DataApi)
+        .map_err(|_| FeedError::Request)
 }

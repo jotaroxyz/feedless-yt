@@ -8,7 +8,7 @@ use reqwest::header::HeaderMap;
 use tiny_http::{HTTPVersion, Header, Response, StatusCode};
 
 use crate::cookies::netscape::header_token;
-use crate::platform::logging;
+use crate::platform::{logging, net};
 
 use super::super::tracks::Stream;
 use super::super::{FORBIDDEN_RETRY_DELAY, HEADER_LIMIT};
@@ -155,7 +155,7 @@ fn content_range(value: &str) -> Option<(u64, u64, u64)> {
 pub(super) fn upstream_headers(
     status: u16,
     source: &HeaderMap,
-) -> Option<(Vec<Header>, Option<usize>)> {
+) -> std::result::Result<(Vec<Header>, Option<usize>), &'static str> {
     for name in [
         "content-length",
         "transfer-encoding",
@@ -167,53 +167,61 @@ pub(super) fn upstream_headers(
         "last-modified",
     ] {
         if source.get_all(name).iter().count() > 1 {
-            return None;
+            return Err("duplicate_header");
         }
     }
     if source
         .get(reqwest::header::CONTENT_ENCODING)
         .is_some_and(|value| value != "identity")
     {
-        return None;
+        return Err("content_encoding");
     }
     let length = match source.get(reqwest::header::CONTENT_LENGTH) {
-        Some(value) => Some(usize::try_from(decimal(value.to_str().ok()?)?).ok()?),
+        Some(value) => Some(
+            usize::try_from(
+                decimal(value.to_str().map_err(|_| "content_length")?).ok_or("content_length")?,
+            )
+            .map_err(|_| "content_length")?,
+        ),
         None => None,
     };
     let chunked = source
         .get(reqwest::header::TRANSFER_ENCODING)
         .is_some_and(|value| value == "chunked");
     if length.is_some() && source.contains_key(reqwest::header::TRANSFER_ENCODING) {
-        return None;
+        return Err("transfer_encoding");
     }
     if status != 416 && length.is_none() && !chunked {
-        return None;
+        return Err("length_missing");
     }
     if status == 206 {
-        let (start, end, _) =
-            content_range(source.get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?)?;
+        let range = source
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range)
+            .ok_or("content_range")?;
+        let (start, end, _) = range;
         if length.is_some_and(|length| length as u64 != end - start + 1) {
-            return None;
+            return Err("content_range_length");
         }
     } else if status == 416 {
-        decimal(
-            source
-                .get(reqwest::header::CONTENT_RANGE)?
-                .to_str()
-                .ok()?
-                .strip_prefix("bytes */")?,
-        )?;
+        let total = source
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("bytes */"))
+            .and_then(decimal)
+            .ok_or("content_range")?;
+        let _ = total;
     } else if source.contains_key(reqwest::header::CONTENT_RANGE) {
-        return None;
+        return Err("content_range");
     }
     if status != 416 {
         let mime = source
-            .get(reqwest::header::CONTENT_TYPE)?
-            .to_str()
-            .ok()?
-            .split(';')
-            .next()?
-            .trim();
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(str::trim)
+            .ok_or("content_type")?;
         if !matches!(
             mime,
             "video/mp4"
@@ -223,7 +231,7 @@ pub(super) fn upstream_headers(
                 | "audio/ogg"
                 | "application/octet-stream"
         ) {
-            return None;
+            return Err("content_type");
         }
     }
     let mut headers = Vec::new();
@@ -235,14 +243,14 @@ pub(super) fn upstream_headers(
         "last-modified",
     ] {
         if let Some(value) = source.get(name) {
-            let value = value.to_str().ok()?;
+            let value = value.to_str().map_err(|_| "header_value")?;
             if value.len() > 2048 || !value.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                return None;
+                return Err("header_value");
             }
             headers.push(header(name, value));
         }
     }
-    Some((headers, length))
+    Ok((headers, length))
 }
 
 pub(super) fn upstream_range(range: Option<&str>) -> String {
@@ -277,22 +285,6 @@ fn upstream_request(state: &State, stream: &Stream, request: &Request) -> reqwes
     )
 }
 
-pub(super) fn request_failure_kind(error: &reqwest::Error) -> &'static str {
-    if error.is_timeout() {
-        "timeout"
-    } else if error.is_connect() {
-        "connect"
-    } else if error.is_redirect() {
-        "redirect"
-    } else if error.is_decode() {
-        "decode"
-    } else if error.is_body() {
-        "body"
-    } else {
-        "request"
-    }
-}
-
 pub(super) fn send_upstream(
     state: &State,
     stream: &Stream,
@@ -303,8 +295,8 @@ pub(super) fn send_upstream(
         .block_on(upstream_request(state, stream, request).send());
     if let Err(error) = &response {
         logging::debug(format!(
-            "playback upstream request failed: {}",
-            request_failure_kind(error)
+            "playback upstream request failed {}",
+            net::error_detail(error)
         ));
     }
     response
@@ -316,22 +308,25 @@ pub(super) fn send_upstream_forbidden_retry(
     request: &Request,
     response: reqwest::Response,
 ) -> io::Result<reqwest::Response> {
-    let as_io = |error: reqwest::Error| io::Error::other(error.to_string());
+    let as_io = |_error: reqwest::Error| io::Error::other("Playback upstream request failed");
     if response.status() != reqwest::StatusCode::FORBIDDEN {
         return Ok(response);
     }
-    logging::debug("playback upstream returned 403; retrying immediately");
+    logging::debug("playback upstream status=403 action=retry_immediate");
     drop(response);
     let response = send_upstream(state, stream, request).map_err(as_io)?;
     if response.status() != reqwest::StatusCode::FORBIDDEN {
         return Ok(response);
     }
-    logging::debug("playback upstream returned 403; retrying after cooldown");
+    logging::debug(format!(
+        "playback upstream status=403 action=retry_cooldown delay_secs={}",
+        FORBIDDEN_RETRY_DELAY.as_secs()
+    ));
     drop(response);
     wait_for_forbidden_retry(state)?;
     let response = send_upstream(state, stream, request).map_err(as_io)?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
-        logging::debug("playback upstream returned 403 after retries");
+        logging::debug("playback upstream status=403 action=give_up");
     }
     Ok(response)
 }

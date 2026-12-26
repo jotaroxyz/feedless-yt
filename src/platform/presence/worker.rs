@@ -30,7 +30,16 @@ pub(crate) struct Handle {
 impl Handle {
     pub(crate) fn new(client_id: String) -> Self {
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || run_worker(rx, client_id));
+        thread::Builder::new()
+            .name("presence-worker".into())
+            .spawn(move || run_worker(rx, client_id))
+            .map_err(|error| {
+                crate::platform::logging::error(format!(
+                    "presence worker spawn failed {}",
+                    crate::platform::logging::io_error(&error)
+                ));
+            })
+            .ok();
         Self { tx }
     }
 
@@ -55,6 +64,7 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
     let mut nonce: u64 = 1;
     let mut backoff_ms: u64 = 250;
     let mut next_attempt = Instant::now();
+    let mut failure_logged = false;
 
     loop {
         match rx.recv_timeout(Duration::from_millis(15)) {
@@ -95,13 +105,20 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
 
         if connection.is_none() && Instant::now() >= next_attempt {
             match try_connect(&client_id, &rx, &mut desired, &mut dirty) {
-                Some(conn) => {
+                Ok(conn) => {
                     connection = Some(conn);
                     sent = None;
                     backoff_ms = 250;
-                    crate::platform::logging::debug("Discord presence: connected");
+                    failure_logged = false;
+                    crate::platform::logging::debug("presence worker connected");
                 }
-                None => {
+                Err(reason) => {
+                    if !failure_logged {
+                        crate::platform::logging::debug(format!(
+                            "presence worker connect failed {reason}"
+                        ));
+                        failure_logged = true;
+                    }
                     next_attempt = Instant::now() + Duration::from_millis(backoff_ms);
                     backoff_ms = (backoff_ms * 2).min(30_000);
                 }
@@ -123,11 +140,23 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
         }
         let payload = set_activity_json(pid, desired.as_ref(), nonce);
         nonce += 1;
-        if conn
-            .writer
-            .lock()
-            .is_ok_and(|mut stream| write_frame(&mut *stream, OP_FRAME, payload.as_bytes()).is_ok())
-        {
+        let sent_ok = match conn.writer.lock() {
+            Ok(mut stream) => match write_frame(&mut *stream, OP_FRAME, payload.as_bytes()) {
+                Ok(()) => true,
+                Err(error) => {
+                    crate::platform::logging::debug(format!(
+                        "presence worker failed stage=write {}",
+                        crate::platform::logging::io_error(&error)
+                    ));
+                    false
+                }
+            },
+            Err(_) => {
+                crate::platform::logging::debug("presence worker failed stage=writer_lock");
+                false
+            }
+        };
+        if sent_ok {
             sent = Some(desired.clone());
             dirty = false;
             last_send = Some(Instant::now());
@@ -135,7 +164,7 @@ fn run_worker(rx: Receiver<Option<Activity>>, client_id: String) {
             conn.dead.store(true, Ordering::Relaxed);
         }
     }
-    crate::platform::logging::debug("Discord presence: stopped");
+    crate::platform::logging::debug("presence worker stopped");
 }
 
 fn try_connect(
@@ -143,13 +172,28 @@ fn try_connect(
     rx: &Receiver<Option<Activity>>,
     desired: &mut Option<Activity>,
     dirty: &mut bool,
-) -> Option<Connection> {
+) -> Result<Connection, String> {
+    let mut failure = "stage=connect reason=no_pipe".to_owned();
     for index in 0..10 {
-        let Ok(stream) = connect_pipe(index) else {
-            continue;
+        let stream = match connect_pipe(index) {
+            Ok(stream) => stream,
+            Err(error) => {
+                failure = format!(
+                    "stage=connect pipe={index} {}",
+                    crate::platform::logging::io_error(&error)
+                );
+                continue;
+            }
         };
-        let Ok(reader) = clone_stream(&stream) else {
-            continue;
+        let reader = match clone_stream(&stream) {
+            Ok(reader) => reader,
+            Err(error) => {
+                failure = format!(
+                    "stage=clone pipe={index} {}",
+                    crate::platform::logging::io_error(&error)
+                );
+                continue;
+            }
         };
         let writer = Arc::new(Mutex::new(stream));
         let ready = Arc::new(AtomicBool::new(false));
@@ -175,16 +219,19 @@ fn try_connect(
         };
         {
             let Ok(mut stream) = writer.lock() else {
+                failure = format!("stage=writer_lock pipe={index}");
                 abort(&writer, &dead, &cancel);
                 continue;
             };
-            if write_frame(
+            if let Err(error) = write_frame(
                 &mut *stream,
                 OP_HANDSHAKE,
                 handshake_json(client_id).as_bytes(),
-            )
-            .is_err()
-            {
+            ) {
+                failure = format!(
+                    "stage=handshake_write pipe={index} {}",
+                    crate::platform::logging::io_error(&error)
+                );
                 drop(stream);
                 abort(&writer, &dead, &cancel);
                 continue;
@@ -206,14 +253,22 @@ fn try_connect(
             thread::sleep(Duration::from_millis(10));
         }
         if succeeded {
-            return Some(Connection {
+            return Ok(Connection {
                 writer,
                 ready,
                 dead,
                 cancel,
             });
         }
+        failure = format!(
+            "stage=handshake pipe={index} reason={}",
+            if dead.load(Ordering::Relaxed) {
+                "closed"
+            } else {
+                "timeout"
+            }
+        );
         abort(&writer, &dead, &cancel);
     }
-    None
+    Err(failure)
 }

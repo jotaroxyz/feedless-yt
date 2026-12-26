@@ -18,25 +18,7 @@ pub(crate) enum FeedError {
     SubscriptionMissingChannelId,
     SubscriptionsPageToken,
     MetadataCancelled,
-    Io(std::io::Error),
-    Request(reqwest::Error),
-    Url(url::ParseError),
-}
-
-impl From<std::io::Error> for FeedError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<reqwest::Error> for FeedError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Request(error)
-    }
-}
-
-impl From<url::ParseError> for FeedError {
-    fn from(error: url::ParseError) -> Self {
-        Self::Url(error)
-    }
+    Io,
+    Request,
+    Url,
 }

@@ -169,13 +169,13 @@ fn upstream_ranges_preserve_status_headers_and_reject_ambiguous_framing() {
     assert!(!safe
         .iter()
         .any(|h| h.field.equiv("set-cookie") || h.field.equiv("location")));
-    assert!(upstream_headers(200, &headers).is_none());
+    assert!(upstream_headers(200, &headers).is_err());
     headers.insert("content-length", HeaderValue::from_static("11"));
-    assert!(upstream_headers(206, &headers).is_none());
+    assert!(upstream_headers(206, &headers).is_err());
     headers.remove("content-length");
-    assert!(upstream_headers(206, &headers).is_none());
+    assert!(upstream_headers(206, &headers).is_err());
     headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
-    assert!(upstream_headers(206, &headers).is_some());
+    assert!(upstream_headers(206, &headers).is_ok());
     headers.insert("content-range", HeaderValue::from_static("bytes */100"));
     let (safe, _) = upstream_headers(416, &headers).unwrap();
     let output = wire(416, false, safe, b"", Some(0));

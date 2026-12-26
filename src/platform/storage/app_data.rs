@@ -1,5 +1,6 @@
 use super::{Result, StorageError};
 use crate::data::{model::LocalState, preferences::Preferences};
+use crate::platform::logging;
 use serde::Serialize;
 use std::{
     fs,
@@ -20,8 +21,17 @@ pub(crate) fn app_data_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn ensure_app_data_dir() -> Option<PathBuf> {
-    let directory = app_data_dir()?;
-    fs::create_dir_all(&directory).ok()?;
+    let Some(directory) = app_data_dir() else {
+        logging::warn("app data directory unavailable stage=resolve");
+        return None;
+    };
+    if let Err(error) = fs::create_dir_all(&directory) {
+        logging::error(format!(
+            "app data directory unavailable stage=create {}",
+            logging::io_error(&error)
+        ));
+        return None;
+    }
     Some(directory)
 }
 
@@ -52,22 +62,63 @@ pub(crate) fn load_preferences(state_path: &Option<PathBuf>) -> Result<Preferenc
 
 fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            logging::error(format!(
+                "app data read failed file={} stage=parse {}",
+                file_label(path),
+                logging::json_error(&error)
+            ));
+            error.into()
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(error.into()),
+        Err(error) => {
+            logging::error(format!(
+                "app data read failed file={} stage=read {}",
+                file_label(path),
+                logging::io_error(&error)
+            ));
+            Err(error.into())
+        }
     }
 }
 
 pub(crate) fn save_json(path: &Path, state: &impl Serialize) -> Result<()> {
     if path.as_os_str().is_empty() {
+        logging::error("app data save failed file=none stage=path reason=empty");
         return Err(StorageError::AppDataMissing);
     }
+    let label = file_label(path);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        if let Err(error) = fs::create_dir_all(parent) {
+            logging::error(format!(
+                "app data save failed file={label} stage=create_dir {}",
+                logging::io_error(&error)
+            ));
+            return Err(error.into());
+        }
     }
+    let bytes = serde_json::to_vec_pretty(state).map_err(|error| {
+        logging::error(format!(
+            "app data save failed file={label} stage=serialize {}",
+            logging::json_error(&error)
+        ));
+        StorageError::from(error)
+    })?;
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(state)?)?;
-    fs::rename(temporary, path)?;
+    if let Err(error) = fs::write(&temporary, bytes) {
+        logging::error(format!(
+            "app data save failed file={label} stage=write {}",
+            logging::io_error(&error)
+        ));
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(temporary, path) {
+        logging::error(format!(
+            "app data save failed file={label} stage=rename {}",
+            logging::io_error(&error)
+        ));
+        return Err(error.into());
+    }
     Ok(())
 }
 pub(crate) fn clear_local_data(state_path: &Path) -> std::io::Result<()> {
@@ -81,9 +132,24 @@ pub(crate) fn clear_local_data(state_path: &Path) -> std::io::Result<()> {
         preferences.clone(),
         preferences.with_extension("tmp"),
     ] {
-        remove_if_exists(&path)?;
+        if let Err(error) = remove_if_exists(&path) {
+            logging::error(format!(
+                "local data remove failed file={} {}",
+                file_label(&path),
+                logging::io_error(&error)
+            ));
+            return Err(error);
+        }
     }
     Ok(())
+}
+
+fn file_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unknown");
+    logging::sanitize_untrusted(name, 80)
 }
 
 fn remove_if_exists(path: &Path) -> std::io::Result<()> {

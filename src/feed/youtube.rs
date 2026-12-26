@@ -2,6 +2,7 @@ use super::FeedError;
 use crate::data::model::{
     parse_iso_duration, valid_channel_id, Profile, Subscription, Video, VideoMetadata,
 };
+use crate::platform::{logging, net};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::{
@@ -12,22 +13,45 @@ use std::{
 fn auth_get(
     client: &Client,
     access_token: &str,
+    operation: &'static str,
     endpoint: &str,
     params: &[(&str, String)],
 ) -> Result<serde_json::Value, FeedError> {
-    Ok(client
+    client
         .get(endpoint)
         .bearer_auth(access_token)
         .query(params)
-        .send()?
-        .error_for_status()?
-        .json()?)
+        .send()
+        .map_err(|error| {
+            logging::warn(format!(
+                "data api request failed operation={operation} stage=send {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            logging::warn(format!(
+                "data api request failed operation={operation} stage=status {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })?
+        .json()
+        .map_err(|error| {
+            logging::warn(format!(
+                "data api request failed operation={operation} stage=parse {}",
+                net::error_detail(&error)
+            ));
+            FeedError::Request
+        })
 }
 
 pub(crate) fn fetch_profile(client: &Client, access_token: &str) -> Result<Profile, FeedError> {
     let data = auth_get(
         client,
         access_token,
+        "profile",
         "https://www.googleapis.com/youtube/v3/channels",
         &[("part", "snippet".into()), ("mine", "true".into())],
     )?;
@@ -94,43 +118,55 @@ struct SubscriptionItem {
     content_details: Option<SubscriptionResource>,
 }
 
-fn subscription_object(
-    value: &serde_json::Value,
-) -> Result<&serde_json::Map<String, serde_json::Value>, FeedError> {
-    value.as_object().ok_or(FeedError::SubscriptionsShape)
+fn subscription_object<'a>(
+    value: &'a serde_json::Value,
+    context: &'static str,
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, FeedError> {
+    value.as_object().ok_or_else(|| {
+        logging::warn(format!(
+            "subscriptions response invalid reason=shape context={context}"
+        ));
+        FeedError::SubscriptionsShape
+    })
 }
 
 fn parse_subscriptions_page(value: serde_json::Value) -> Result<SubscriptionsPage, FeedError> {
-    let data = subscription_object(&value)?;
+    let data = subscription_object(&value, "root")?;
     if let Some(info) = data.get("pageInfo").filter(|info| !info.is_null()) {
-        subscription_object(info)?;
+        subscription_object(info, "page_info")?;
     }
     if let Some(items) = data.get("items").and_then(serde_json::Value::as_array) {
         for item in items {
-            let item = subscription_object(item)?;
+            let item = subscription_object(item, "item")?;
             if let Some(details) = item
                 .get("contentDetails")
                 .filter(|details| !details.is_null())
             {
-                subscription_object(details)?;
+                subscription_object(details, "content_details")?;
             }
             if let Some(snippet) = item.get("snippet") {
-                let snippet = subscription_object(snippet)?;
+                let snippet = subscription_object(snippet, "snippet")?;
                 if let Some(resource) = snippet
                     .get("resourceId")
                     .filter(|resource| !resource.is_null())
                 {
-                    subscription_object(resource)?;
+                    subscription_object(resource, "resource_id")?;
                 }
                 if let Some(thumbnails) = snippet.get("thumbnails") {
-                    for thumbnail in subscription_object(thumbnails)?.values() {
-                        subscription_object(thumbnail)?;
+                    for thumbnail in subscription_object(thumbnails, "thumbnails")?.values() {
+                        subscription_object(thumbnail, "thumbnail")?;
                     }
                 }
             }
         }
     }
-    serde_json::from_value(value).map_err(|_| FeedError::SubscriptionsInvalid)
+    serde_json::from_value(value).map_err(|error| {
+        logging::warn(format!(
+            "subscriptions response invalid reason=deserialize {}",
+            logging::json_error(&error)
+        ));
+        FeedError::SubscriptionsInvalid
+    })
 }
 
 pub(crate) fn fetch_subscriptions(
@@ -141,6 +177,7 @@ pub(crate) fn fetch_subscriptions(
         auth_get(
             client,
             access_token,
+            "subscriptions",
             "https://www.googleapis.com/youtube/v3/subscriptions",
             params,
         )
@@ -174,7 +211,10 @@ pub(crate) fn fetch_subscriptions_with(
             {
                 Vec::new()
             }
-            None => return Err(FeedError::SubscriptionsMissingItems),
+            None => {
+                logging::warn("subscriptions response invalid reason=missing_items");
+                return Err(FeedError::SubscriptionsMissingItems);
+            }
         };
         for item in items {
             let resource = item.snippet.resource_id.and_then(|id| id.channel_id);
@@ -184,11 +224,13 @@ pub(crate) fn fetch_subscriptions_with(
                 .chain(content.iter())
                 .any(|id| !valid_channel_id(id))
             {
+                logging::warn("subscriptions response invalid reason=invalid_channel_id");
                 return Err(FeedError::SubscriptionInvalidChannelId);
             }
-            let channel_id = resource
-                .or(content)
-                .ok_or(FeedError::SubscriptionMissingChannelId)?;
+            let channel_id = resource.or(content).ok_or_else(|| {
+                logging::warn("subscriptions response invalid reason=missing_channel_id");
+                FeedError::SubscriptionMissingChannelId
+            })?;
             result.push(Subscription {
                 channel_id,
                 title: item
@@ -206,7 +248,12 @@ pub(crate) fn fetch_subscriptions_with(
         let Some(next) = data.next_page_token else {
             break;
         };
-        if next.trim().is_empty() || !seen.insert(next.clone()) {
+        if next.trim().is_empty() {
+            logging::warn("subscriptions response invalid reason=empty_page_token");
+            return Err(FeedError::SubscriptionsPageToken);
+        }
+        if !seen.insert(next.clone()) {
+            logging::warn("subscriptions response invalid reason=repeated_page_token");
             return Err(FeedError::SubscriptionsPageToken);
         }
         page = Some(next);
@@ -224,6 +271,7 @@ pub(crate) fn fetch_video_metadata(
         auth_get(
             client,
             access_token,
+            "video_metadata",
             "https://www.googleapis.com/youtube/v3/videos",
             params,
         )

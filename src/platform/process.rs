@@ -89,6 +89,7 @@ impl Drop for OwnedChild {
 
 use std::{
     io::{self, Read},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -98,6 +99,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::platform::logging;
 use anyhow::Result;
 
 #[derive(Debug)]
@@ -168,30 +170,66 @@ pub(crate) fn capture(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut process = OwnedChild::spawn(command).map_err(|_| CommandError::Start)?;
-    let stdout = process
-        .child
-        .stdout
-        .take()
-        .ok_or(CommandError::OutputPipe)?;
-    let stderr = process.child.stderr.take().ok_or(CommandError::ErrorPipe)?;
+    let program = program_name(command);
+    let mut process = match OwnedChild::spawn(command) {
+        Ok(process) => process,
+        Err(error) => {
+            logging::error(format!(
+                "process failed program={program} stage=spawn reason={}",
+                logging::sanitize_untrusted(&format!("{error:#}"), 160)
+            ));
+            return Err(CommandError::Start);
+        }
+    };
+    let stdout = match process.child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            logging::error(format!(
+                "process failed program={program} stage=stdout_pipe"
+            ));
+            return Err(CommandError::OutputPipe);
+        }
+    };
+    let stderr = match process.child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            logging::error(format!(
+                "process failed program={program} stage=stderr_pipe"
+            ));
+            return Err(CommandError::ErrorPipe);
+        }
+    };
     let overflow = Arc::new(AtomicBool::new(false));
     let flag = overflow.clone();
     let out = thread::Builder::new()
         .name("process-stdout".into())
         .spawn(move || drain(stdout, stdout_limit, flag));
-    let Ok(out) = out else {
-        let _ = process.terminate();
-        return Err(CommandError::OutputReader);
+    let out = match out {
+        Ok(thread) => thread,
+        Err(error) => {
+            logging::error(format!(
+                "process failed program={program} stage=stdout_reader {}",
+                logging::io_error(&error)
+            ));
+            let _ = process.terminate();
+            return Err(CommandError::OutputReader);
+        }
     };
     let flag = overflow.clone();
     let err = thread::Builder::new()
         .name("process-stderr".into())
         .spawn(move || drain(stderr, stderr_limit, flag));
-    let Ok(err) = err else {
-        let _ = process.terminate();
-        let _ = out.join();
-        return Err(CommandError::ErrorReader);
+    let err = match err {
+        Ok(thread) => thread,
+        Err(error) => {
+            logging::error(format!(
+                "process failed program={program} stage=stderr_reader {}",
+                logging::io_error(&error)
+            ));
+            let _ = process.terminate();
+            let _ = out.join();
+            return Err(CommandError::ErrorReader);
+        }
     };
     let deadline = Instant::now() + timeout;
     let result = loop {
@@ -199,29 +237,71 @@ pub(crate) fn capture(
             break Err(CommandError::Cancelled);
         }
         if overflow.load(Ordering::Acquire) {
+            logging::warn(format!(
+                "process failed program={program} stage=output_limit stdout_limit={stdout_limit} stderr_limit={stderr_limit}"
+            ));
             break Err(CommandError::OutputLimit);
         }
         if Instant::now() >= deadline {
+            logging::warn(format!(
+                "process failed program={program} stage=timeout timeout_secs={}",
+                timeout.as_secs()
+            ));
             break Err(CommandError::Timeout);
         }
         match process.child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
             Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => break Err(CommandError::Wait),
+            Err(error) => {
+                logging::error(format!(
+                    "process failed program={program} stage=wait {}",
+                    logging::io_error(&error)
+                ));
+                break Err(CommandError::Wait);
+            }
         }
     };
-    let _ = process.terminate();
+    if let Err(error) = process.terminate() {
+        logging::debug(format!(
+            "process terminate failed program={program} {}",
+            logging::sanitize_untrusted(&error.to_string(), 160)
+        ));
+    }
     let stdout = out.join();
     let stderr = err.join();
     let success = result?;
-    let stdout = stdout
-        .ok()
-        .and_then(|r| r.ok())
-        .ok_or(CommandError::UnreadableOutput)?;
-    let stderr = stderr
-        .ok()
-        .and_then(|r| r.ok())
-        .ok_or(CommandError::UnreadableErrors)?;
+    let stdout = match stdout {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            logging::error(format!(
+                "process failed program={program} stage=stdout_drain {}",
+                logging::io_error(&error)
+            ));
+            return Err(CommandError::UnreadableOutput);
+        }
+        Err(_) => {
+            logging::error(format!(
+                "process failed program={program} stage=stdout_reader_panic"
+            ));
+            return Err(CommandError::UnreadableOutput);
+        }
+    };
+    let stderr = match stderr {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            logging::error(format!(
+                "process failed program={program} stage=stderr_drain {}",
+                logging::io_error(&error)
+            ));
+            return Err(CommandError::UnreadableErrors);
+        }
+        Err(_) => {
+            logging::error(format!(
+                "process failed program={program} stage=stderr_reader_panic"
+            ));
+            return Err(CommandError::UnreadableErrors);
+        }
+    };
     if cancel.load(Ordering::Acquire) {
         return Err(CommandError::Cancelled);
     }
@@ -230,6 +310,15 @@ pub(crate) fn capture(
         stderr,
         success,
     })
+}
+
+fn program_name(command: &Command) -> String {
+    let program = command.get_program().to_string_lossy();
+    let name = Path::new(program.as_ref())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("helper");
+    logging::sanitize_untrusted(name, 80)
 }
 
 #[cfg(windows)]

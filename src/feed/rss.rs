@@ -1,5 +1,6 @@
 use crate::data::model::{sort_videos, valid_channel_id, validate_video_id, Video};
-use anyhow::{anyhow, Context, Result};
+use crate::platform::{logging, net};
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use quick_xml::{
     escape::unescape,
@@ -26,9 +27,8 @@ pub(crate) struct FeedResult {
 }
 
 pub(crate) fn feed_client() -> Result<Client, crate::feed::FeedError> {
-    Ok(crate::platform::net::http_client(
-        crate::platform::net::HttpPreset::Feed,
-    )?)
+    crate::platform::net::http_client(crate::platform::net::HttpPreset::Feed)
+        .map_err(|_| crate::feed::FeedError::Request)
 }
 
 pub(crate) fn fetch_feed(
@@ -50,13 +50,17 @@ fn fetch_grouped(
             break;
         }
         results.extend(thread::scope(|scope| {
-            let workers: Vec<_> = group.iter().map(|id| scope.spawn(|| fetch(id))).collect();
+            let workers: Vec<_> = group
+                .iter()
+                .map(|id| (id, scope.spawn(|| fetch(id))))
+                .collect();
             workers
                 .into_iter()
-                .map(|worker| {
-                    worker
-                        .join()
-                        .unwrap_or_else(|_| Err(anyhow!("feed worker failed")))
+                .map(|(channel_id, worker)| {
+                    worker.join().unwrap_or_else(|_| {
+                        logging::error(format!("feed worker panicked channel_id={channel_id}"));
+                        Err(anyhow!("feed worker failed"))
+                    })
                 })
                 .collect::<Vec<_>>()
         }));
@@ -76,27 +80,70 @@ fn channel_feed_url(channel_id: &str) -> Result<Url> {
 }
 
 fn fetch_channel(client: &Client, channel_id: &str) -> Result<Vec<Video>> {
+    let url = channel_feed_url(channel_id).inspect_err(|error| {
+        logging::warn(format!(
+            "feed channel failed channel_id={channel_id} stage=url reason={}",
+            logging::sanitize_untrusted(&error.to_string(), 120)
+        ));
+    })?;
     let response = client
-        .get(channel_feed_url(channel_id)?)
-        .send()?
-        .error_for_status()?;
-    if response
+        .get(url)
+        .send()
+        .map_err(|error| {
+            logging::warn(format!(
+                "feed channel failed channel_id={channel_id} stage=send {}",
+                net::error_detail(&error)
+            ));
+            anyhow!(error)
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            logging::warn(format!(
+                "feed channel failed channel_id={channel_id} stage=status {}",
+                net::error_detail(&error)
+            ));
+            anyhow!(error)
+        })?;
+    if let Some(length) = response
         .content_length()
-        .is_some_and(|length| length > MAX_BODY as u64)
+        .filter(|length| *length > MAX_BODY as u64)
     {
+        logging::warn(format!(
+            "feed channel failed channel_id={channel_id} stage=size length={length} limit={MAX_BODY}"
+        ));
         return Err(anyhow!("feed response exceeds size limit"));
     }
     let mut body = Vec::new();
     response
         .take((MAX_BODY + 1) as u64)
-        .read_to_end(&mut body)?;
+        .read_to_end(&mut body)
+        .map_err(|error| {
+            logging::warn(format!(
+                "feed channel failed channel_id={channel_id} stage=read {}",
+                logging::io_error(&error)
+            ));
+            anyhow!(error)
+        })?;
     if body.len() > MAX_BODY {
+        logging::warn(format!(
+            "feed channel failed channel_id={channel_id} stage=size length={} limit={MAX_BODY}",
+            body.len()
+        ));
         return Err(anyhow!("feed response exceeds size limit"));
     }
-    parse_feed(
-        std::str::from_utf8(&body).context("feed response is not UTF-8")?,
-        channel_id,
-    )
+    let text = std::str::from_utf8(&body).map_err(|error| {
+        logging::warn(format!(
+            "feed channel failed channel_id={channel_id} stage=utf8 error={error}"
+        ));
+        anyhow!(error)
+    })?;
+    parse_feed(text, channel_id).map_err(|error| {
+        logging::warn(format!(
+            "feed channel failed channel_id={channel_id} stage=parse reason={}",
+            logging::sanitize_untrusted(&format!("{error:#}"), 160)
+        ));
+        error
+    })
 }
 
 fn aggregate(results: Vec<Result<Vec<Video>>>) -> FeedResult {

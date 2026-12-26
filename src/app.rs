@@ -300,18 +300,9 @@ impl FeedlessApp {
     fn set_status(&mut self, status: Status, message: impl Into<String>) {
         let message = message.into();
         let slot = match status {
-            Status::Error => {
-                logging::error(&message);
-                &mut self.error
-            }
-            Status::Notice => {
-                logging::info(&message);
-                &mut self.notice
-            }
-            Status::PreferenceError => {
-                logging::error(&message);
-                &mut self.preference_error
-            }
+            Status::Error => &mut self.error,
+            Status::Notice => &mut self.notice,
+            Status::PreferenceError => &mut self.preference_error,
         };
         *slot = Some(message);
     }
@@ -338,7 +329,7 @@ impl FeedlessApp {
         app.restore_sign_in(load_credentials(), discover_client);
         app.restore_preferences(&cc.egui_ctx);
         logging::debug(format!(
-            "restored {} selected channel(s) and {} cached video(s)",
+            "app restored selected_channels={} cached_videos={}",
             app.workspace.selected_channels.len(),
             app.workspace.videos.len()
         ));

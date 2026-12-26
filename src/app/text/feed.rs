@@ -1,5 +1,4 @@
 use crate::feed::FeedError;
-use crate::platform::logging;
 
 pub(crate) fn feed(error: &FeedError) -> String {
     match error {
@@ -19,16 +18,14 @@ pub(crate) fn feed(error: &FeedError) -> String {
         FeedError::SubscriptionMissingChannelId => "Subscription is missing a channel ID".into(),
         FeedError::SubscriptionsPageToken => "Invalid or repeated subscriptions page token".into(),
         FeedError::MetadataCancelled => "Metadata operation cancelled".into(),
-        FeedError::Io(error) => {
-            logging::debug(format!("Google sign-in listener failed: {error}"));
+        FeedError::Io => {
             "Cannot complete Google sign-in on this device; retry sign-in".into()
         }
-        FeedError::Request(error) => {
-            logging::debug(format!("Google request failed: {error}"));
-            "Google request failed; check the connection and the OAuth client configuration, then retry".into()
+        FeedError::Request => {
+            "Google request failed; check the connection and the OAuth client configuration, then retry"
+                .into()
         }
-        FeedError::Url(error) => {
-            logging::debug(format!("Cannot prepare Google sign-in: {error}"));
+        FeedError::Url => {
             "Cannot prepare Google sign-in; update the application and retry".into()
         }
     }

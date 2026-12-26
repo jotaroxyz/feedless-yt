@@ -85,7 +85,7 @@ impl FeedlessApp {
             paused: true,
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        logging::info(format!("opening video {}", video.video_id));
+        logging::info(format!("playback open video_id={}", video.video_id));
         state.video = Some(video.clone());
         self.error = None;
         self.notice = None;
@@ -122,7 +122,6 @@ impl FeedlessApp {
                 flag,
             )
             .map_err(|error| {
-                logging::debug(format!("playback resolve failed: {error:?}"));
                 let message = text::playback(&error);
                 #[cfg(windows)]
                 if error.session_required() {
@@ -235,9 +234,6 @@ impl FeedlessApp {
         if let Some(result) = resolved {
             match result {
                 Ok(media) => {
-                    if media.remembered_session {
-                        logging::info("Using the remembered browser session.");
-                    }
                     if let Some(state) = &mut self.playback {
                         state.subscriber_count = media.subscriber_count;
                         state.media = Some(media);
@@ -275,7 +271,7 @@ impl FeedlessApp {
                         }
                     }
                     player::PlayerEvent::PlaybackError => {
-                        logging::debug("playback page reported an error");
+                        logging::warn("playback player event=error");
                         self.flush_playback_progress();
                         if let Some(state) = &mut self.playback {
                             state.player = None;
@@ -334,6 +330,10 @@ impl FeedlessApp {
                 "https://www.youtube.com/watch?v={}",
                 video.video_id
             )) {
+                logging::error(format!(
+                    "playback browser open failed error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 120)
+                ));
                 self.set_status(Status::Error, format!("Could not open video: {error}"));
             }
         }

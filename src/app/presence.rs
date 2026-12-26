@@ -145,15 +145,12 @@ impl FeedlessApp {
             }
             PresenceAppId::Missing => {
                 if !self.presence.id_missing_logged {
-                    logging::debug("Discord presence: discord_app_id.json not found");
+                    logging::debug("presence config missing file=discord_app_id.json");
                     self.presence.id_missing_logged = true;
                 }
             }
             PresenceAppId::Error => {
-                if !self.presence.id_missing_logged {
-                    logging::warn("Discord presence: could not read Discord app id configuration");
-                    self.presence.id_missing_logged = true;
-                }
+                self.presence.id_missing_logged = true;
             }
         }
     }

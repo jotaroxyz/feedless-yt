@@ -385,7 +385,7 @@ impl FeedlessApp {
             self.preferences.cookies = CookieSource::ConnectedBrowser;
             self.save_preferences();
         }
-        logging::debug("connected the in-app YouTube session");
+        logging::debug("cookies session connected source=in_app");
         if let Some(video) = session.pending_video {
             let current = self.page == Page::Player
                 && self
@@ -410,7 +410,6 @@ impl FeedlessApp {
                 session.error = Some(text::cookie_failure(error));
             }
             SessionKind::Refresh | SessionKind::Playback => {
-                logging::debug(format!("in-app YouTube session snapshot failed: {error:?}"));
                 if error == SnapshotError::Storage {
                     if let Some(session) = self.cookies.session.take() {
                         if session.kind == SessionKind::Playback {
@@ -454,7 +453,6 @@ impl FeedlessApp {
                 self.start_cookie_check(ctx);
             }
             SessionKind::Refresh => {
-                logging::debug(format!("in-app YouTube view unavailable: {error:?}"));
                 self.start_cookie_check(ctx);
             }
         }

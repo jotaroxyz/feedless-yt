@@ -10,11 +10,10 @@ use tiny_http::{HTTPVersion, Response, StatusCode};
 use super::super::tracks::{allowed_url, Stream, Subtitle};
 use super::super::SUBTITLE_LIMIT;
 use super::policy::{
-    header, local_reply, request_failure_kind, send_upstream, send_upstream_forbidden_retry,
-    upstream_headers, Request,
+    header, local_reply, send_upstream, send_upstream_forbidden_retry, upstream_headers, Request,
 };
 use super::server::State;
-use crate::platform::logging;
+use crate::platform::{logging, net};
 
 pub(super) fn proxy(
     socket: &mut TcpStream,
@@ -41,8 +40,8 @@ pub(super) fn proxy(
         return Ok(());
     };
     if !allowed_url(response.url()) || !matches!(response.status().as_u16(), 200 | 206 | 416) {
-        logging::debug(format!(
-            "playback upstream response rejected: status {} allowed_url={}",
+        logging::warn(format!(
+            "playback upstream rejected stage=response status={} url_allowed={}",
             response.status().as_u16(),
             allowed_url(response.url())
         ));
@@ -57,10 +56,10 @@ pub(super) fn proxy(
     }
     let status = response.status().as_u16();
     let (mut headers, length) = match upstream_headers(status, response.headers()) {
-        Some(result) => result,
-        None => {
-            logging::debug(format!(
-                "playback upstream headers rejected: status {status}"
+        Ok(result) => result,
+        Err(reason) => {
+            logging::warn(format!(
+                "playback upstream rejected stage=headers reason={reason} status={status}"
             ));
             local_reply(
                 socket,
@@ -124,8 +123,8 @@ impl Read for CancelReader<'_> {
                         .block_on(self.response.chunk())
                         .map_err(|error| {
                             logging::debug(format!(
-                                "playback upstream stream failed: {}",
-                                request_failure_kind(&error)
+                                "playback upstream stream failed {}",
+                                net::error_detail(&error)
                             ));
                             io::Error::new(
                                 if error.is_timeout() {
@@ -184,14 +183,14 @@ async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, S
     .ok_or(SubtitleFailure::Cancelled)?
     .map_err(|error| {
         logging::debug(format!(
-            "playback subtitle upstream request failed: {}",
-            request_failure_kind(&error)
+            "playback subtitle upstream request failed {}",
+            net::error_detail(&error)
         ));
         SubtitleFailure::Failed
     })?;
     if response.status() != reqwest::StatusCode::OK {
-        logging::debug(format!(
-            "playback subtitle upstream rejected: status {}",
+        logging::warn(format!(
+            "playback subtitle upstream rejected stage=status status={}",
             response.status().as_u16()
         ));
         return Err(SubtitleFailure::Failed);
@@ -200,7 +199,10 @@ async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, S
         .content_length()
         .is_some_and(|length| length > SUBTITLE_LIMIT as u64)
     {
-        logging::debug("playback subtitle upstream exceeded size limit");
+        logging::warn(format!(
+            "playback subtitle upstream rejected stage=size length={} limit={SUBTITLE_LIMIT}",
+            response.content_length().unwrap_or(0)
+        ));
         return Err(SubtitleFailure::Failed);
     }
     let mut response = response;
@@ -212,7 +214,10 @@ async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, S
         match chunk {
             Ok(Some(chunk)) => {
                 if body.len().saturating_add(chunk.len()) > SUBTITLE_LIMIT {
-                    logging::debug("playback subtitle upstream exceeded size limit");
+                    logging::warn(format!(
+                        "playback subtitle upstream rejected stage=size bytes={} limit={SUBTITLE_LIMIT}",
+                        body.len().saturating_add(chunk.len())
+                    ));
                     return Err(SubtitleFailure::Failed);
                 }
                 body.extend_from_slice(&chunk);
@@ -220,8 +225,8 @@ async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, S
             Ok(None) => break,
             Err(error) => {
                 logging::debug(format!(
-                    "playback subtitle upstream stream failed: {}",
-                    request_failure_kind(&error)
+                    "playback subtitle upstream stream failed {}",
+                    net::error_detail(&error)
                 ));
                 return Err(SubtitleFailure::Failed);
             }

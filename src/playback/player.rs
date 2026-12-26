@@ -1,4 +1,5 @@
 use crate::design::theme::Palette;
+use crate::platform::logging;
 use anyhow::{bail, Result};
 use egui::Rect;
 use std::sync::mpsc;
@@ -207,7 +208,13 @@ impl Player {
                 repaint.request_repaint();
             })
             .build_as_child(frame)
-            .map_err(|_| anyhow::anyhow!("Cannot open the playback window"))?;
+            .map_err(|error| {
+                logging::error(format!(
+                    "player build failed error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 160)
+                ));
+                anyhow::anyhow!("Cannot open the playback window")
+            })?;
         let player = Self {
             view,
             events,
@@ -217,7 +224,15 @@ impl Player {
             excluded: None,
             popup_paused: false,
         };
-        player.apply_clip(bounds, clip, ctx.zoom_factor(), None)?;
+        player
+            .apply_clip(bounds, clip, ctx.zoom_factor(), None)
+            .map_err(|error| {
+                logging::error(format!(
+                    "player clip failed stage=initial error={}",
+                    logging::sanitize_untrusted(&format!("{error:#}"), 120)
+                ));
+                error
+            })?;
         Ok(player)
     }
 
@@ -228,7 +243,13 @@ impl Player {
     pub fn set_fullscreen(&self, value: bool) -> Result<()> {
         self.view
             .evaluate_script(&PlayerMessage::SetFullscreen(value).encode())
-            .map_err(|_| anyhow::anyhow!("Cannot sync player fullscreen"))
+            .map_err(|error| {
+                logging::debug(format!(
+                    "player sync failed stage=fullscreen error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 120)
+                ));
+                anyhow::anyhow!("Cannot sync player fullscreen")
+            })
     }
 
     pub fn set_bounds(
@@ -243,8 +264,22 @@ impl Player {
             || self.zoom != zoom
             || self.excluded != excluded
         {
-            self.view.set_bounds(logical_bounds(bounds, zoom))?;
-            self.apply_clip(bounds, clip, zoom, excluded)?;
+            self.view
+                .set_bounds(logical_bounds(bounds, zoom))
+                .inspect_err(|error| {
+                    logging::error(format!(
+                        "player bounds failed error={}",
+                        logging::sanitize_untrusted(&error.to_string(), 120)
+                    ));
+                })?;
+            self.apply_clip(bounds, clip, zoom, excluded)
+                .map_err(|error| {
+                    logging::error(format!(
+                        "player clip failed stage=update error={}",
+                        logging::sanitize_untrusted(&format!("{error:#}"), 120)
+                    ));
+                    error
+                })?;
             self.bounds = bounds;
             self.clip = clip;
             self.zoom = zoom;
@@ -259,7 +294,13 @@ impl Player {
         }
         self.view
             .evaluate_script(&PlayerMessage::SetPopupPaused(value).encode())
-            .map_err(|_| anyhow::anyhow!("Cannot sync player popup pause"))?;
+            .map_err(|error| {
+                logging::debug(format!(
+                    "player sync failed stage=popup_paused error={}",
+                    logging::sanitize_untrusted(&error.to_string(), 120)
+                ));
+                anyhow::anyhow!("Cannot sync player popup pause")
+            })?;
         self.popup_paused = value;
         Ok(())
     }
@@ -296,16 +337,19 @@ impl Player {
             None => unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(0, 0, 0, 0) },
         };
         if region.is_null() {
+            logging::error("player clip failed stage=create_region");
             bail!("Cannot clip the playback window");
         }
-        let abandon = |region: windows_sys::Win32::Graphics::Gdi::HRGN| -> Result<()> {
-            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
-            bail!("Cannot clip the playback window")
-        };
+        let abandon =
+            |stage: &'static str, region: windows_sys::Win32::Graphics::Gdi::HRGN| -> Result<()> {
+                logging::error(format!("player clip failed stage={stage}"));
+                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(region) };
+                bail!("Cannot clip the playback window")
+            };
         for (x1, y1, x2, y2) in pieces {
             let piece = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(x1, y1, x2, y2) };
             if piece.is_null() {
-                return abandon(region);
+                return abandon("create_piece", region);
             }
             let combined = unsafe {
                 windows_sys::Win32::Graphics::Gdi::CombineRgn(
@@ -317,19 +361,22 @@ impl Player {
             };
             unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(piece) };
             if combined == 0 {
-                return abandon(region);
+                return abandon("combine", region);
             }
         }
         let applied = unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, region, 1) };
         if applied == 0 {
-            return abandon(region);
+            return abandon("apply", region);
         }
         Ok(())
     }
 }
 
 fn trusted_page(input: &str) -> Result<Url> {
-    let invalid = || anyhow::anyhow!("Invalid local playback address");
+    let invalid = || {
+        logging::warn("player address rejected reason=invalid");
+        anyhow::anyhow!("Invalid local playback address")
+    };
     if input.len() > 128 {
         return Err(invalid());
     }
@@ -348,6 +395,7 @@ fn trusted_page(input: &str) -> Result<Url> {
         || url.as_str() != input
         || !token.is_some_and(|t| t.len() == 40 && t.bytes().all(|c| c.is_ascii_alphanumeric()))
     {
+        logging::warn("player address rejected reason=invalid");
         bail!("Invalid local playback address");
     }
     Ok(url)

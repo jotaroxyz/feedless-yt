@@ -29,7 +29,7 @@ fn logout_outcomes_preserve_all_errors_and_retry_only_local_failures() {
                         assert_eq!(token, "synthetic-token");
                         calls.set(calls.get() | 1);
                         if remote_failure {
-                            Err(FeedError::Io(std::io::Error::other("remote error")))
+                            Err(FeedError::Io)
                         } else {
                             Ok(())
                         }

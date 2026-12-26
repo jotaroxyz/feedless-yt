@@ -11,7 +11,7 @@ use super::{
     check_cancel, ExtractionError, ExtractionFailure, PlaybackError, ERROR_LIMIT, OUTPUT_LIMIT,
 };
 use crate::data::preferences::CookieSource;
-use crate::platform::{browser::Browser, process::capture};
+use crate::platform::{browser::Browser, logging, process::capture};
 
 pub(super) fn extract_video_info(
     id: &str,
@@ -57,13 +57,21 @@ pub(super) fn extract_video_info(
         ERROR_LIMIT,
     )?;
     if !output.success {
-        return Err(PlaybackError::Extraction(ExtractionError::Failed(
-            extraction_failure(&output.stderr, *source != CookieSource::None),
-        )));
+        let failure = extraction_failure(&output.stderr, *source != CookieSource::None);
+        logging::warn(format!(
+            "extraction failed video_id={id} reason={failure:?} cookies={}",
+            *source != CookieSource::None
+        ));
+        return Err(PlaybackError::Extraction(ExtractionError::Failed(failure)));
     }
     check_cancel(cancel)?;
-    serde_json::from_slice(&output.stdout)
-        .map_err(|_| PlaybackError::Extraction(ExtractionError::Metadata))
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        logging::error(format!(
+            "extraction metadata invalid video_id={id} {}",
+            logging::json_error(&error)
+        ));
+        PlaybackError::Extraction(ExtractionError::Metadata)
+    })
 }
 
 pub(super) fn browser_cookie_args(source: &CookieSource) -> &'static [&'static str] {
@@ -76,9 +84,16 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
     } else {
         "yt-dlp"
     };
-    let sibling = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join(executable)));
+    let sibling = match std::env::current_exe() {
+        Ok(path) => path.parent().map(|parent| parent.join(executable)),
+        Err(error) => {
+            logging::debug(format!(
+                "extraction helper lookup failed stage=current_exe {}",
+                logging::io_error(&error)
+            ));
+            None
+        }
+    };
     if let Some(path) = sibling.filter(|path| path.is_file()) {
         return Ok(path);
     }
@@ -86,7 +101,12 @@ fn yt_dlp_executable() -> Result<PathBuf, PlaybackError> {
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(executable))
         .find(|path| path.is_file())
-        .ok_or(PlaybackError::Extraction(ExtractionError::HelperMissing))
+        .ok_or_else(|| {
+            logging::error(format!(
+                "extraction helper missing program={executable} stage=locate"
+            ));
+            PlaybackError::Extraction(ExtractionError::HelperMissing)
+        })
 }
 
 pub(super) fn extraction_failure(stderr: &[u8], cookies: bool) -> ExtractionFailure {

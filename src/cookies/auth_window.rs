@@ -21,6 +21,8 @@ use wry::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 
+use crate::platform::logging;
+
 const WINDOW_CLASS: &str = "FeedlessAuthWindow";
 const TOOLBAR_CLASS: &str = "FeedlessAuthToolbar";
 const CONTENT_CLASS: &str = "FeedlessAuthContent";
@@ -176,6 +178,10 @@ impl AuthWindow {
                 std::ptr::null(),
             );
             if hwnd.is_null() {
+                logging::error(format!(
+                    "auth window failed stage=create_window {}",
+                    logging::io_error(&std::io::Error::last_os_error())
+                ));
                 return None;
             }
             for (class, id) in [(TOOLBAR_CLASS, TOOLBAR_ID), (CONTENT_CLASS, CONTENT_ID)] {
@@ -195,6 +201,10 @@ impl AuthWindow {
                     std::ptr::null(),
                 );
                 if host.is_null() {
+                    logging::error(format!(
+                        "auth window failed stage=create_host class={class} {}",
+                        logging::io_error(&std::io::Error::last_os_error())
+                    ));
                     DestroyWindow(hwnd);
                     return None;
                 }

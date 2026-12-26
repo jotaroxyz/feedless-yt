@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{PlaybackError, TrackError};
+use crate::platform::logging;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
@@ -389,6 +390,7 @@ pub(super) fn select_tracks(info: &VideoInfo) -> Result<SelectedTracks, Playback
             Some("is_live" | "is_upcoming" | "post_live")
         )
     {
+        logging::warn("playback tracks unavailable reason=live");
         return Err(PlaybackError::Tracks(TrackError::Live));
     }
     let subtitles = select_subtitles(info);
@@ -411,6 +413,10 @@ pub(super) fn select_tracks(info: &VideoInfo) -> Result<SelectedTracks, Playback
     if !combined.is_empty() {
         return Ok((build_tracks(combined, info)?, Vec::new(), subtitles));
     }
+    logging::warn(format!(
+        "playback tracks unavailable reason=no_supported_formats formats={}",
+        info.formats.len()
+    ));
     Err(PlaybackError::Tracks(TrackError::NoSupported))
 }
 
@@ -429,7 +435,10 @@ fn make_stream(format: &Format, info: &VideoInfo) -> Result<Stream, PlaybackErro
         .as_deref()
         .and_then(|url| Url::parse(url).ok())
         .filter(allowed_url)
-        .ok_or(PlaybackError::Tracks(TrackError::UnsupportedUrl))?;
+        .ok_or_else(|| {
+            logging::warn("playback tracks unavailable reason=unsupported_url");
+            PlaybackError::Tracks(TrackError::UnsupportedUrl)
+        })?;
     let mut headers = HeaderMap::new();
     for (name, value) in info.http_headers.iter().chain(format.http_headers.iter()) {
         let lower = name.to_ascii_lowercase();
