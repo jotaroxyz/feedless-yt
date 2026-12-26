@@ -2,7 +2,7 @@ use super::layout::centered;
 use super::motion::{hover_amount, hover_visuals};
 use crate::app::format::initials;
 use crate::app::FeedlessApp;
-use crate::design::tokens::{FONT_SMALL, FONT_TITLE, RADIUS_MD, SPACE_MD, SPACE_XS};
+use crate::design::tokens::{FONT_SMALL, FONT_TITLE, RADIUS_MD, SPACE_MD, SPACE_XL, SPACE_XS};
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
 pub(in crate::app::ui) fn animated_button(
@@ -55,7 +55,7 @@ pub(in crate::app::ui) fn status_alerts(ui: &mut egui::Ui, app: &FeedlessApp) {
 
 pub(in crate::app::ui) fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
     centered(ui, |ui| {
-        ui.add_space(100.0);
+        ui.add_space(SPACE_XL);
         ui.label(RichText::new(title).size(FONT_TITLE).strong());
         ui.label(RichText::new(body).weak());
     });

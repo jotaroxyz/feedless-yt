@@ -22,7 +22,10 @@ pub(in crate::app::ui) use card::{
     video_card, watched_bar, VideoCardMetrics, CARD_GAP, VIDEO_CARD_METRICS,
 };
 #[cfg(test)]
-pub(in crate::app::ui) use feed::{grid_layout, FEED_HEADING_GAP, FEED_PADDING};
+pub(in crate::app::ui) use feed::{
+    feed_toolbar_height, feed_toolbar_rows, grid_layout, FEED_CONTROL_HEIGHT, FEED_HEADING_GAP,
+    FEED_PADDING,
+};
 #[cfg(test)]
 pub(in crate::app::ui) use header::{profile_menu_button, ProfileMenuAction};
 #[cfg(test)]

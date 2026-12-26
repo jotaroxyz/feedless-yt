@@ -144,6 +144,7 @@ impl FeedlessApp {
         } else {
             self.workspace.selected_channels.insert(channel_id);
         }
+        self.workspace.prune_feed_filter();
         self.cancel_feed();
         self.work.demand_feed_refresh_if(ActiveJob::Subscriptions);
         self.workspace.videos.clear();

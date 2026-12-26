@@ -8,9 +8,11 @@ differs by one prefix; metadata (duration, views) needs one more request per vid
 ## Decisions
 
 - read the channel's UULF uploads playlist rss, which contains its videos without
-  shorts or live streams. no duration guessing and no mixed-feed fallback.
+  shorts or live streams. no duration guessing and no mixed-feed fallback. parse the
+  entry's `media:statistics` views attribute when present as the initial view count.
 - publish rss results before metadata enrichment starts, so a slow enrichment never
-  delays the feed.
+  delays the feed. RSS view counts still show on cards when enrichment is unavailable
+  or delayed.
 - enrichment runs serially behind one gate, is cooperatively cancellable with the
   channel groups, and never reaches the user: a failed enrichment only ends that
   operation. merge metadata by video id.

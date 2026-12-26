@@ -1,5 +1,6 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,23 +216,147 @@ pub(crate) fn merge_video_metadata(videos: &mut [Video], metadata: Vec<VideoMeta
     }
 }
 
+fn newest_first(a: &Video, b: &Video) -> Ordering {
+    b.published_at
+        .cmp(&a.published_at)
+        .then_with(|| a.video_id.cmp(&b.video_id))
+}
+
 pub(crate) fn sort_videos(items: &mut [Video]) {
-    items.sort_by(|a, b| {
-        b.published_at
-            .cmp(&a.published_at)
-            .then_with(|| a.video_id.cmp(&b.video_id))
-    });
+    items.sort_by(newest_first);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum FeedSort {
+    #[default]
+    Newest,
+    Oldest,
+    MostViewed,
+}
+
+impl FeedSort {
+    pub(crate) const ALL: [Self; 3] = [Self::Newest, Self::Oldest, Self::MostViewed];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+            Self::MostViewed => "Most viewed",
+        }
+    }
+
+    pub(crate) fn compare(self, a: &Video, b: &Video) -> Ordering {
+        match self {
+            Self::Newest => b.published_at.cmp(&a.published_at),
+            Self::Oldest => a.published_at.cmp(&b.published_at),
+            Self::MostViewed => b.view_count.cmp(&a.view_count),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum UploadDateFilter {
+    #[default]
+    Any,
+    LastDay,
+    LastWeek,
+    LastMonth,
+    LastYear,
+    Custom,
+}
+
+impl UploadDateFilter {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Any,
+        Self::LastDay,
+        Self::LastWeek,
+        Self::LastMonth,
+        Self::LastYear,
+        Self::Custom,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any time",
+            Self::LastDay => "Last 24 hours",
+            Self::LastWeek => "Last 7 days",
+            Self::LastMonth => "Last 30 days",
+            Self::LastYear => "Last year",
+            Self::Custom => "Custom range",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FeedOptions {
+    pub(crate) sort: FeedSort,
+    pub(crate) upload_date: UploadDateFilter,
+    pub(crate) custom_from: Option<NaiveDate>,
+    pub(crate) custom_to: Option<NaiveDate>,
+    pub(crate) excluded_channels: HashSet<String>,
+}
+
+fn day_bound(date: Option<NaiveDate>, end_of_day: bool) -> Option<DateTime<Utc>> {
+    let date = if end_of_day { date?.succ_opt()? } else { date? };
+    date.and_hms_opt(0, 0, 0).map(|value| value.and_utc())
+}
+
+fn year_start(year: i32) -> Option<DateTime<Utc>> {
+    day_bound(NaiveDate::from_ymd_opt(year, 1, 1), false)
+}
+
+impl FeedOptions {
+    pub(crate) fn date_bounds(
+        &self,
+        now: DateTime<Utc>,
+    ) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+        match self.upload_date {
+            UploadDateFilter::Any => (None, None),
+            UploadDateFilter::LastDay => (Some(now - Duration::days(1)), None),
+            UploadDateFilter::LastWeek => (Some(now - Duration::days(7)), None),
+            UploadDateFilter::LastMonth => (Some(now - Duration::days(30)), None),
+            UploadDateFilter::LastYear => {
+                let year = now.year();
+                (year_start(year - 1), year_start(year))
+            }
+            UploadDateFilter::Custom => (
+                day_bound(self.custom_from, false),
+                day_bound(self.custom_to, true),
+            ),
+        }
+    }
+
+    pub(crate) fn includes(
+        &self,
+        video: &Video,
+        since: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+    ) -> bool {
+        !self.excluded_channels.contains(&video.channel_id)
+            && since.is_none_or(|since| video.published_at >= since)
+            && until.is_none_or(|until| video.published_at < until)
+    }
+
+    pub(crate) fn retain_channels(&mut self, selected: &HashSet<String>) {
+        self.excluded_channels
+            .retain(|channel_id| selected.contains(channel_id));
+    }
+
+    pub(crate) fn filtered(&self) -> bool {
+        !self.excluded_channels.is_empty() || self.upload_date != UploadDateFilter::Any
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         merge_video_metadata, parse_iso_duration, record_watch_progress, resume_position_seconds,
-        sort_videos, watched_fraction, watched_fraction_for, LocalState, Profile, Subscription,
-        Video, VideoMetadata, WatchProgress, WATCH_HISTORY_LIMIT,
+        sort_videos, watched_fraction, watched_fraction_for, FeedOptions, FeedSort, LocalState,
+        Profile, Subscription, UploadDateFilter, Video, VideoMetadata, WatchProgress,
+        WATCH_HISTORY_LIMIT,
     };
-    use chrono::{DateTime, Utc};
-    use std::collections::BTreeMap;
+    use chrono::{DateTime, NaiveDate, Utc};
+    use std::collections::{BTreeMap, HashSet};
 
     fn synthetic_video(title: &str) -> Video {
         Video {
@@ -439,5 +564,112 @@ mod tests {
         sort_videos(&mut videos);
         assert_eq!(videos[0].video_id, "a");
         assert_eq!(videos[1].video_id, "z");
+    }
+
+    #[test]
+    fn feed_sort_orders_dates_and_views_with_stable_ties() {
+        let time = |value: &str| -> DateTime<Utc> {
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let video = |id: &str, published: &str, views: Option<u64>| Video {
+            video_id: id.into(),
+            channel_id: "channel".into(),
+            title: id.into(),
+            channel_title: "channel".into(),
+            published_at: time(published),
+            thumbnail_url: None,
+            duration: None,
+            view_count: views,
+        };
+        let videos = vec![
+            video("b", "2024-01-01T00:00:00Z", Some(50)),
+            video("a", "2024-02-01T00:00:00Z", None),
+            video("c", "2024-01-01T00:00:00Z", Some(50)),
+            video("d", "2024-03-01T00:00:00Z", Some(10)),
+        ];
+        let ids = |sort: FeedSort| {
+            let mut items: Vec<_> = videos.clone();
+            items.sort_by(|a, b| sort.compare(a, b));
+            items
+                .into_iter()
+                .map(|video| video.video_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(FeedSort::Newest), ["d", "a", "b", "c"]);
+        assert_eq!(ids(FeedSort::Oldest), ["b", "c", "a", "d"]);
+        assert_eq!(ids(FeedSort::MostViewed), ["b", "c", "d", "a"]);
+    }
+
+    #[test]
+    fn feed_options_filter_channels_and_upload_date_bounds() {
+        let time = |value: &str| -> DateTime<Utc> {
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let now = time("2024-06-15T12:00:00Z");
+        let video = |channel: &str, published: &str| Video {
+            video_id: "Abc_-012345".into(),
+            channel_id: channel.into(),
+            title: "video".into(),
+            channel_title: "channel".into(),
+            published_at: time(published),
+            thumbnail_url: None,
+            duration: None,
+            view_count: None,
+        };
+        let mut options = FeedOptions::default();
+        let in_range = |options: &FeedOptions, video: &Video| {
+            let (since, until) = options.date_bounds(now);
+            options.includes(video, since, until)
+        };
+        let recent = video("a", "2024-06-14T13:00:00Z");
+        let old = video("a", "2024-05-01T00:00:00Z");
+        let last_year = video("a", "2023-12-31T23:59:59Z");
+        let start_of_last_year = video("a", "2023-01-01T00:00:00Z");
+        let before_last_year = video("a", "2022-12-31T23:59:59Z");
+        let start_of_this_year = video("a", "2024-01-01T00:00:00Z");
+        let other = video("b", "2024-06-14T13:00:00Z");
+        assert!(
+            in_range(&options, &recent) && in_range(&options, &old) && in_range(&options, &other)
+        );
+        options.excluded_channels.insert("a".into());
+        assert!(
+            !in_range(&options, &recent) && !in_range(&options, &old) && in_range(&options, &other)
+        );
+        options.excluded_channels.clear();
+        options.upload_date = UploadDateFilter::LastDay;
+        assert!(in_range(&options, &recent) && !in_range(&options, &old));
+        options.upload_date = UploadDateFilter::LastWeek;
+        assert!(in_range(&options, &recent) && !in_range(&options, &old));
+        options.upload_date = UploadDateFilter::LastMonth;
+        assert!(!in_range(&options, &old));
+        options.upload_date = UploadDateFilter::LastYear;
+        assert!(
+            in_range(&options, &last_year)
+                && in_range(&options, &start_of_last_year)
+                && !in_range(&options, &before_last_year)
+                && !in_range(&options, &start_of_this_year)
+                && !in_range(&options, &old)
+                && !in_range(&options, &recent)
+        );
+        options.upload_date = UploadDateFilter::Custom;
+        let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        options.custom_from = Some(date(2024, 5, 1));
+        options.custom_to = Some(date(2024, 5, 1));
+        assert!(in_range(&options, &old) && !in_range(&options, &recent));
+        options.custom_from = Some(date(2024, 5, 2));
+        assert!(!in_range(&options, &old));
+        options.custom_from = None;
+        options.custom_to = Some(date(2024, 6, 13));
+        assert!(!in_range(&options, &recent) && in_range(&options, &old));
+        options.custom_to = None;
+        assert!(in_range(&options, &recent));
+        options.excluded_channels = HashSet::from(["a".into(), "b".into()]);
+        options.retain_channels(&HashSet::from(["b".into()]));
+        assert_eq!(options.excluded_channels, HashSet::from(["b".into()]));
+        assert!(options.filtered());
     }
 }

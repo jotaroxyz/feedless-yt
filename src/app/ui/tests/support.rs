@@ -3,9 +3,10 @@ pub(in crate::app::ui) use super::super::super::{
     Workspace, HEADER_HEIGHT,
 };
 pub(in crate::app::ui) use super::super::{
-    alert, brand, card_text_job, content_rect, grid_layout, primary_button, profile_menu_button,
-    secondary_button, video_card, watched_bar, ProfileMenuAction, VideoCardMetrics, CARD_GAP,
-    FEED_HEADING_GAP, FEED_PADDING, TITLE_CARD_GAP, VIDEO_CARD_METRICS,
+    alert, brand, card_text_job, content_rect, feed_toolbar_height, feed_toolbar_rows, grid_layout,
+    primary_button, profile_menu_button, secondary_button, video_card, watched_bar,
+    ProfileMenuAction, VideoCardMetrics, CARD_GAP, FEED_CONTROL_HEIGHT, FEED_HEADING_GAP,
+    FEED_PADDING, TITLE_CARD_GAP, VIDEO_CARD_METRICS,
 };
 pub(in crate::app::ui) use crate::app::format::{initials, video_details};
 pub(in crate::app::ui) use crate::data::model::{Profile, Subscription, Video, WatchProgress};
@@ -165,12 +166,21 @@ pub(in crate::app::ui) fn feed_layout(ctx: &egui::Context, app: &FeedlessApp) ->
     let card = VIDEO_CARD_METRICS.height(ctx, width);
     let pitch = card + CARD_GAP;
     let heading = heading_height(ctx);
+    let toolbar = feed_toolbar_height(inner_width);
     let prefix = if app.page == Page::History {
         FEED_PADDING + heading + FEED_HEADING_GAP
     } else if app.history_videos().is_empty() {
-        FEED_PADDING + heading + CARD_GAP
+        FEED_PADDING + heading + FEED_HEADING_GAP + toolbar + CARD_GAP
     } else {
-        FEED_PADDING + heading + CARD_GAP + card + FEED_HEADING_GAP + heading + CARD_GAP
+        FEED_PADDING
+            + heading
+            + CARD_GAP
+            + card
+            + CARD_GAP
+            + heading
+            + FEED_HEADING_GAP
+            + toolbar
+            + CARD_GAP
     };
     FeedLayout {
         available,

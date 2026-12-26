@@ -10,7 +10,9 @@ them in-app on Windows.
 ## features
 
 - videos-only feed from selected subscribed channels (shorts and live streams are
-  excluded at the source)
+  excluded at the source), with view counts and upload age on cards
+- feed sorting (newest, oldest, most viewed), per-feed channel filtering, and
+  upload-date range filters with a custom date slider
 - subscription picker in Settings, loaded from your signed-in YouTube account
 - watch history (last 20 videos) with per-video resume progress, a Clear history action, and pruning when a selected channel is removed
 - ten themes: five dark and five light

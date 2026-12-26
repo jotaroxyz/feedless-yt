@@ -25,6 +25,7 @@ code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
 | [0017](0017-nested-playback-errors.md) | nested playback error domains and the text mapping |
 | [0018](0018-in-app-youtube-session.md) | WebView2 sign-in popup chrome, cookie snapshot, one-sign-in login |
 | [0019](0019-usage-time-limit.md) | opt-in session time limit, reminder modal, re-arm rules |
+| [0020](0020-feed-sorting-and-filters.md) | feed sort order, channel and upload-date filters, toolbar layout |
 
 adding a comment must mean adding a record here; durable rules belong in the
 nearest `AGENTS.md` instead.

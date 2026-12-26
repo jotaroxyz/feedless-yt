@@ -137,6 +137,7 @@ struct Entry {
     published: String,
     updated: String,
     thumbnail: Option<String>,
+    views: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +172,11 @@ pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
                             entry.thumbnail = Some(url);
                         }
                     }
+                    if name == b"statistics" {
+                        if let Some(views) = entry_views(&start, &reader)? {
+                            entry.views = Some(views);
+                        }
+                    }
                     if let Some(field) = Field::from_name(&name) {
                         active = Some((field, depth, String::new()));
                     }
@@ -179,10 +185,15 @@ pub(crate) fn parse_feed(input: &str, channel_id: &str) -> Result<Vec<Video>> {
             Event::Empty(start) => {
                 let name = local_name(start.name().as_ref()).to_vec();
                 open_root(&name, depth, &mut root_seen)?;
-                if name == b"thumbnail" {
-                    if let Some(entry) = current.as_mut() {
+                if let Some(entry) = current.as_mut() {
+                    if name == b"thumbnail" {
                         if let Some(url) = entry_thumbnail(&start, &reader)? {
                             entry.thumbnail = Some(url);
+                        }
+                    }
+                    if name == b"statistics" {
+                        if let Some(views) = entry_views(&start, &reader)? {
+                            entry.views = Some(views);
                         }
                     }
                 }
@@ -294,6 +305,21 @@ fn entry_thumbnail(start: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Result<Opt
     Ok(thumbnail)
 }
 
+fn entry_views(start: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Result<Option<u64>> {
+    let mut views = None;
+    for attribute in start.attributes() {
+        let attribute = attribute?;
+        if local_name(attribute.key.as_ref()) == b"views" {
+            views = attribute
+                .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())?
+                .trim()
+                .parse()
+                .ok();
+        }
+    }
+    Ok(views)
+}
+
 fn into_video(entry: Entry, channel_id: &str) -> Option<Video> {
     let video_id = entry.id.trim().to_owned();
     if validate_video_id(&video_id).is_err() {
@@ -318,7 +344,7 @@ fn into_video(entry: Entry, channel_id: &str) -> Option<Video> {
         published_at: published,
         thumbnail_url,
         duration: None,
-        view_count: None,
+        view_count: entry.views,
     })
 }
 
@@ -422,16 +448,20 @@ mod tests {
     #[test]
     fn parses_namespaces_entities_cdata_and_updated_fallback() {
         let xml = format!(
-            "<feed xmlns:yt='urn:yt' xmlns:media='urn:media'>{}<entry><yt:videoId>Abc_-012345</yt:videoId><title><![CDATA[Raw & title]]></title><updated>2024-03-01T00:00:00Z</updated><media:thumbnail url='https://i.ytimg.com/thumb.jpg'/></entry></feed>",
+            "<feed xmlns:yt='urn:yt' xmlns:media='urn:media'>{}<entry><yt:videoId>Abc_-012345</yt:videoId><title><![CDATA[Raw & title]]></title><updated>2024-03-01T00:00:00Z</updated><media:thumbnail url='https://i.ytimg.com/thumb.jpg'/><media:statistics views='1234'/></entry><entry><yt:videoId>Xyz_-012346</yt:videoId><title>Bad views</title><published>2024-02-02T00:00:00Z</published><media:statistics views='nope'></media:statistics></entry></feed>",
             entry("Xyz_-012345", "2024-02-01T00:00:00Z", "A &amp; B")
         );
         let videos = parse_feed(&xml, "fallback channel").unwrap();
-        assert_eq!(videos.len(), 2);
+        assert_eq!(videos.len(), 3);
         assert!(videos
             .iter()
             .all(|video| video.channel_id == "fallback channel"));
         assert_eq!(videos[0].title, "A & B");
+        assert_eq!(videos[0].view_count, None);
         assert_eq!(videos[1].title, "Raw & title");
+        assert_eq!(videos[1].view_count, Some(1_234));
+        assert_eq!(videos[2].title, "Bad views");
+        assert_eq!(videos[2].view_count, None);
         assert_eq!(
             videos[1].published_at,
             DateTime::parse_from_rfc3339("2024-03-01T00:00:00Z")

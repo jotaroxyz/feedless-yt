@@ -1,4 +1,4 @@
-use crate::data::model::{LocalState, Profile, Subscription, Video, WatchProgress};
+use crate::data::model::{FeedOptions, LocalState, Profile, Subscription, Video, WatchProgress};
 use crate::feed::auth::{OAuthClient, Session};
 use std::collections::{BTreeMap, HashSet};
 
@@ -10,6 +10,7 @@ pub(crate) struct Workspace {
     pub(super) subscriptions: Vec<Subscription>,
     pub(super) subscriptions_imported: bool,
     pub(super) selected_channels: HashSet<String>,
+    pub(super) feed_options: FeedOptions,
     pub(super) videos: Vec<Video>,
     pub(super) watch_history: Vec<Video>,
     pub(super) watch_progress: BTreeMap<String, WatchProgress>,
@@ -50,6 +51,7 @@ impl Workspace {
         self.subscriptions.clear();
         self.subscriptions_imported = false;
         self.selected_channels.clear();
+        self.feed_options = FeedOptions::default();
         self.videos.clear();
         self.watch_history.clear();
         self.watch_progress.clear();
@@ -59,7 +61,42 @@ impl Workspace {
         let previous = self.selected_channels.len();
         self.selected_channels
             .retain(|id| self.subscriptions.iter().any(|item| &item.channel_id == id));
+        self.prune_feed_filter();
         self.selected_channels.len() != previous
+    }
+
+    pub(super) fn prune_feed_filter(&mut self) {
+        self.feed_options.retain_channels(&self.selected_channels);
+    }
+
+    pub(super) fn feed_channels(&self) -> Vec<(String, String)> {
+        let mut channels: Vec<_> = self
+            .subscriptions
+            .iter()
+            .filter(|channel| self.selected_channels.contains(&channel.channel_id))
+            .map(|channel| (channel.channel_id.clone(), channel.title.clone()))
+            .collect();
+        let known: HashSet<_> = channels
+            .iter()
+            .map(|(channel_id, _)| channel_id.as_str())
+            .collect();
+        let mut extra: Vec<_> = self
+            .selected_channels
+            .iter()
+            .filter(|channel_id| !known.contains(channel_id.as_str()))
+            .map(|channel_id| {
+                let title = self
+                    .videos
+                    .iter()
+                    .find(|video| &video.channel_id == channel_id)
+                    .map(|video| video.channel_title.clone())
+                    .unwrap_or_else(|| channel_id.clone());
+                (channel_id.clone(), title)
+            })
+            .collect();
+        extra.sort_by(|left, right| left.0.cmp(&right.0));
+        channels.extend(extra);
+        channels
     }
 
     pub(super) fn prune_channel_history(&mut self, channel_id: &str) {

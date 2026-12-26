@@ -1,4 +1,6 @@
 use super::support::*;
+use crate::data::model::{FeedSort, UploadDateFilter};
+use chrono::{Datelike, Duration, NaiveDate};
 use std::fs;
 
 fn clear_history_button(ctx: &egui::Context) -> egui::Response {
@@ -325,7 +327,7 @@ fn feed_sections_reserve_an_empty_card_row_above_for_you() {
             {
                 assert_near(
                     first.1.rect.top() - feed.pos.y - feed.galley.size().y,
-                    FEED_HEADING_GAP,
+                    FEED_HEADING_GAP + feed_toolbar_height(layout.inner_width) + CARD_GAP,
                 );
             }
             if count > 0 {
@@ -847,5 +849,410 @@ fn grid_columns_fill_available_width_with_equal_cards() {
         assert!(
             (columns as f32 * width + CARD_GAP * (columns - 1) as f32 - available).abs() < 0.001
         );
+    }
+}
+
+fn filter_video(
+    id: &str,
+    channel_id: &str,
+    channel_title: &str,
+    published_at: DateTime<Utc>,
+    view_count: Option<u64>,
+) -> Video {
+    Video {
+        video_id: id.into(),
+        channel_id: channel_id.into(),
+        title: format!("video {id}"),
+        channel_title: channel_title.into(),
+        published_at,
+        thumbnail_url: None,
+        duration: Some(60),
+        view_count,
+    }
+}
+
+fn feed_filter_app() -> FeedlessApp {
+    let now = Utc::now();
+    FeedlessApp {
+        workspace: Workspace {
+            subscriptions: vec![
+                Subscription {
+                    channel_id: "channel-a".into(),
+                    title: "Alpha".into(),
+                    description: String::new(),
+                    thumbnail_url: None,
+                },
+                Subscription {
+                    channel_id: "channel-b".into(),
+                    title: "Beta".into(),
+                    description: String::new(),
+                    thumbnail_url: None,
+                },
+            ],
+            selected_channels: HashSet::from(["channel-a".into(), "channel-b".into()]),
+            videos: vec![
+                filter_video(
+                    "newest-a",
+                    "channel-a",
+                    "Alpha",
+                    now - Duration::hours(2),
+                    Some(10),
+                ),
+                filter_video("mid-b", "channel-b", "Beta", now - Duration::days(10), None),
+                filter_video(
+                    "mid-a",
+                    "channel-a",
+                    "Alpha",
+                    now - Duration::days(20),
+                    Some(50),
+                ),
+                filter_video(
+                    "old-b",
+                    "channel-b",
+                    "Beta",
+                    now - Duration::days(100),
+                    Some(100),
+                ),
+            ],
+            ..Default::default()
+        },
+        page: Page::Feed,
+        ..Default::default()
+    }
+}
+
+fn click_point(ctx: &egui::Context, app: &mut FeedlessApp, size: Vec2, point: egui::Pos2) {
+    feed_frame(ctx, app, size, None, vec![egui::Event::PointerMoved(point)]);
+    for pressed in [true, false] {
+        let _ = feed_frame(
+            ctx,
+            app,
+            size,
+            None,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let _ = feed_frame(ctx, app, size, None, vec![]);
+}
+
+fn click_control(ctx: &egui::Context, app: &mut FeedlessApp, size: Vec2, id: egui::Id) {
+    let point = control(ctx, id).rect.center();
+    click_point(ctx, app, size, point);
+}
+
+fn drag_point(
+    ctx: &egui::Context,
+    app: &mut FeedlessApp,
+    size: Vec2,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    feed_frame(ctx, app, size, None, vec![egui::Event::PointerMoved(from)]);
+    feed_frame(
+        ctx,
+        app,
+        size,
+        None,
+        vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    feed_frame(ctx, app, size, None, vec![egui::Event::PointerMoved(to)]);
+    feed_frame(
+        ctx,
+        app,
+        size,
+        None,
+        vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    feed_frame(ctx, app, size, None, vec![]);
+}
+
+fn choose_option(
+    ctx: &egui::Context,
+    app: &mut FeedlessApp,
+    size: Vec2,
+    trigger: &'static str,
+    option: egui::Id,
+) {
+    click_control(ctx, app, size, egui::Id::new(trigger));
+    let _ = feed_frame(ctx, app, size, None, vec![]);
+    let point = control(ctx, option).rect.center();
+    click_point(ctx, app, size, point);
+    let _ = feed_frame(ctx, app, size, None, vec![]);
+}
+
+fn card_order(ctx: &egui::Context, app: &FeedlessApp) -> Vec<String> {
+    feed_cards(ctx, app)
+        .into_iter()
+        .map(|(video_id, _)| video_id)
+        .collect()
+}
+
+#[test]
+fn feed_toolbar_sorts_and_filters_visible_videos() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let mut app = feed_filter_app();
+    let size = Vec2::new(1200.0, 1000.0);
+    feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["newest-a", "mid-b", "mid-a", "old-b"]
+    );
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_sort",
+        egui::Id::new(("feed_sort_option", FeedSort::Oldest)),
+    );
+    assert_eq!(app.workspace.feed_options.sort, FeedSort::Oldest);
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["old-b", "mid-a", "mid-b", "newest-a"]
+    );
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_sort",
+        egui::Id::new(("feed_sort_option", FeedSort::MostViewed)),
+    );
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["old-b", "mid-a", "newest-a", "mid-b"]
+    );
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_sort",
+        egui::Id::new(("feed_sort_option", FeedSort::Newest)),
+    );
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["newest-a", "mid-b", "mid-a", "old-b"]
+    );
+
+    click_control(&ctx, &mut app, size, egui::Id::new("feed_channels"));
+    let _ = feed_frame(&ctx, &mut app, size, None, vec![]);
+    let point = control(&ctx, egui::Id::new(("feed_channel_filter", "channel-a")))
+        .rect
+        .center();
+    click_point(&ctx, &mut app, size, point);
+    assert!(app
+        .workspace
+        .feed_options
+        .excluded_channels
+        .contains("channel-a"));
+    assert_eq!(card_order(&ctx, &app), ["mid-b", "old-b"]);
+    let all = control(&ctx, egui::Id::new("feed_channel_all"))
+        .rect
+        .center();
+    click_point(&ctx, &mut app, size, all);
+    assert!(app.workspace.feed_options.excluded_channels.is_empty());
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["newest-a", "mid-b", "mid-a", "old-b"]
+    );
+
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_date",
+        egui::Id::new(("feed_date_option", UploadDateFilter::LastWeek)),
+    );
+    assert_eq!(card_order(&ctx, &app), ["newest-a"]);
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_date",
+        egui::Id::new(("feed_date_option", UploadDateFilter::LastMonth)),
+    );
+    assert_eq!(card_order(&ctx, &app), ["newest-a", "mid-b", "mid-a"]);
+
+    click_control(&ctx, &mut app, size, egui::Id::new("feed_date"));
+    let _ = feed_frame(&ctx, &mut app, size, None, vec![]);
+    let custom = control(
+        &ctx,
+        egui::Id::new(("feed_date_option", UploadDateFilter::Custom)),
+    )
+    .rect
+    .center();
+    click_point(&ctx, &mut app, size, custom);
+    let _ = feed_frame(&ctx, &mut app, size, None, vec![]);
+    assert_eq!(
+        app.workspace.feed_options.upload_date,
+        UploadDateFilter::Custom
+    );
+    let slider = control(&ctx, egui::Id::new("feed_date_slider")).rect;
+    assert!(slider.width() > 0.0);
+    let from = control(&ctx, egui::Id::new("feed_date_slider_from"))
+        .rect
+        .center();
+    let to = control(&ctx, egui::Id::new("feed_date_slider_to"))
+        .rect
+        .center();
+    assert!(app.workspace.feed_options.custom_from.is_none());
+    assert!(app.workspace.feed_options.custom_to.is_none());
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["newest-a", "mid-b", "mid-a", "old-b"]
+    );
+    drag_point(&ctx, &mut app, size, from, to);
+    assert_eq!(card_order(&ctx, &app), ["newest-a"]);
+    assert!(app.workspace.feed_options.custom_from.is_some());
+    drag_point(&ctx, &mut app, size, to, from);
+    assert_eq!(
+        card_order(&ctx, &app),
+        ["newest-a", "mid-b", "mid-a", "old-b"]
+    );
+    assert!(app.workspace.feed_options.custom_from.is_none());
+    drag_point(&ctx, &mut app, size, to, from);
+    assert_eq!(card_order(&ctx, &app), ["old-b"]);
+    assert!(app.workspace.feed_options.custom_to.is_some());
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(has_text(&output, "Upload date: Custom range"));
+}
+
+#[test]
+fn feed_filters_empty_state_keeps_history_and_omits_slider_without_dates() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let mut app = feed_filter_app();
+    let size = Vec2::new(1200.0, 1000.0);
+    let mut watched = filter_video(
+        "watched-1",
+        "channel-a",
+        "Alpha",
+        Utc::now() - Duration::hours(3),
+        Some(1),
+    );
+    watched.title = "watched video".into();
+    app.workspace.watch_history = vec![watched];
+    app.workspace
+        .feed_options
+        .excluded_channels
+        .extend(["channel-a".into(), "channel-b".into()]);
+    feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(has_text(&output, "No videos match your filters."));
+    assert!(has_text(&output, "Channels: None"));
+    assert!(has_text(&output, "Watch history"));
+    assert_eq!(card_order(&ctx, &app), ["watched-1"]);
+
+    app.workspace.feed_options.excluded_channels.clear();
+    app.workspace.videos.clear();
+    app.workspace.feed_options.upload_date = UploadDateFilter::Custom;
+    click_control(&ctx, &mut app, size, egui::Id::new("feed_date"));
+    let _ = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+    let output = settings_frame(&ctx, &mut app, size, vec![]);
+    assert!(has_text(&output, "No upload dates yet."));
+    assert!(ctx
+        .read_response(egui::Id::new("feed_date_slider"))
+        .is_none());
+    assert_eq!(card_order(&ctx, &app), ["watched-1"]);
+}
+
+#[test]
+fn feed_last_year_filter_keeps_only_previous_calendar_year() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let now = Utc::now();
+    let previous_year = NaiveDate::from_ymd_opt(now.year() - 1, 6, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc();
+    let mut app = feed_filter_app();
+    app.workspace.videos = vec![
+        filter_video(
+            "recent",
+            "channel-a",
+            "Alpha",
+            now - Duration::days(2),
+            Some(10),
+        ),
+        filter_video("previous", "channel-b", "Beta", previous_year, Some(5)),
+    ];
+    let size = Vec2::new(1200.0, 1000.0);
+    feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+    assert_eq!(card_order(&ctx, &app), ["recent", "previous"]);
+    choose_option(
+        &ctx,
+        &mut app,
+        size,
+        "feed_date",
+        egui::Id::new(("feed_date_option", UploadDateFilter::LastYear)),
+    );
+    assert_eq!(card_order(&ctx, &app), ["previous"]);
+}
+
+#[test]
+fn feed_toolbar_adapts_rows_and_keeps_cards_below_controls() {
+    for (window_width, rows) in [(300.0, 3), (564.0, 2), (760.0, 1), (1200.0, 1)] {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut app = scrolling_app(3);
+        let size = Vec2::new(window_width, 760.0);
+        let frame = feed_frame(&ctx, &mut app, size, Some(0.0), vec![]);
+        let layout = frame.layout;
+        assert_eq!(feed_toolbar_rows(layout.inner_width), rows);
+        let sort = control(&ctx, egui::Id::new("feed_sort")).rect;
+        let channels = control(&ctx, egui::Id::new("feed_channels")).rect;
+        let date = control(&ctx, egui::Id::new("feed_date")).rect;
+        let controls = [sort, channels, date];
+        for rect in controls {
+            assert_near(rect.height(), FEED_CONTROL_HEIGHT);
+            assert!(rect.left() >= layout.content.left() + FEED_PADDING - 0.1);
+            assert!(
+                rect.right() <= layout.content.left() + FEED_PADDING + layout.inner_width + 0.1
+            );
+        }
+        for (index, left) in controls.iter().enumerate() {
+            for right in &controls[index + 1..] {
+                assert!(!left.intersects(*right));
+            }
+        }
+        let mut tops: Vec<f32> = controls.iter().map(|rect| rect.top()).collect();
+        tops.sort_by(f32::total_cmp);
+        tops.dedup_by(|left, right| (*left - *right).abs() < 0.1);
+        assert_eq!(tops.len(), rows);
+        let output = &frame.output;
+        let feed = header_text(output, "For you");
+        let toolbar_top = tops[0];
+        let toolbar_bottom = controls
+            .iter()
+            .map(|rect| rect.bottom())
+            .fold(f32::MIN, f32::max);
+        assert_near(
+            toolbar_top - (feed.pos.y + feed.galley.size().y),
+            FEED_HEADING_GAP,
+        );
+        assert_near(
+            toolbar_bottom - toolbar_top,
+            feed_toolbar_height(layout.inner_width),
+        );
+        let first = feed_cards(&ctx, &app)[0].1.rect;
+        assert_near(first.top() - toolbar_bottom, CARD_GAP);
     }
 }
