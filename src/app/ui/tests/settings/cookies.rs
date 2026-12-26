@@ -129,6 +129,32 @@ fn login_popup_explains_the_single_sign_in() {
 
 #[cfg(windows)]
 #[test]
+fn login_popup_copies_the_pending_google_sign_in_link() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = Vec2::new(760.0, 560.0);
+    let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic&state=synthetic";
+    let mut app = FeedlessApp {
+        work: Work {
+            active: Some(ActiveJob::Login),
+            login_url: Some(url.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    app.begin_session(SessionKind::Login, url, None);
+    let mut output = None;
+    for _ in 0..25 {
+        output = Some(session_frame(&ctx, &mut app, size, vec![]));
+    }
+    let output = output.unwrap();
+    assert!(has_text(&output, "Copy Google sign-in link"));
+    let output = session_click_label(&ctx, &mut app, size, &output, "Copy Google sign-in link");
+    assert_eq!(output.platform_output.copied_text, url);
+}
+
+#[cfg(windows)]
+#[test]
 fn sign_in_popup_over_settings_dims_the_settings_window() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);

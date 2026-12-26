@@ -19,6 +19,12 @@ impl FeedlessApp {
             if self.busy() {
                 ui.spinner();
                 ui.label("Waiting for Google sign-in…");
+                if let Some(url) = self.work.login_url.clone() {
+                    ui.add_space(10.0);
+                    if secondary_button(ui, "Copy Google sign-in link") {
+                        ui.ctx().copy_text(url);
+                    }
+                }
             } else if ui
                 .add_enabled_ui(self.workspace.client.is_some(), |ui| {
                     primary_button(ui, "Log in with Google")

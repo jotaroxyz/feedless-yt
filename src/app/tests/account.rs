@@ -585,6 +585,34 @@ fn absent_client_config_keeps_cached_feed_available() {
 }
 
 #[test]
+fn pending_login_url_clears_when_login_ends_or_another_job_begins() {
+    let ctx = egui::Context::default();
+    let (tx, rx) = mpsc::channel();
+    let mut app = FeedlessApp {
+        work: Work {
+            active: Some(ActiveJob::Login),
+            login_url: Some("https://accounts.google.com/o/oauth2/v2/auth?state=synthetic".into()),
+            events: Some(rx),
+            sender: Some(tx.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    tx.send(Event::LoggedIn(Err("synthetic login failure".into())))
+        .unwrap();
+    app.poll_events(&ctx);
+    assert!(app.work.login_url.is_none());
+    app.work.begin(ActiveJob::Login);
+    app.work.login_url = Some("https://accounts.google.com/".into());
+    app.work.begin(ActiveJob::Logout);
+    assert!(app.work.login_url.is_none());
+    app.work.begin(ActiveJob::Login);
+    app.work.login_url = Some("https://accounts.google.com/".into());
+    app.work.begin_feed(CancelToken::new());
+    assert!(app.work.login_url.is_none());
+}
+
+#[test]
 fn logout_returns_to_login_and_retains_client() {
     let (tx, rx) = mpsc::channel();
     let client = OAuthClient {

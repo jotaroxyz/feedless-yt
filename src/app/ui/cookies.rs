@@ -53,6 +53,9 @@ impl FeedlessApp {
         let width = (screen.width() - 48.0).clamp(1.0, 440.0);
         let level = super::super::popup::ModalLevel::over(self.settings_visible());
         let frame = settings_window_frame(&ctx.style());
+        let login_url = (kind == SessionKind::Login)
+            .then(|| self.work.login_url.clone())
+            .flatten();
         let mut cancel = false;
         super::super::popup::show_modal(
             ctx,
@@ -80,6 +83,13 @@ impl FeedlessApp {
                 }
                 ui.add_space(SPACE_SM);
                 ui.horizontal(|ui| {
+                    if let Some(url) = &login_url {
+                        if animated_button(ui, egui::Button::new("Copy Google sign-in link"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(url.clone());
+                        }
+                    }
                     if animated_button(ui, egui::Button::new("Cancel")).clicked() {
                         cancel = true;
                     }

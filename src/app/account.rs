@@ -11,7 +11,7 @@ use crate::{
         theme::{apply_theme, Theme},
     },
     feed::{
-        auth::{login_flow, revoke_token, session_access, Credentials, OAuthClient, Session},
+        auth::{revoke_token, session_access, Credentials, OAuthClient, Session},
         youtube::{fetch_profile, fetch_subscriptions},
         FeedError,
     },
@@ -246,29 +246,34 @@ impl FeedlessApp {
         let tx = self.work.begin(ActiveJob::Login);
         self.error = None;
         self.work.clear_feed_refresh();
+        if let Some(worker) = self.services.login_worker.clone() {
+            self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
+            worker(client, tx);
+            return;
+        }
         #[cfg(windows)]
-        if self.services.login_worker.is_none() {
-            self.set_status(Status::Notice, "Opening Google sign-in…");
-            match crate::feed::auth::begin_login(&client) {
-                Ok((pending, url)) => {
+        self.set_status(Status::Notice, "Opening Google sign-in…");
+        #[cfg(not(windows))]
+        self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
+        match crate::feed::auth::begin_login(&client) {
+            Ok((pending, url)) => {
+                self.work.login_url = Some(url.clone());
+                #[cfg(windows)]
+                {
                     let cancel = super::CancelToken::new();
                     let flag = cancel.shared();
                     self.cookies.login = Some(cancel);
                     self.begin_session(super::SessionKind::Login, url, None);
                     spawn_login_web(ctx, client, pending, tx, flag);
                 }
-                Err(error) => {
-                    self.work.end();
-                    self.notice = None;
-                    self.set_status(Status::Error, text::feed(&error));
-                }
+                #[cfg(not(windows))]
+                spawn_login(ctx, client, pending, url, tx);
             }
-            return;
-        }
-        self.set_status(Status::Notice, "Opening Google sign-in in your browser…");
-        match &self.services.login_worker {
-            Some(worker) => worker(client, tx),
-            None => spawn_login(ctx, client, tx),
+            Err(error) => {
+                self.work.end();
+                self.notice = None;
+                self.set_status(Status::Error, text::feed(&error));
+            }
         }
     }
 
@@ -386,9 +391,17 @@ fn spawn_login_web(
     });
 }
 
-fn spawn_login(ctx: &egui::Context, client: OAuthClient, tx: Sender<Event>) {
+#[cfg(not(windows))]
+fn spawn_login(
+    ctx: &egui::Context,
+    client: OAuthClient,
+    pending: crate::feed::auth::PendingLogin,
+    url: String,
+    tx: Sender<Event>,
+) {
     spawn_worker(ctx, move || {
-        let result = login_flow(&client)
+        let result = crate::feed::auth::open_in_browser(&url)
+            .and_then(|()| pending.wait(&client, None))
             .map_err(|error| text::feed(&error))
             .and_then(|(session, access_token)| {
                 save_credentials(&Credentials {

@@ -237,16 +237,15 @@ impl PendingLogin {
     }
 }
 
-pub(crate) fn login_flow(client_config: &OAuthClient) -> Result<(Session, String), FeedError> {
-    let (pending, url) = begin_login(client_config)?;
-    webbrowser::open(&url).map_err(|error| {
+#[cfg(not(windows))]
+pub(crate) fn open_in_browser(url: &str) -> Result<(), FeedError> {
+    webbrowser::open(url).map_err(|error| {
         logging::error(format!(
             "oauth browser open failed error={}",
             logging::sanitize_untrusted(&error.to_string(), 120)
         ));
         FeedError::BrowserOpen
-    })?;
-    pending.wait(client_config, None)
+    })
 }
 
 fn read_callback(stream: &mut TcpStream) -> Result<String, CallbackRejected> {

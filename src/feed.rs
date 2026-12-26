@@ -5,11 +5,14 @@ pub(crate) mod youtube;
 #[derive(Debug)]
 pub(crate) enum FeedError {
     OAuthListener,
+    #[cfg(not(windows))]
     BrowserOpen,
     SignInCancelled,
     SignInTimeout,
     SignInStateMismatch,
-    SignInRejected { message: Option<String> },
+    SignInRejected {
+        message: Option<String>,
+    },
     TokenCache,
     SubscriptionsShape,
     SubscriptionsInvalid,

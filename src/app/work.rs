@@ -88,6 +88,7 @@ impl<T> Job<T> {
 #[derive(Default)]
 pub(crate) struct Work {
     pub(super) active: Option<ActiveJob>,
+    pub(super) login_url: Option<String>,
     pub(super) events: Option<Receiver<Event>>,
     pub(super) sender: Option<Sender<Event>>,
     pub(super) feed: Option<CancelToken>,
@@ -112,6 +113,7 @@ impl Work {
     pub(super) fn begin(&mut self, job: ActiveJob) -> Sender<Event> {
         let tx = self.sender();
         self.active = Some(job);
+        self.login_url = None;
         tx
     }
 
@@ -123,11 +125,13 @@ impl Work {
         let tx = self.sender();
         self.feed = Some(cancel);
         self.active = Some(ActiveJob::Feed);
+        self.login_url = None;
         tx
     }
 
     pub(super) fn end(&mut self) {
         self.active = None;
+        self.login_url = None;
     }
 
     pub(super) fn clear_feed_refresh(&mut self) {

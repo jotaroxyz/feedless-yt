@@ -1,6 +1,51 @@
 use super::support::*;
 
 #[test]
+fn login_page_copies_the_pending_google_sign_in_link() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic&state=synthetic";
+    let mut app = FeedlessApp {
+        page: Page::Login,
+        work: Work {
+            active: Some(ActiveJob::Login),
+            login_url: Some(url.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let size = Vec2::new(760.0, 560.0);
+    let output = settings_frame_at(&ctx, &mut app, size, 0.0, vec![]);
+    assert!(has_text(&output, "Waiting for Google sign-in…"));
+    assert!(has_text(&output, "Copy Google sign-in link"));
+    let text = header_text(&output, "Copy Google sign-in link");
+    let point = text.pos + text.galley.rect.center().to_vec2();
+    let mut clicked = None;
+    for pressed in [true, false] {
+        clicked = Some(settings_frame_at(
+            &ctx,
+            &mut app,
+            size,
+            0.1,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+    }
+    assert_eq!(clicked.unwrap().platform_output.copied_text, url);
+    app.work.active = None;
+    app.work.login_url = None;
+    let output = settings_frame_at(&ctx, &mut app, size, 0.2, vec![]);
+    assert!(!has_text(&output, "Copy Google sign-in link"));
+}
+
+#[test]
 fn custom_hover_paints_enter_leave_reversal_and_immediate_focus_without_moving() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);

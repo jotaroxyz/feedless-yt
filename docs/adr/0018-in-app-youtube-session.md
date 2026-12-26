@@ -41,7 +41,10 @@ popup window that presents genuine browser chrome and a live address bar.
 - login loads the existing OAuth authorization URL (PKCE, state, loopback callback)
   in the content view on Windows, so one Google sign-in both completes OAuth and
   establishes the YouTube web session in the same profile. other platforms keep the
-  system browser.
+  system browser. while the login job is pending, the login page and the Windows
+  sign-in modal expose that URL for copying, so the flow can be completed in a
+  system browser when the embedded view is rejected; the URL clears when the job
+  ends.
 - closing the popup (X, Alt+F4) hides it and is handled as cancel on the next frame.
   the main window keeps a compact waiting modal with inline errors and `Cancel`;
   cancelling drops the view and, for `Connect`, re-probes the cache. logout drops the
