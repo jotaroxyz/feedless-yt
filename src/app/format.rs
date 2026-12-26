@@ -94,7 +94,7 @@ fn thumbnail_url<'a>(video: &'a Video, variant: &str) -> Option<Cow<'a, str>> {
         url.set_path(&path);
         Some(url.into())
     };
-    Some(resolve().map_or_else(|| Cow::Borrowed(source), Cow::Owned))
+    Some(resolve().map_or(Cow::Borrowed(source), Cow::Owned))
 }
 
 pub(crate) fn video_thumbnail_url(video: &Video) -> Option<Cow<'_, str>> {
