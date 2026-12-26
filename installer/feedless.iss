@@ -6,8 +6,9 @@
 ; derives it there (or from the release tag).
 ; secrets are embedded in feedless-yt.exe at build time; no config or
 ; secret files are shipped. {app} is the app-data dir
-; (%LOCALAPPDATA%\jotaroxyz\feedless-yt): uninstall removes only the
-; installed files and leaves state/logs/caches in place.
+; (%LOCALAPPDATA%\jotaroxyz\feedless-yt): uninstall removes installed files,
+; the complete app-data dir, and the saved Windows credential, while leaving
+; the vendor folder (%LOCALAPPDATA%\jotaroxyz) in place.
 
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -50,6 +51,13 @@ Name: "{autodesktop}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: Create
 [Run]
 Filename: "{app}\feedless-yt.exe"; Description: "Launch Feedless"; Flags: nowait postinstall skipifsilent unchecked
 
+[UninstallRun]
+Filename: "{sys}\cmdkey.exe"; Parameters: "/delete:google-session.feedless-yt"; Flags: runhidden; RunOnceId: "DeleteFeedlessCredentials"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\jotaroxyz\feedless-yt"
+
 [Code]
 var
   StartCheckBox: TNewCheckBox;
@@ -86,6 +94,12 @@ begin
   DesktopCheckBox.Height := ScaleY(17);
   DesktopCheckBox.Caption := 'Create a Desktop &Shortcut';
   DesktopCheckBox.Parent := Page.Surface;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    ForceDirectories(ExpandConstant('{localappdata}\jotaroxyz'));
 end;
 
 function AddToStart: Boolean;

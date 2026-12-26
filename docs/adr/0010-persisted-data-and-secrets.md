@@ -27,6 +27,7 @@ come from three places, and private files must not outlive their audience.
   so the folder stays private as a whole. a failed restriction warns and never blocks
   logging.
 - log retention is seven days by the timestamp in the file name.
+- uninstalling removes the installed files, the complete app-data directory (state, preferences, logs, caches, WebView2 profile), and the Windows Credential Manager entry; the `{localappdata}\jotaroxyz` vendor directory stays in place for other apps. logout clears state, preferences, remembered session/profile, and credentials but keeps logs.
 - app data paths are injected on the app (`state_path`, and on windows
   `session_path`), so tests write temporary files and never read or overwrite the
   user's saved state or remembered session.

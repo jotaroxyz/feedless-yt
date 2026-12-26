@@ -50,7 +50,10 @@ there.
 
 download `FeedlessSetup-<version>.exe` from the GitHub releases page. it installs
 per user to `%LOCALAPPDATA%\jotaroxyz\feedless-yt` and offers Start and optional
-desktop shortcuts; no administrator rights are needed.
+desktop shortcuts; no administrator rights are needed. uninstalling removes the
+installed files, app data (including logs, caches, and the WebView2 profile), and
+the saved Windows credential, leaving the `%LOCALAPPDATA%\jotaroxyz` vendor folder
+intact.
 
 ### Linux
 
@@ -108,8 +111,10 @@ the GNU toolchain needs MinGW-w64 (`x86_64-w64-mingw32-gcc` and `windres`) on
 volume, cookie source, the Discord switch, and the usage time limit, and `logs/` holds
 seven days of session logs restricted to the current user. credentials live in Windows Credential
 Manager; Windows playback cookies additionally live in a DPAPI-protected cache and
-the app-owned WebView2 profile. logging out clears all local data and saved
-credentials.
+the app-owned WebView2 profile. logging out clears saved state, preferences, the
+remembered session/profile, and credentials, but leaves logs in place; uninstalling
+removes the complete app-data directory and saved credentials, leaving only the
+`jotaroxyz` vendor folder.
 
 ## development
 
