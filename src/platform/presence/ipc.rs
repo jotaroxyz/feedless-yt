@@ -45,11 +45,19 @@ pub(super) fn handshake_json(client_id: &str) -> String {
 }
 
 pub(super) fn set_activity_json(pid: u32, activity: Option<&Activity>, nonce: u64) -> String {
+    let activity = activity.and_then(|value| {
+        let mut payload = serde_json::to_value(value).ok()?;
+        payload["buttons"] = serde_json::json!([{
+            "label": "Get Feedless",
+            "url": "https://github.com/jotaroxyz/feedless-yt/releases/latest",
+        }]);
+        Some(payload)
+    });
     serde_json::json!({
         "cmd": "SET_ACTIVITY",
         "args": {
             "pid": pid,
-            "activity": activity.map(|value| serde_json::to_value(value).unwrap_or(serde_json::Value::Null)),
+            "activity": activity,
         },
         "nonce": nonce.to_string(),
     })
@@ -264,11 +272,22 @@ mod tests {
         assert_eq!(payload["args"]["pid"], 42);
         assert_eq!(payload["nonce"], "7");
         assert_eq!(payload["args"]["activity"]["type"], 3);
+        let buttons = serde_json::json!([{
+            "label": "Get Feedless",
+            "url": "https://github.com/jotaroxyz/feedless-yt/releases/latest",
+        }]);
+        assert_eq!(payload["args"]["activity"]["buttons"], buttons);
+
         snap.video = None;
-        let main = build_activity(&snap);
-        let payload: serde_json::Value =
-            serde_json::from_str(&set_activity_json(42, Some(&main), 8)).unwrap();
-        assert_eq!(payload["args"]["activity"]["type"], 0);
+        for (settings_visible, sleeping) in [(false, false), (true, false), (false, true)] {
+            snap.settings_visible = settings_visible;
+            snap.sleeping = sleeping;
+            let main = build_activity(&snap);
+            let payload: serde_json::Value =
+                serde_json::from_str(&set_activity_json(42, Some(&main), 8)).unwrap();
+            assert_eq!(payload["args"]["activity"]["type"], 0);
+            assert_eq!(payload["args"]["activity"]["buttons"], buttons);
+        }
         let cleared: serde_json::Value =
             serde_json::from_str(&set_activity_json(42, None, 9)).unwrap();
         assert!(cleared["args"]["activity"].is_null());
