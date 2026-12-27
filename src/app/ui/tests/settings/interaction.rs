@@ -175,7 +175,7 @@ fn settings_time_limit_toggle_defaults_to_30_edits_minutes_and_persists() {
     assert!(has_text(&output, "min"));
     let value = header_text(&output, "30");
     let center = value.pos + value.galley.rect.center().to_vec2();
-    let moved = center + Vec2::new(15.0, 0.0);
+    let moved = center + Vec2::new(-100.0, 0.0);
     for events in [
         vec![egui::Event::PointerMoved(center)],
         vec![
@@ -201,8 +201,7 @@ fn settings_time_limit_toggle_defaults_to_30_edits_minutes_and_persists() {
         settings_frame(&ctx, &mut app, size, events);
     }
     let minutes = app.preferences.time_limit_minutes.unwrap();
-    assert_ne!(minutes, 30);
-    assert!((1..=1440).contains(&minutes));
+    assert_eq!(minutes, 5);
     assert_eq!(
         load_preferences(&app.state_path)
             .unwrap()

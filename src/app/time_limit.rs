@@ -3,7 +3,7 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 
 pub(super) const DEFAULT_TIME_LIMIT_MINUTES: u32 = 30;
-pub(super) const MIN_TIME_LIMIT_MINUTES: u32 = 1;
+pub(super) const MIN_TIME_LIMIT_MINUTES: u32 = 5;
 pub(super) const MAX_TIME_LIMIT_MINUTES: u32 = 1440;
 
 #[derive(Default)]

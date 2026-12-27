@@ -68,12 +68,12 @@ fn time_limit_clamps_disables_and_rearms_after_changes() {
         ..Default::default()
     };
     app.set_time_limit(Some(0));
-    assert_eq!(app.preferences.time_limit_minutes, Some(1));
+    assert_eq!(app.preferences.time_limit_minutes, Some(5));
     assert_eq!(
         load_preferences(&app.state_path)
             .unwrap()
             .time_limit_minutes,
-        Some(1)
+        Some(5)
     );
     app.set_time_limit(Some(9999));
     assert_eq!(app.preferences.time_limit_minutes, Some(1440));

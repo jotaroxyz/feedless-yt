@@ -9,7 +9,7 @@ introduce a reset-prone daily ledger or block the existing modal and playback ru
 ## Decisions
 
 - `preferences.json` stores `time_limit_minutes: Option<u32>` (absent/null is off);
-  enabling in Settings defaults to 30 minutes and values clamp to 1..=1440.
+  enabling in Settings defaults to 30 minutes and values clamp to 5..=1440.
 - the timer counts app-open wall time since launch in a `TimeLimitState` group; it is
   not persisted across launches, so each run gets a fresh session window. logout
   resets the preference and reminder state with the rest of the preferences.
