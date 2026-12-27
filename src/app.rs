@@ -37,6 +37,8 @@ mod presence;
 pub(crate) mod text;
 mod time_limit;
 mod ui;
+#[cfg(windows)]
+mod updater;
 mod work;
 mod workspace;
 
@@ -241,6 +243,8 @@ pub struct FeedlessApp {
     cookies: CookieState,
     presence: PresenceState,
     time_limit: time_limit::TimeLimitState,
+    #[cfg(windows)]
+    updater: updater::UpdatePhase,
     work: work::Work,
     state_path: Option<PathBuf>,
     #[cfg(windows)]
@@ -346,6 +350,8 @@ impl FeedlessApp {
         app.presence.last_input_at = Some(Instant::now());
         app.presence.main_since_ms = Some(chrono::Utc::now().timestamp_millis());
         app.time_limit.started_at = Some(Instant::now());
+        #[cfg(windows)]
+        app.start_update_check(&cc.egui_ctx);
         app
     }
 
@@ -440,8 +446,12 @@ impl eframe::App for FeedlessApp {
         self.poll_session(ctx);
         self.poll_playback(ctx);
         self.poll_time_limit(ctx);
+        #[cfg(windows)]
+        self.poll_updater(ctx);
         self.images.poll(ctx);
         self.settings_animation(ctx);
+        #[cfg(windows)]
+        self.activate_update_prompt(ctx);
         self.refresh_shortcut(ctx);
         if let Some(state) = &mut self.playback {
             state.bounds = None;
@@ -471,6 +481,8 @@ impl eframe::App for FeedlessApp {
             #[cfg(windows)]
             self.session_popup(ctx);
             self.time_limit_popup(ctx);
+            #[cfg(windows)]
+            self.update_popup(ctx);
         }
         #[cfg(windows)]
         self.sync_player(ctx, _frame);

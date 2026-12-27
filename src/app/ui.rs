@@ -7,6 +7,8 @@ mod login;
 mod player;
 mod settings;
 mod time_limit;
+#[cfg(windows)]
+mod updater;
 mod widgets;
 
 #[cfg(test)]

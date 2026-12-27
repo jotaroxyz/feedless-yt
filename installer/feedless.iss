@@ -45,8 +45,8 @@ Source: "{#DistDir}\feedless-yt.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: AddToStart
-Name: "{autodesktop}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: CreateDesktopShortcut
+Name: "{autoprograms}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: not IsUpdateMode and AddToStart
+Name: "{autodesktop}\Feedless"; Filename: "{app}\feedless-yt.exe"; Check: not IsUpdateMode and CreateDesktopShortcut
 
 [Run]
 Filename: "{app}\feedless-yt.exe"; Description: "Launch Feedless"; Flags: nowait postinstall skipifsilent unchecked
@@ -100,6 +100,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
     ForceDirectories(ExpandConstant('{localappdata}\jotaroxyz'));
+end;
+
+function IsUpdateMode: Boolean;
+begin
+  Result := ExpandConstant('{param:FeedlessUpdate|0}') = '1';
 end;
 
 function AddToStart: Boolean;

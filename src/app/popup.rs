@@ -93,7 +93,10 @@ impl FeedlessApp {
     pub(super) fn modal_visible(&self) -> bool {
         #[cfg(windows)]
         {
-            self.settings_visible() || self.session_visible() || self.time_limit.reminder_open
+            self.settings_visible()
+                || self.session_visible()
+                || self.time_limit.reminder_open
+                || self.update_prompt_visible()
         }
         #[cfg(not(windows))]
         {
@@ -103,6 +106,14 @@ impl FeedlessApp {
 
     pub(super) fn popup_visible(&self) -> bool {
         self.profile_open || self.modal_visible()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn update_prompt_visible(&self) -> bool {
+        self.updater.has_prompt()
+            && !self.settings_visible()
+            && !self.session_visible()
+            && !self.time_limit.reminder_open
     }
 
     #[cfg(windows)]
@@ -119,6 +130,9 @@ impl FeedlessApp {
         }
         if self.time_limit.reminder_open && !self.session_visible() {
             rects.extend(area_rect(egui::Id::new("time_limit_popup")));
+        }
+        if self.update_prompt_visible() {
+            rects.extend(area_rect(egui::Id::new("update_popup")));
         }
         if self.profile_open {
             rects.extend(self.profile_popup_rect.map(|rect| rect.expand(8.0)));

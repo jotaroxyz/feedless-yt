@@ -7,3 +7,5 @@ pub(crate) mod presence;
 pub(crate) mod private;
 pub(crate) mod process;
 pub(crate) mod storage;
+#[cfg(windows)]
+pub(crate) mod updater;
