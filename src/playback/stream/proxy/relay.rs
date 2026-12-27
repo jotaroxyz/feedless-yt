@@ -232,7 +232,55 @@ async fn fetch_subtitle(state: &State, subtitle: &Subtitle) -> Result<Vec<u8>, S
             }
         }
     }
-    Ok(body)
+    Ok(normalize_vtt(&body))
+}
+
+fn cue_timestamp(value: &[u8]) -> bool {
+    !value.is_empty()
+        && value.contains(&b':')
+        && value.contains(&b'.')
+        && value
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b':' || *byte == b'.')
+}
+
+fn write_cue_timing(output: &mut Vec<u8>, line: &[u8]) -> bool {
+    let Some(arrow) = line.windows(3).position(|window| window == b"-->") else {
+        return false;
+    };
+    let start = line[..arrow].trim_ascii();
+    let end = line[arrow + 3..].trim_ascii_start();
+    let end_len = end
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace())
+        .unwrap_or(end.len());
+    let end = &end[..end_len];
+    if !cue_timestamp(start) || !cue_timestamp(end) {
+        return false;
+    }
+    output.extend_from_slice(start);
+    output.extend_from_slice(b" --> ");
+    output.extend_from_slice(end);
+    true
+}
+
+fn normalize_vtt(body: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(body.len());
+    for line in body.split_inclusive(|byte| *byte == b'\n') {
+        let (content, ending) = if let Some(content) = line.strip_suffix(b"\r\n") {
+            (content, &b"\r\n"[..])
+        } else if let Some(content) = line.strip_suffix(b"\n") {
+            (content, &b"\n"[..])
+        } else {
+            (line, &b""[..])
+        };
+        if !write_cue_timing(&mut output, content) {
+            output.extend_from_slice(line);
+            continue;
+        }
+        output.extend_from_slice(ending);
+    }
+    output
 }
 
 pub(super) fn proxy_subtitle(
@@ -277,5 +325,20 @@ impl Write for CancelWriter<'_> {
     }
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_vtt;
+
+    #[test]
+    fn vtt_cues_drop_placement_settings_and_keep_other_lines() {
+        assert_eq!(
+            normalize_vtt(
+                b"WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.500 align:start position:0%\r\nhello --> world\r\n00:01.000 --> 00:02.000 line:90%"
+            ),
+            b"WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.500\r\nhello --> world\r\n00:01.000 --> 00:02.000"
+        );
     }
 }

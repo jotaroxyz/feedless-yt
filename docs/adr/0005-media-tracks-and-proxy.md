@@ -26,7 +26,8 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   languages. manual languages win their language slot, automatic entries are
   labeled auto-generated or auto-translated, duplicate urls collapse, and the
   subtitle control hides only when neither source has captions. the proxy fetches
-  them without cookies, bounded and cancellable, and serves `text/vtt`;
+  them without cookies, bounded and cancellable, and serves `text/vtt` with cue
+  placement settings stripped so native captions stay centered at the bottom;
   subtitles start off until selected.
 - a 403 is retried once immediately and once more after a six-second
   cancellation-aware cooldown: long streams draw throttling 403s under concurrent

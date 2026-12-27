@@ -291,7 +291,7 @@ fn subtitle_routes_fetch_without_cookies_and_support_head() {
             let text = String::from_utf8_lossy(&buffer[..count]).to_string();
             assert!(!text.to_ascii_lowercase().contains("cookie:"));
             seen.push(text);
-            let body = b"WEBVTT\n\nhello\n";
+            let body = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000 align:start position:0%\nhello\n";
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/vtt\r\nSet-Cookie: leaked=synthetic\r\n\r\n",
@@ -344,7 +344,7 @@ fn subtitle_routes_fetch_without_cookies_and_support_head() {
         .contains("content-type: text/vtt; charset=utf-8\r\n"));
     assert!(response.contains("Content-Security-Policy:"));
     assert!(response.contains("media-src 'self'"));
-    assert!(response.ends_with("WEBVTT\n\nhello\n"));
+    assert!(response.ends_with("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhello\n"));
     assert!(!response.to_ascii_lowercase().contains("set-cookie"));
     assert!(!response.contains("secret=synthetic"));
     let head = request(&server, &format!("{base}subtitle0"), "HEAD");
