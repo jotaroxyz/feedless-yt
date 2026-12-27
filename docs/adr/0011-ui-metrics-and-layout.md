@@ -42,5 +42,6 @@ palette or style changes do not desynchronize them.
   icon widget, so the accessible button label stays the row text.
 - the player page's below-media reserve is 58 points (7 gap, title, 9 gap, 42
   channel row) plus 36 when the retry button is shown.
-- a pointer-driven volume change (slider commit or mute click) releases the control's
-  focus so auto-hide re-arms; a keyboard change keeps it.
+- pointer-driven control changes and menu selections release the control's focus so
+  auto-hide re-arms; keyboard changes keep focus and keep the controls visible. the
+  player controls fade after 1.5 seconds of playback inactivity.

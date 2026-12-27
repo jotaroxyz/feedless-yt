@@ -51,4 +51,5 @@ served by the app.
   rule, and playback speed is reapplied on both elements after any track load.
 - quality, audio, subtitle, and speed controls share one menu; the audio, quality,
   and subtitle buttons hide when there is no choice. subtitle tracks are created as
-  `<track>` elements and are enabled through their TextTrack mode.
+  `<track>` elements and are enabled through their TextTrack mode; the native caption
+  display is raised 24px from the player edge so centered captions keep bottom padding.

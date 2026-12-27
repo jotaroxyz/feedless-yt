@@ -540,12 +540,55 @@ function mountPage(media, { fetchError = false } = {}) {
     }
     els.menu.hidden = true;
     const messages = [];
+    const timers = new Map();
+    let timerId = 0;
+    let now = 0;
+    const doc = {
+        body: new El(),
+        activeElement: null,
+        getElementById: id => ({ video, audio, ...els })[id],
+        createElement: () => wire(new El())
+    };
+    doc.activeElement = doc.body;
+    function focusElement(el) {
+        if (doc.activeElement === el) return;
+        if (doc.activeElement && doc.activeElement !== doc.body) {
+            const previous = doc.activeElement;
+            doc.activeElement = doc.body;
+            els.controls.emit("focusout", { target: previous });
+        }
+        doc.activeElement = el;
+        els.controls.emit("focusin", { target: el });
+    }
+    function blurElement(el) {
+        el.blurred = true;
+        if (doc.activeElement !== el) return;
+        doc.activeElement = doc.body;
+        els.controls.emit("focusout", { target: el });
+    }
+    function wire(el) {
+        el.focus = () => focusElement(el);
+        el.blur = () => blurElement(el);
+        return el;
+    }
+    for (const el of Object.values(els)) wire(el);
+    function setTimer(handler, delay) {
+        const id = ++timerId;
+        timers.set(id, { at: now + delay, handler });
+        return id;
+    }
+    function clearTimer(id) { timers.delete(id); }
+    function advance(ms) {
+        now += ms;
+        for (const [id, timer] of [...timers]) {
+            if (timer.at <= now) {
+                timers.delete(id);
+                timer.handler();
+            }
+        }
+    }
     const page = {
-        document: {
-            body: new El(),
-            getElementById: id => ({ video, audio, ...els })[id],
-            createElement: () => new El()
-        },
+        document: doc,
         window: {
             ipc: { postMessage: message => messages.push(message) },
             addEventListener: (name, handler) => events.set(name, handler)
@@ -557,11 +600,11 @@ function mountPage(media, { fetchError = false } = {}) {
         AbortSignal,
         setInterval: () => 1,
         clearInterval() {},
-        setTimeout: () => 1,
-        clearTimeout() {}
+        setTimeout: setTimer,
+        clearTimeout: clearTimer
     };
     vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], page);
-    return { video, audio, els, messages, events, page };
+    return { video, audio, els, messages, events, page, advance, timers };
 }
 
 function baseMedia(overrides = {}) {
@@ -634,6 +677,42 @@ test("shared menus switch, close, and hide when not useful", async () => {
     assert.equal(minimal.els.audioBtn.hidden, true);
     assert.equal(minimal.els.subtitlesBtn.hidden, true);
     assert.equal(minimal.els.speedBtn.hidden, false);
+});
+
+test("controls fade after pointer menu selections while keyboard focus keeps them visible", async () => {
+    for (const [button, item] of [["subtitlesBtn", 2], ["speedBtn", 4], ["quality", 1]]) {
+        const { video, audio, els, events, advance, page } = mountPage(baseMedia());
+        await flush();
+        video.emit("canplay");
+        audio.emit("canplay");
+        video.paused = false;
+        events.get("pointerdown")();
+        els[button].focus();
+        els[button].emit("click");
+        const choice = els.menu.children[item];
+        choice.focus();
+        choice.emit("click");
+        assert.equal(els.menu.hidden, true);
+        assert.equal(page.document.activeElement, page.document.body);
+        advance(1499);
+        assert.equal(els.controls.classes.has("hidden"), false);
+        advance(1);
+        assert.equal(els.controls.classes.has("hidden"), true);
+    }
+    const { video, audio, els, events, advance, page } = mountPage(baseMedia());
+    await flush();
+    video.emit("canplay");
+    audio.emit("canplay");
+    video.paused = false;
+    events.get("keydown")({ key: "Tab" });
+    els.speedBtn.focus();
+    els.speedBtn.emit("click");
+    const choice = els.menu.children[4];
+    choice.focus();
+    choice.emit("click");
+    assert.equal(page.document.activeElement, els.speedBtn);
+    advance(5000);
+    assert.equal(els.controls.classes.has("hidden"), false);
 });
 
 test("speed applies to both streams and survives quality and audio switches", async () => {

@@ -10,6 +10,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:
 #stage{position:absolute;inset:0;overflow:hidden;border-radius:8px;background:#000}
 #stage.fullscreen{border-radius:0}
 video{display:block;width:100%;height:100%;object-fit:contain}
+video::-webkit-media-text-track-display{transform:translateY(-24px)}
 audio{display:none}
 button{background:transparent;color:#fff;border:0;border-radius:6px;padding:6px;cursor:pointer;font:inherit;line-height:1}
 button:hover{background:#fff2}
@@ -285,6 +286,7 @@ if (typeof module !== "undefined" && module.exports) {
     let openMenuButton = null;
     let scrubbing = false;
     let focused = false;
+    let pointerFocus = false;
     let hideTimer = null;
     let qualities = [];
     let qualityItems = [];
@@ -368,7 +370,19 @@ if (typeof module !== "undefined" && module.exports) {
             if (!video.paused && !video.ended && !menuOpen && !scrubbing && !focused && !buffering) {
                 controls.classList.add("hidden");
             }
-        }, 2500);
+        }, 1500);
+    }
+    function blurActive() {
+        const active = document.activeElement;
+        if (active && active !== document.body && typeof active.blur === "function") active.blur();
+    }
+    function finishMenuSelection(button) {
+        if (pointerFocus) {
+            blurActive();
+            scheduleHide();
+            return;
+        }
+        button.focus();
     }
     function showControls() {
         controls.classList.remove("hidden");
@@ -444,19 +458,27 @@ if (typeof module !== "undefined" && module.exports) {
     paintVolume();
     toggle.addEventListener("click", togglePlay);
     video.addEventListener("click", () => {
+        if (pointerFocus) blurActive();
         if (menuOpen) closeMenu();
         else togglePlay();
     });
     video.addEventListener("play", () => { updateToggle(); showControls(); });
     video.addEventListener("pause", () => { updateToggle(); showControls(); });
     stage.addEventListener("mousemove", showControls);
+    window.addEventListener("pointerdown", () => { pointerFocus = true; }, true);
     controls.addEventListener("focusin", () => {
-        focused = true;
+        focused = !pointerFocus;
         controls.classList.remove("hidden");
         if (hideTimer) clearTimeout(hideTimer);
         hideTimer = null;
+        if (!focused) scheduleHide();
     });
     controls.addEventListener("focusout", () => { focused = false; scheduleHide(); });
+    controls.addEventListener("click", () => {
+        if (!pointerFocus) return;
+        blurActive();
+        scheduleHide();
+    });
     function paintSeek() {
         const duration = video.duration;
         const pct = Number.isFinite(duration) && duration > 0 ? (Number(seek.value) / duration) * 100 : 0;
@@ -773,7 +795,7 @@ if (typeof module !== "undefined" && module.exports) {
             item.addEventListener("click", () => {
                 switchQuality(index);
                 closeMenu();
-                qualityBtn.focus();
+                finishMenuSelection(qualityBtn);
             });
             qualityItems.push(item);
         });
@@ -787,7 +809,7 @@ if (typeof module !== "undefined" && module.exports) {
             item.addEventListener("click", () => {
                 switchAudio(index);
                 closeMenu();
-                audioBtn.focus();
+                finishMenuSelection(audioBtn);
             });
             audioItems.push(item);
         });
@@ -818,7 +840,7 @@ if (typeof module !== "undefined" && module.exports) {
         off.addEventListener("click", () => {
             selectSubtitle(-1);
             closeMenu();
-            subtitlesBtn.focus();
+            finishMenuSelection(subtitlesBtn);
         });
         subtitleItems.push(off);
         subtitles.forEach((subtitle, index) => {
@@ -828,7 +850,7 @@ if (typeof module !== "undefined" && module.exports) {
             item.addEventListener("click", () => {
                 selectSubtitle(index);
                 closeMenu();
-                subtitlesBtn.focus();
+                finishMenuSelection(subtitlesBtn);
             });
             subtitleItems.push(item);
         });
@@ -842,7 +864,7 @@ if (typeof module !== "undefined" && module.exports) {
             item.addEventListener("click", () => {
                 setSpeed(index);
                 closeMenu();
-                speedBtn.focus();
+                finishMenuSelection(speedBtn);
             });
             speedItems.push(item);
         });
@@ -860,6 +882,7 @@ if (typeof module !== "undefined" && module.exports) {
     window.feedlessSetFullscreen = setFullscreen;
     fullscreenBtn.addEventListener("click", () => setFullscreen(!fullscreen));
     window.addEventListener("keydown", event => {
+        pointerFocus = false;
         if (event.key === "F5") {
             event.preventDefault();
             event.stopImmediatePropagation();
