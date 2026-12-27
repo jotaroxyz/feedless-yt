@@ -5,7 +5,7 @@ use crate::platform::logging;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
-use super::extract::{Format, VideoInfo};
+use super::extract::{Format, SubtitleFormat, VideoInfo};
 
 #[derive(Clone)]
 pub(super) struct Stream {
@@ -334,53 +334,112 @@ pub(super) fn allowed_subtitle_url(url: &Url) -> bool {
     https_origin(url) && url.host_str().is_some()
 }
 
-fn select_subtitles(info: &VideoInfo) -> Vec<Subtitle> {
-    let mut subtitles = Vec::new();
-    let mut seen = BTreeSet::new();
-    let Some(languages) = &info.subtitles else {
-        return subtitles;
-    };
-    for (language, entries) in languages {
-        let language = language.trim();
-        if language.is_empty() || seen.contains(&language.to_ascii_lowercase()) {
-            continue;
-        }
-        let Some(entry) = entries.iter().find(|entry| {
-            entry.ext.as_deref() == Some("vtt")
-                && entry
-                    .url
-                    .as_deref()
-                    .and_then(|url| Url::parse(url).ok())
-                    .is_some_and(|url| allowed_subtitle_url(&url))
-        }) else {
-            continue;
-        };
-        seen.insert(language.to_ascii_lowercase());
-        let url = entry
-            .url
-            .as_deref()
-            .and_then(|url| Url::parse(url).ok())
-            .expect("validated subtitle url");
-        let label = entry
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(language)
-            .to_owned();
-        subtitles.push(Subtitle {
-            url,
-            label,
-            srclang: language.to_owned(),
-        });
+fn subtitle_entry(entry: &SubtitleFormat) -> Option<(&SubtitleFormat, Url)> {
+    if entry.ext.as_deref() != Some("vtt") {
+        return None;
     }
+    let url = entry.url.as_deref().and_then(|url| Url::parse(url).ok())?;
+    allowed_subtitle_url(&url).then_some((entry, url))
+}
+
+fn subtitle_name(entry: &SubtitleFormat, fallback: &str) -> String {
+    entry
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn auto_original(url: &Url) -> bool {
+    !url.query_pairs()
+        .any(|(name, value)| name == "tlang" && !value.is_empty())
+}
+
+fn strip_original_suffix(label: &str) -> &str {
+    const SUFFIX: &str = " (original)";
+    let label = label.trim();
+    if label.to_ascii_lowercase().ends_with(SUFFIX) {
+        label[..label.len() - SUFFIX.len()].trim_end()
+    } else {
+        label
+    }
+}
+
+fn sort_subtitles(subtitles: &mut [Subtitle]) {
     subtitles.sort_by(|left, right| {
         left.label
             .to_ascii_lowercase()
             .cmp(&right.label.to_ascii_lowercase())
             .then_with(|| left.srclang.cmp(&right.srclang))
     });
-    subtitles
+}
+
+fn select_subtitles(info: &VideoInfo) -> Vec<Subtitle> {
+    let mut manual = Vec::new();
+    let mut seen_languages = BTreeSet::new();
+    if let Some(languages) = &info.subtitles {
+        for (language, entries) in languages {
+            let language = language.trim();
+            if language.is_empty() || seen_languages.contains(&language.to_ascii_lowercase()) {
+                continue;
+            }
+            let Some((entry, url)) = entries.iter().find_map(subtitle_entry) else {
+                continue;
+            };
+            seen_languages.insert(language.to_ascii_lowercase());
+            manual.push(Subtitle {
+                url,
+                label: subtitle_name(entry, language),
+                srclang: language.to_owned(),
+            });
+        }
+    }
+    sort_subtitles(&mut manual);
+    let mut original = Vec::new();
+    let mut translated = Vec::new();
+    let mut seen_urls = BTreeSet::new();
+    if let Some(languages) = &info.automatic_captions {
+        for (language, entries) in languages {
+            let key = language.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let Some((entry, url)) = entries.iter().find_map(subtitle_entry) else {
+                continue;
+            };
+            let srclang = key.strip_suffix("-orig").unwrap_or(key);
+            if srclang.is_empty()
+                || seen_languages.contains(&srclang.to_ascii_lowercase())
+                || !seen_urls.insert(url.as_str().to_owned())
+            {
+                continue;
+            }
+            seen_languages.insert(srclang.to_ascii_lowercase());
+            if auto_original(&url) {
+                let name = subtitle_name(entry, srclang);
+                let base = strip_original_suffix(&name);
+                original.push(Subtitle {
+                    url,
+                    label: format!("{base} (auto-generated)"),
+                    srclang: srclang.to_owned(),
+                });
+            } else {
+                let base = subtitle_name(entry, srclang);
+                translated.push(Subtitle {
+                    url,
+                    label: format!("{base} (auto-translated)"),
+                    srclang: srclang.to_owned(),
+                });
+            }
+        }
+    }
+    sort_subtitles(&mut original);
+    sort_subtitles(&mut translated);
+    manual.extend(original);
+    manual.extend(translated);
+    manual
 }
 
 pub(super) fn select_tracks(info: &VideoInfo) -> Result<SelectedTracks, PlaybackError> {

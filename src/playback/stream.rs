@@ -588,15 +588,100 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn automatic_captions_expose_original_and_translations() {
         let info: VideoInfo = serde_json::from_value(json!({
             "formats":[format(720, "vp9", "opus", "https://v.googlevideo.com/x")],
             "automatic_captions": {
-                "en": [{"ext":"vtt", "url":"https://www.youtube.com/auto.vtt", "name":"Auto"}]
+                "ko-orig": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ko&kind=asr", "name":"Korean (Original)"}],
+                "ko": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ko&kind=asr", "name":"Korean"}],
+                "en": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ko&kind=asr&tlang=en", "name":"English"}],
+                "de": [
+                    {"ext":"srv3", "url":"https://www.youtube.com/api/timedtext?lang=ko&fmt=srv3"},
+                    {"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ko&kind=asr&tlang=de", "name":"German"}
+                ],
+                "fr": [{"ext":"vtt", "url":"http://www.youtube.com/api/timedtext?lang=ko&tlang=fr"}],
+                "es": [{"ext":"vtt", "url":"https://user@www.youtube.com/api/timedtext?lang=ko&tlang=es"}],
+                "it": [{"ext":"srv3", "url":"https://www.youtube.com/api/timedtext?lang=ko&tlang=it&fmt=srv3"}]
             }
         }))
         .unwrap();
         let (_, _, subtitles) = select_tracks(&info).unwrap();
-        assert!(subtitles.is_empty());
+        let entries: Vec<_> = subtitles
+            .iter()
+            .map(|subtitle| {
+                (
+                    subtitle.label.as_str(),
+                    subtitle.srclang.as_str(),
+                    subtitle.url.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (
+                    "Korean (auto-generated)",
+                    "ko",
+                    "https://www.youtube.com/api/timedtext?lang=ko&kind=asr"
+                ),
+                (
+                    "English (auto-translated)",
+                    "en",
+                    "https://www.youtube.com/api/timedtext?lang=ko&kind=asr&tlang=en"
+                ),
+                (
+                    "German (auto-translated)",
+                    "de",
+                    "https://www.youtube.com/api/timedtext?lang=ko&kind=asr&tlang=de"
+                ),
+            ]
+        );
+        let info: VideoInfo = serde_json::from_value(json!({
+            "formats":[format(720, "vp9", "opus", "https://v.googlevideo.com/x")],
+            "subtitles": {
+                "en": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=en", "name":"English"}]
+            },
+            "automatic_captions": {
+                "ja-orig": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ja&kind=asr", "name":"Japanese (Original)"}],
+                "en": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ja&kind=asr&tlang=en", "name":"English"}],
+                "de": [{"ext":"vtt", "url":"https://www.youtube.com/api/timedtext?lang=ja&kind=asr&tlang=de", "name":"German"}]
+            }
+        }))
+        .unwrap();
+        let (_, _, subtitles) = select_tracks(&info).unwrap();
+        let entries: Vec<_> = subtitles
+            .iter()
+            .map(|subtitle| {
+                (
+                    subtitle.label.as_str(),
+                    subtitle.srclang.as_str(),
+                    subtitle.url.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (
+                    "English",
+                    "en",
+                    "https://www.youtube.com/api/timedtext?lang=en"
+                ),
+                (
+                    "Japanese (auto-generated)",
+                    "ja",
+                    "https://www.youtube.com/api/timedtext?lang=ja&kind=asr"
+                ),
+                (
+                    "German (auto-translated)",
+                    "de",
+                    "https://www.youtube.com/api/timedtext?lang=ja&kind=asr&tlang=de"
+                ),
+            ]
+        );
     }
 
     #[test]

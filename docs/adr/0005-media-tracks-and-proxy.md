@@ -21,10 +21,13 @@ client, and reqwest/hyper responses do cleanup work when dropped.
   sorts first, and the remaining languages sort by normalized label. every language
   track is served with the original as the default (`audio`, then `audioN`); labels
   fall back to the language code when a format note only carries quality words.
-- subtitles come only from yt-dlp's manual `subtitles` entries (vtt with direct
-  https URLs), never `automatic_captions`. the proxy fetches them without cookies,
-  bounded and cancellable, and serves `text/vtt`; missing manual captions hide the
-  subtitle control.
+- subtitles come from yt-dlp's manual `subtitles` and `automatic_captions`
+  entries (vtt with direct https URLs), including auto-translated `tlang`
+  languages. manual languages win their language slot, automatic entries are
+  labeled auto-generated or auto-translated, duplicate urls collapse, and the
+  subtitle control hides only when neither source has captions. the proxy fetches
+  them without cookies, bounded and cancellable, and serves `text/vtt`;
+  subtitles start off until selected.
 - a 403 is retried once immediately and once more after a six-second
   cancellation-aware cooldown: long streams draw throttling 403s under concurrent
   range requests, the immediate retry covers transient ones, the delayed retry the

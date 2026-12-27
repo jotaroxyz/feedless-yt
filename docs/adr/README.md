@@ -11,7 +11,7 @@ code stays free of narration, and [AGENTS.md](../../AGENTS.md) files keep the
 | [0002](0002-native-player-window-clipping.md) | native child region clipping, fullscreen |
 | [0003](0003-player-ipc-protocol.md) | trusted page, wire format, fullscreen sync |
 | [0004](0004-playback-reports-and-persistence.md) | player event queue, autosave, progress anchors |
-| [0005](0005-media-tracks-and-proxy.md) | track selection, 403 retries, proxy threading |
+| [0005](0005-media-tracks-and-proxy.md) | track and subtitle selection, 403 retries, proxy threading |
 | [0006](0006-remembered-cookie-session.md) | DPAPI session cache, probe and fallback rules |
 | [0008](0008-discord-presence-publishing.md) | activity types, dots, priority change, timestamps |
 | [0009](0009-egui-passes-and-tests.md) | egui pass model and the rendering test harness |

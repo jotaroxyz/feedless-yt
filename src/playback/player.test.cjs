@@ -698,7 +698,7 @@ test("audio switch errors roll back to the previous track", async () => {
     assert.deepEqual(messages.filter(message => message === "feedless:playback-error"), []);
 });
 
-test("manual subtitle tracks start disabled, follow the menu, and survive quality switches", async () => {
+test("subtitle tracks start disabled, follow the menu, and survive quality switches", async () => {
     const { video, els, messages } = mountPage(baseMedia());
     await flush();
     assert.equal(video.children.length, 2);

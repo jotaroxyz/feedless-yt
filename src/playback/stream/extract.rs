@@ -154,6 +154,8 @@ pub(super) struct VideoInfo {
     pub(super) http_headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(super) subtitles: Option<std::collections::BTreeMap<String, Vec<SubtitleFormat>>>,
+    #[serde(default)]
+    pub(super) automatic_captions: Option<std::collections::BTreeMap<String, Vec<SubtitleFormat>>>,
 }
 
 #[derive(Deserialize)]

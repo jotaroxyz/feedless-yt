@@ -276,7 +276,7 @@ fn audio_tracks_are_exposed_and_routed_with_original_first() {
 }
 
 #[test]
-fn manual_subtitle_routes_fetch_without_cookies_and_support_head() {
+fn subtitle_routes_fetch_without_cookies_and_support_head() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let upstream = thread::spawn(move || {

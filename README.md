@@ -16,7 +16,7 @@ them in-app on Windows.
 - subscription picker in Settings, loaded from your signed-in YouTube account
 - watch history (last 20 videos) with per-video resume progress, a Clear history action, and pruning when a selected channel is removed
 - ten themes: five dark and five light
-- native player on Windows with quality and audio-track selection (original track by default), manual-caption subtitles, playback speed, volume persistence, fullscreen, custom controls, and inline playback progress
+- native player on Windows with quality and audio-track selection (original track by default), subtitles (manual, auto-generated, and auto-translated), playback speed, volume persistence, fullscreen, custom controls, and inline playback progress
 - one Google sign-in covers both the feed and the YouTube playback session: on
   Windows it opens a small in-app WebView2 sign-in popup with a live address bar;
   on Linux it opens the system browser, and videos open in the default browser
