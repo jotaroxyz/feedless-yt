@@ -6,6 +6,8 @@
 
 FeedlessYT gives you a desktop YouTube feed built from the subscriptions you pick. No Shorts, live streams, or algorithmic recommendations.
 
+> **Google sign-in notice:** FeedlessYT is still awaiting verification through Google’s Auth Platform. Until that review is complete, Google may flag the app as “dangerous” when you sign in. To use FeedlessYT in the meantime, click through that warning and sign in as usual. Thank you for your understanding!
+
 ## Get started
 
 1. **[Download for Windows x64](https://github.com/jotaroxyz/feedless-yt/releases/latest).** Run `FeedlessSetup-<version>.exe`. No administrator rights are needed.
