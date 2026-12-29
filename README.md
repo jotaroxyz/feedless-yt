@@ -156,4 +156,4 @@ See the [contributor guide](AGENTS.md) for CI, release, and manual verification 
 
 ## License
 
-[GPL-3.0-only](LICENSE). Bundled fonts have [separate licenses](assets/fonts/README.md).
+[GPL-3.0-only](LICENSE); see [NOTICE.md](NOTICE.md) for the copyright, license, and training notice. Bundled fonts have [separate licenses](assets/fonts/README.md).
