@@ -2,153 +2,156 @@
 
 [![Downloads](https://img.shields.io/github/downloads/jotaroxyz/feedless-yt/total?style=for-the-badge&logo=github)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
 [![Release](https://img.shields.io/github/v/release/jotaroxyz/feedless-yt?style=for-the-badge&logo=github)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
+<a href="https://ko-fi.com/E6E22C788Q"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="28" alt="Support me on Ko-fi"></a>
 
-a native desktop YouTube feed for selected subscribed channels. it shows recent
-videos from the channels you choose, with no recommendation algorithm, and plays
-them in-app on Windows.
+FeedlessYT gives you a desktop YouTube feed built from the subscriptions you pick. No Shorts, live streams, or algorithmic recommendations.
 
-## features
+## Get started
 
-- videos-only feed from selected subscribed channels (shorts and live streams are
-  excluded at the source), with view counts and upload age on cards
-- feed sorting (newest, oldest, most viewed), per-feed channel filtering, and
-  upload-date range filters with a custom date slider
-- subscription picker in Settings, loaded from your signed-in YouTube account
-- watch history (last 20 videos) with per-video resume progress, a Clear history action, and pruning when a selected channel is removed
-- ten themes: five dark and five light
-- native player on Windows with quality and audio-track selection (original track by default), subtitles (manual, auto-generated, and auto-translated), playback speed, volume persistence, fullscreen, custom controls, and inline playback progress
-- one Google sign-in covers both the feed and the YouTube playback session: on
-  Windows it opens a small in-app WebView2 sign-in popup with a live address bar;
-  on Linux it opens the system browser, and videos open in the default browser
-- optional Discord Rich Presence (off by default)
-- optional usage time limit with a reminder to turn off the app
-- local-first app data; state files and logs never contain credentials or cookies
+1. **[Download for Windows x64](https://github.com/jotaroxyz/feedless-yt/releases/latest).** Run `FeedlessSetup-<version>.exe`. No administrator rights are needed.
+2. Open FeedlessYT and click **Log in with Google**. On Windows, one sign-in connects both your subscriptions and the in-app player.
+3. Open **Settings** from your profile and click channels under **Available channels** to add them to your feed.
 
-## platform support
+Windows needs the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) and [`yt-dlp`](https://github.com/yt-dlp/yt-dlp#installation) for in-app playback. Put `yt-dlp.exe` next to `feedless-yt.exe` in `%LOCALAPPDATA%\jotaroxyz\feedless-yt`, or add it to your `PATH`. If playback asks for a JavaScript runtime, see [yt-dlp’s setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
-| platform | status | playback |
-| --- | --- | --- |
-| Windows x64 | full support | in-app player (requires `yt-dlp` and WebView2) |
-| Linux x64 | feed, browse, Settings, login/logout (build from source) | opens the video's watch URL in the default browser; no in-app player or saved playback session |
-| macOS | not supported | n/a |
+**Linux:** [Build from source](#build-from-source). The feed and Settings work, but videos open in your default browser. **macOS** isn’t supported.
 
-Discord presence carries `cfg(unix)` IPC code for Linux but has not been verified
-there.
+## A look at the app
 
-## requirements
+All screenshots show demo data.
 
-- a Google desktop OAuth client. official release binaries embed one; source builds
-  need your own (see [configuration](#configuration)). the client needs the YouTube
-  Data API v3 enabled and a consent screen configured.
-- Windows: Edge WebView2 Runtime, `yt-dlp` beside the executable or on `PATH`, and a
-  JavaScript runtime supported by `yt-dlp` when extraction needs one.
-- Linux: an X11 or Wayland session with OpenGL/EGL and `libxkbcommon`.
+### Feed
 
-## install
+Sort by newest, oldest, or most viewed. Filter by channel or upload date, or jump back into a video from watch history.
 
-### Windows
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app_dark1.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/app_light1.png">
+  <img src=".github/assets/app_dark1.png" alt="FeedlessYT feed with watch history, sorting and filters, and a grid of videos">
+</picture>
 
-download `FeedlessSetup-<version>.exe` from the GitHub releases page. it installs
-per user to `%LOCALAPPDATA%\jotaroxyz\feedless-yt` and offers Start and optional
-desktop shortcuts; no administrator rights are needed. uninstalling removes the
-installed files, app data (including logs, caches, and the WebView2 profile), and
-the saved Windows credential, leaving the `%LOCALAPPDATA%\jotaroxyz` vendor folder
-intact.
+<details>
+<summary>Windows player</summary>
 
-### Linux
+Pick the video quality, audio track, subtitles, and playback speed. Unfinished videos resume where you left off.
 
-there is no prebuilt Linux package yet; build from source.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/player_dark1.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/player_light1.png">
+  <img src=".github/assets/player_dark1.png" alt="FeedlessYT player with playback controls and more videos from the selected channels">
+</picture>
 
-## configuration
+</details>
 
-config files live beside the executable and override values embedded at build time:
+<details>
+<summary>Settings</summary>
 
-- `google_secret.json` — Google desktop OAuth client:
-  ```json
-  {
-    "installed": {
-      "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
-      "client_secret": "YOUR_CLIENT_SECRET"
-    }
-  }
-  ```
-- `discord_app_id.json` — Discord application id for Rich Presence, accepted as
-  `{"client_id": "..."}`, `{"app_id": "..."}`, or a bare JSON string of 17–20
-  digits. the portal assets are described in
-  [assets/discord/README.md](assets/discord/README.md).
+Choose which subscriptions appear in your feed and change the theme. You can also enable a reminder to stop watching or set up [Discord Rich Presence](assets/discord/README.md).
 
-a present but invalid runtime file is reported as an error; missing files fall back
-to the build-time values.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/settings_dark1.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/settings_light1.png">
+  <img src=".github/assets/settings_dark1.png" alt="FeedlessYT Settings with selected and available channels, theme swatches, and optional features">
+</picture>
 
-## build from source
+</details>
 
-requires stable Rust. on Linux, install the eframe prerequisites (for example
-`sudo apt-get install libgtk-3-dev libxkbcommon-dev`).
+### Theme gallery
+
+Expand a color to compare its dark and light versions.
+
+<details>
+<summary>Violet</summary>
+
+| Dark | Light |
+| --- | --- |
+| ![Dark violet feed](.github/assets/app_dark1.png) | ![Light violet feed](.github/assets/app_light1.png) |
+| [Player](.github/assets/player_dark1.png) · [Settings](.github/assets/settings_dark1.png) | [Player](.github/assets/player_light1.png) · [Settings](.github/assets/settings_light1.png) |
+
+</details>
+
+<details>
+<summary>Blue</summary>
+
+| Dark | Light |
+| --- | --- |
+| ![Dark blue feed](.github/assets/app_dark2.png) | ![Light blue feed](.github/assets/app_light2.png) |
+| [Player](.github/assets/player_dark2.png) · [Settings](.github/assets/settings_dark2.png) | [Player](.github/assets/player_light2.png) · [Settings](.github/assets/settings_light2.png) |
+
+</details>
+
+<details>
+<summary>Teal</summary>
+
+| Dark | Light |
+| --- | --- |
+| ![Dark teal feed](.github/assets/app_dark3.png) | ![Light teal feed](.github/assets/app_light3.png) |
+| [Player](.github/assets/player_dark3.png) · [Settings](.github/assets/settings_dark3.png) | [Player](.github/assets/player_light3.png) · [Settings](.github/assets/settings_light3.png) |
+
+</details>
+
+<details>
+<summary>Amber</summary>
+
+| Dark | Light |
+| --- | --- |
+| ![Dark amber feed](.github/assets/app_dark4.png) | ![Light amber feed](.github/assets/app_light4.png) |
+| [Player](.github/assets/player_dark4.png) · [Settings](.github/assets/settings_dark4.png) | [Player](.github/assets/player_light4.png) · [Settings](.github/assets/settings_light4.png) |
+
+</details>
+
+<details>
+<summary>Rose</summary>
+
+| Dark | Light |
+| --- | --- |
+| ![Dark rose feed](.github/assets/app_dark5.png) | ![Light rose feed](.github/assets/app_light5.png) |
+| [Player](.github/assets/player_dark5.png) · [Settings](.github/assets/settings_dark5.png) | [Player](.github/assets/player_light5.png) · [Settings](.github/assets/settings_light5.png) |
+
+</details>
+
+## Updates and local data
+
+- **Update:** If you used the Windows installer, accept the in-app update prompt to install the new version without losing your settings or watch history.
+- **Clear watch history:** Use **Clear history** on the feed or the full watch history page. This also clears resume progress.
+- **Log out:** Clears saved app state, preferences, and your sign-in session. Session logs stay on disk.
+- **Uninstall on Windows:** Removes FeedlessYT and its local data, including logs and the saved sign-in session.
+
+App data lives in `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on Windows and `${XDG_DATA_HOME:-$HOME/.local/share}/jotaroxyz/feedless-yt` on Linux.
+
+## Build from source
+
+Use stable Rust. On Debian or Ubuntu, install `libgtk-3-dev` and `libxkbcommon-dev`.
+
+Official Windows releases include Google OAuth configuration. For a source build, create a **Desktop app** OAuth client in [Google Cloud](https://console.cloud.google.com/), enable the YouTube Data API v3, and configure the consent screen. Copy [`.env.example`](.env.example) to `.env` and set `FEEDLESS_GOOGLE_CLIENT_ID` and `FEEDLESS_GOOGLE_CLIENT_SECRET`. Then run:
 
 ```sh
-cp .env.example .env   # fill in FEEDLESS_GOOGLE_CLIENT_ID/SECRET and optional FEEDLESS_DISCORD_APP_ID
 cargo run
 ```
 
-build-time values come from environment variables or the package-root `.env`;
-`build.rs` embeds them into the binary. Windows release builds use the
-`x86_64-pc-windows-gnu` host toolchain:
+You can also put the downloaded Desktop OAuth client JSON beside the executable as `google_secret.json`. It overrides the embedded credentials; an invalid file reports an error instead of falling back. Keep `.env` and `google_secret.json` out of git.
+
+To build with the Windows release toolchain, put MinGW-w64 (`x86_64-w64-mingw32-gcc` and `windres`) on `PATH`:
 
 ```sh
 rustup toolchain install stable-x86_64-pc-windows-gnu
 cargo +stable-x86_64-pc-windows-gnu build --release --locked
 ```
 
-the GNU toolchain needs MinGW-w64 (`x86_64-w64-mingw32-gcc` and `windres`) on
-`PATH`.
+For that build, put the x64 `WebView2Loader.dll` from the build output beside `feedless-yt.exe`.
 
-## app data
-
-- Windows: `%LOCALAPPDATA%\jotaroxyz\feedless-yt`
-- Linux: `~/.local/share/jotaroxyz/feedless-yt` (or `$XDG_DATA_HOME`)
-
-`state.json` holds watch history and progress, `preferences.json` holds theme,
-volume, cookie source, the Discord switch, and the usage time limit, and `logs/` holds
-seven days of session logs restricted to the current user. credentials live in Windows Credential
-Manager; Windows playback cookies additionally live in a DPAPI-protected cache and
-the app-owned WebView2 profile. logging out clears saved state, preferences, the
-remembered session/profile, and credentials, but leaves logs in place; uninstalling
-removes the complete app-data directory and saved credentials, leaving only the
-`jotaroxyz` vendor folder.
-
-## development
+## Development
 
 ```sh
 cargo fmt --check
+cargo test --locked
 node --test src/playback/player.test.cjs
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
 cargo build --release --locked
 ```
 
-CI runs these on `windows-latest` (with the `x86_64-pc-windows-gnu` release build)
-plus `cargo check` on `ubuntu-latest`. live OAuth, the in-app YouTube session,
-native playback, logout cleanup, and Discord presence are manual checks against the
-local, gitignored `VERIFICATION.md`; sign each release off there.
+See the [contributor guide](AGENTS.md) for CI, release, and manual verification details, and the [architecture decisions](docs/adr/README.md) for design notes.
 
-### releases
+## License
 
-update the version in `Cargo.toml`, commit, then push a matching `v<version>` tag.
-the release workflow validates the tag and required secrets
-(`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `DISCORD_APP_ID`, `RELEASE_TOKEN`),
-builds the Windows installer, and publishes `FeedlessSetup-<version>.exe` with a
-changelog generated from the commits since the previous tag. `RELEASE_TOKEN` is a
-PAT owned by `jotaroxyz` with Contents: Read and write so the release is authored by
-`jotaroxyz`. `workflow_dispatch` builds and uploads the staged files as artifacts
-without publishing.
-
-## documentation
-
-- [docs/adr/README.md](docs/adr/README.md): architectural decision records
-- [assets/README.md](assets/README.md): logo sources and regeneration
-- `AGENTS.md` files: contributor contracts per directory
-
-## license
-
-licensed under GPL-3.0-only. copyright (c) 2026 jotaroxyz; see [LICENSE](LICENSE).
-bundled fonts keep their own licenses in [assets/fonts](assets/fonts/README.md).
+[GPL-3.0-only](LICENSE). Bundled fonts have [separate licenses](assets/fonts/README.md).
