@@ -1,8 +1,8 @@
 # FeedlessYT
 
-[![Downloads](https://img.shields.io/github/downloads/jotaroxyz/feedless-yt/total?style=for-the-badge&logo=github)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
-[![Release](https://img.shields.io/github/v/release/jotaroxyz/feedless-yt?style=for-the-badge&logo=github)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
-<a href="https://ko-fi.com/E6E22C788Q"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="28" alt="Support me on Ko-fi"></a>
+[![Downloads](https://img.shields.io/github/downloads/jotaroxyz/feedless-yt/total?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
+[![Release](https://img.shields.io/github/v/release/jotaroxyz/feedless-yt?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white&style=for-the-badge)](https://ko-fi.com/jotaroxyz)
 
 FeedlessYT gives you a desktop YouTube feed built from the subscriptions you pick. No Shorts, live streams, or algorithmic recommendations.
 
