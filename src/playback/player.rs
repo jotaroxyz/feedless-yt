@@ -1,3 +1,4 @@
+use super::mixer::Mixer;
 use crate::design::theme::Palette;
 use crate::platform::logging;
 use anyhow::{bail, Result};
@@ -139,6 +140,7 @@ pub enum PlayerEvent {
 }
 
 pub struct Player {
+    mixer: Option<Mixer>,
     view: WebView,
     events: mpsc::Receiver<PlayerEvent>,
     bounds: Rect,
@@ -215,7 +217,8 @@ impl Player {
                 ));
                 anyhow::anyhow!("Cannot open the playback window")
             })?;
-        let player = Self {
+        let mut player = Self {
+            mixer: None,
             view,
             events,
             bounds,
@@ -233,6 +236,7 @@ impl Player {
                 ));
                 error
             })?;
+        player.mixer = Mixer::attach(&player.view);
         Ok(player)
     }
 
