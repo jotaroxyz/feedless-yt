@@ -1,17 +1,17 @@
-# FeedlessYT
+# Feedless
 
 [![Downloads](https://img.shields.io/github/downloads/jotaroxyz/feedless-yt/total?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
 [![Release](https://img.shields.io/github/v/release/jotaroxyz/feedless-yt?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jotaroxyz/feedless-yt/releases/latest)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white&style=for-the-badge)](https://ko-fi.com/jotaroxyz)
 
-FeedlessYT gives you a desktop YouTube feed built from the subscriptions you pick. No Shorts, live streams, or algorithmic recommendations.
+Feedless gives you a desktop YouTube feed built from the subscriptions you pick. No Shorts, live streams, or algorithmic recommendations.
 
-> **Google sign-in notice:** FeedlessYT is still awaiting verification through Google’s Auth Platform. Until that review is complete, Google may flag the app as “dangerous” when you sign in. To use FeedlessYT in the meantime, click through that warning and sign in as usual. Thank you for your understanding!
+> **Google sign-in notice:** Feedless is still awaiting verification through Google’s Auth Platform. Until that review is complete, Google may flag the app as “dangerous” when you sign in. To use Feedless in the meantime, click through that warning and sign in as usual. Thank you for your understanding!
 
 ## Get started
 
 1. **[Download for Windows x64](https://github.com/jotaroxyz/feedless-yt/releases/latest).** Run `FeedlessSetup-<version>.exe`. No administrator rights are needed.
-2. Open FeedlessYT and click **Log in with Google**. On Windows, one sign-in connects both your subscriptions and the in-app player.
+2. Open Feedless and click **Log in with Google**. On Windows, one sign-in connects both your subscriptions and the in-app player.
 3. Open **Settings** from your profile and click channels under **Available channels** to add them to your feed.
 
 Windows needs the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) and [`yt-dlp`](https://github.com/yt-dlp/yt-dlp#installation) for in-app playback. Put `yt-dlp.exe` next to `feedless-yt.exe` in `%LOCALAPPDATA%\jotaroxyz\feedless-yt`, or add it to your `PATH`. If playback asks for a JavaScript runtime, see [yt-dlp’s setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
@@ -29,7 +29,7 @@ Sort by newest, oldest, or most viewed. Filter by channel or upload date, or jum
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app_dark1.png">
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/app_light1.png">
-  <img src=".github/assets/app_dark1.png" alt="FeedlessYT feed with watch history, sorting and filters, and a grid of videos">
+  <img src=".github/assets/app_dark1.png" alt="Feedless feed with watch history, sorting and filters, and a grid of videos">
 </picture>
 
 <details>
@@ -40,7 +40,7 @@ Pick the video quality, audio track, subtitles, and playback speed. Unfinished v
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/player_dark1.png">
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/player_light1.png">
-  <img src=".github/assets/player_dark1.png" alt="FeedlessYT player with playback controls and more videos from the selected channels">
+  <img src=".github/assets/player_dark1.png" alt="Feedless player with playback controls and more videos from the selected channels">
 </picture>
 
 </details>
@@ -53,7 +53,7 @@ Choose which subscriptions appear in your feed and change the theme. You can als
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/settings_dark1.png">
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/settings_light1.png">
-  <img src=".github/assets/settings_dark1.png" alt="FeedlessYT Settings with selected and available channels, theme swatches, and optional features">
+  <img src=".github/assets/settings_dark1.png" alt="Feedless Settings with selected and available channels, theme swatches, and optional features">
 </picture>
 
 </details>
@@ -117,7 +117,7 @@ Expand a color to compare its dark and light versions.
 - **Update:** If you used the Windows installer, accept the in-app update prompt to install the new version without losing your settings or watch history.
 - **Clear watch history:** Use **Clear history** on the feed or the full watch history page. This also clears resume progress.
 - **Log out:** Clears saved app state, preferences, and your sign-in session. Session logs stay on disk.
-- **Uninstall on Windows:** Removes FeedlessYT and its local data, including logs and the saved sign-in session.
+- **Uninstall on Windows:** Removes Feedless and its local data, including logs and the saved sign-in session.
 
 App data lives in `%LOCALAPPDATA%\jotaroxyz\feedless-yt` on Windows and `${XDG_DATA_HOME:-$HOME/.local/share}/jotaroxyz/feedless-yt` on Linux.
 

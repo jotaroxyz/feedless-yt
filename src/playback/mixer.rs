@@ -26,7 +26,7 @@ use crate::platform::logging;
 type Pids = HashSet<u32>;
 type SharedPids = Arc<Mutex<Pids>>;
 
-const DISPLAY_NAME: PCWSTR = w!("FeedlessYT");
+const DISPLAY_NAME: PCWSTR = w!("Feedless");
 
 #[derive(Clone)]
 struct SessionLabels {
@@ -407,7 +407,7 @@ fn is_labeled(control: &IAudioSessionControl2) -> bool {
         let Ok(name) = control.GetDisplayName() else {
             return false;
         };
-        let labeled = name.to_string().is_ok_and(|value| value == "FeedlessYT");
+        let labeled = name.to_string().is_ok_and(|value| value == "Feedless");
         CoTaskMemFree(Some(name.0.cast()));
         labeled
     }

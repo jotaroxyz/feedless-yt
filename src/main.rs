@@ -9,7 +9,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
             .with_min_inner_size([760.0, 560.0 + HEADER_HEIGHT])
-            .with_title("FeedlessYT")
+            .with_title("Feedless")
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                     .expect("bundled window icon"),
@@ -17,7 +17,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "FeedlessYT",
+        "Feedless",
         options,
         Box::new(move |cc| Ok(Box::new(FeedlessApp::new(cc)))),
     )
