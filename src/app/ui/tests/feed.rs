@@ -1185,13 +1185,7 @@ fn feed_last_year_filter_keeps_only_previous_calendar_year() {
         .and_utc();
     let mut app = feed_filter_app();
     app.workspace.videos = vec![
-        filter_video(
-            "recent",
-            "channel-a",
-            "Alpha",
-            now - Duration::days(2),
-            Some(10),
-        ),
+        filter_video("recent", "channel-a", "Alpha", now, Some(10)),
         filter_video("previous", "channel-b", "Beta", previous_year, Some(5)),
     ];
     let size = Vec2::new(1200.0, 1000.0);
